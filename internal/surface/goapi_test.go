@@ -172,15 +172,32 @@ type Bag[T any] struct{ items []T }
 // package path.
 func listSource(t *testing.T, pkgPath, src string) []string {
 	t.Helper()
+	return listPackage(checkPackage(t, pkgPath, src, nil))
+}
+
+// checkPackage compiles one file as far as its types. It can import dep.
+func checkPackage(t *testing.T, pkgPath, src string, dep *types.Package) *types.Package {
+	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg, err := new(types.Config).Check(pkgPath, fset, []*ast.File{file}, nil)
+	config := types.Config{Importer: importOne{dep}}
+	pkg, err := config.Check(pkgPath, fset, []*ast.File{file}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pkg
+}
+
+// importOne gives its package for every import.
+type importOne struct{ pkg *types.Package }
+
+func (i importOne) Import(string) (*types.Package, error) { return i.pkg, nil }
+
+func listPackage(pkg *types.Package) []string {
+	pkgPath := pkg.Path()
 	s := newSnapshot("1.2.3")
 	s.addPackage(pkg)
 	var lines []string
@@ -436,6 +453,94 @@ func TestGoAPIGenerated(t *testing.T) {
 }
 
 // checkSource compiles one file as far as its types.
+// TestGoAPIAlias changes a type of another package, which a public alias names.
+// The alias itself stays the same.
+func TestGoAPIAlias(t *testing.T) {
+	const (
+		dependency = "example.com/dep"
+		source     = `package dep
+
+type Stream[T any] interface { Send(T) error }
+type Conf struct { Name string; note string }
+func (c Conf) Load() error { return nil }
+func (c *Conf) Save() {}
+func (c *Conf) reset() {}
+type Level int
+func (l Level) String() string { return "" }
+`
+		user = `package p
+
+import "example.com/dep"
+
+type (
+	Stream = dep.Stream[int]
+	Conf = dep.Conf
+	Pointer = *dep.Conf
+	Level = dep.Level
+)
+`
+	)
+	list := func(t *testing.T, pkgPath, dep string) []string {
+		return listPackage(checkPackage(t, pkgPath, user, checkPackage(t, dependency, dep, nil)))
+	}
+	want := []string{
+		modulePath + "/p package p",
+		"P.Conf alias = example.com/dep.Conf",
+		"P.Conf comparable",
+		"P.Conf struct",
+		"P.Conf.Load method func() error",
+		"P.Conf.Name field string",
+		"P.Conf.Save pointer-method func()",
+		"P.Level alias = example.com/dep.Level",
+		"P.Level type int",
+		"P.Level.String method func() string",
+		"P.Pointer alias = *example.com/dep.Conf",
+		"P.Pointer comparable",
+		"P.Pointer struct",
+		"P.Pointer.Load method func() error",
+		"P.Pointer.Name field string",
+		"P.Pointer.Save pointer-method func()",
+		"P.Stream alias = example.com/dep.Stream[int]",
+		"P.Stream interface",
+		"P.Stream.Send interface-method func(int) error",
+	}
+	if got := list(t, modulePath+"/p", source); !slices.Equal(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, tc := range []struct {
+		name, old, text string
+		incompatible    bool
+	}{
+		{"changed method of an interface", "Send(T) error", "Send(T)", true},
+		{"removed method of an interface", "Send(T) error", "", true},
+		{"new method of an interface", "Send(T) error", "Send(T) error; Close()", true},
+		{"changed method", "Load() error { return nil }", "Load() {}", true},
+		{"removed method", "func (c *Conf) Save() {}", "", true},
+		{"new method", "reset()", "Reset()", false},
+		{"changed field", "Name string", "Name []byte", true},
+		{"removed field", "Name string;", "", true},
+		{"changed type", "Level int", "Level int64", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// An alias in the generated package names a type that is not generated.
+			for _, pkgPath := range []string{modulePath + "/p", protoPath} {
+				one, two := list(t, pkgPath, source), list(t, pkgPath, strings.Replace(source, tc.old, tc.text, 1))
+				if d := CompareLines(one, two); d.Empty() || d.Incompatible() != tc.incompatible {
+					t.Errorf("%s:\n%swant an incompatible change: %t", pkgPath, d, tc.incompatible)
+				}
+			}
+		})
+	}
+	t.Run("type of this module", func(t *testing.T) {
+		dep := checkPackage(t, modulePath+"/dep", source, nil)
+		for _, line := range listPackage(checkPackage(t, modulePath+"/p", user, dep)) {
+			if !strings.Contains(line, " alias = ") && !strings.Contains(line, " package ") {
+				t.Errorf("the list has the line %q, which is in the list of the type itself", line)
+			}
+		}
+	})
+}
+
 func checkSource(t *testing.T, src string) error {
 	t.Helper()
 	fset := token.NewFileSet()

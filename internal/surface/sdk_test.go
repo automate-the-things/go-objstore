@@ -481,11 +481,11 @@ func TestTypeScriptDefaults(t *testing.T) {
 	source := func(text string) fstest.MapFS {
 		return typescriptSource(typescriptPublished, map[string]string{"src/index.ts": text})
 	}
-	const readable = "export function f(a = 1, b: O = { c: 'd e', g: [-1.5e3, null] }): void {}\n"
+	const readable = "export function f(a: number = 1, b: O = { c: 'd e', g: [-1.5e3, null] }): void {}\n"
 	for _, tc := range []struct{ name, old, changed, incompatible string }{
-		{"number", "a = 1", "a = 2", "f.1 default 1"},
+		{"number", "= 1", "= 2", "f.1 default 1"},
 		{"part of an object", "'d e'", "'D'", "f.2 default {c: 'd e', g: [-1.5e3, null]}"},
-		{"default that is taken away", "a = 1", "a?: number", "f.1 default 1"},
+		{"default that is taken away", "a: number = 1", "a?: number", "f.1 default 1"},
 		{"private method", "export", "class C { private m(a = N): void {} }\nexport class D {}\nexport", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -494,13 +494,88 @@ func TestTypeScriptDefaults(t *testing.T) {
 	}
 	for _, value := range []string{"N", "E.X", "g()", "{ a: N }", "{ N }", "[1, N]", "`${N}`", "'a' + N"} {
 		t.Run(value, func(t *testing.T) {
-			wantRead(t, source(strings.Replace(readable, "a = 1", "a = "+value, 1)), "typescript", "the value of the default", "")
+			wantRead(t, source(strings.Replace(readable, "= 1", "= "+value, 1)), "typescript", "the value of the default", "")
 		})
 	}
 }
 
 // TestTypeScriptModules reads declarations of the build for import, which a
 // compiler finds only when each path has its extension.
+// TestTypeScriptInferred leaves out the type of a public member. The compiler
+// infers it then, so it can change while the source of the member stays.
+func TestTypeScriptInferred(t *testing.T) {
+	const source = `import { X } from './b';
+export class C {
+  a: string = 'x';
+  static readonly b: number = 1;
+  constructor(public c: string, private d: number = 1) {}
+  go(e: string, f: number = 1, ...g: X[]): string { return e; }
+  get h(): string { return ''; }
+  set h(i: string) {}
+  protected async j(): Promise<void> {}
+}
+export interface I {
+  k: string;
+  l(m: string): void;
+}
+export async function n(o?: string): Promise<void> {}
+export const p: number = 1;
+function q(r: string): string { return r; }
+export { q as s };
+`
+	const file = "src/index.ts"
+	read := func(t *testing.T, source string) error {
+		t.Helper()
+		_, err := typescriptLines(source, map[string]string{"src/b.ts": "export interface X { a: string }\n"})
+		return err
+	}
+	if err := read(t, source); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, old, text, want string }{
+		{"field", "a: string =", "a =", file + ":3: %the field C.a has no type"},
+		{"static field", "b: number", "b", file + ":4: %the field C.b has no type"},
+		{"field from a constructor", "public c: string", "public c = 'x'", file + ":5: %the parameter c of C.constructor has no type"},
+		{"parameter of a constructor", "d: number = 1", "d = 1", file + ":5: %the parameter d of C.constructor has no type"},
+		{"method", "X[]): string {", "X[]) {", file + ":6: %C.go has no type for its result"},
+		{"parameter", "go(e: string", "go(e", file + ":6: %the parameter e of C.go has no type"},
+		{"parameter with a default", "f: number = 1", "f = 1", file + ":6: %the parameter f of C.go has no type"},
+		{"rest of the parameters", "g: X[]", "g", file + ":6: %the parameter g of C.go has no type"},
+		{"getter", "h(): string", "h()", file + ":7: %C.h has no type for its result"},
+		{"setter", "i: string", "i", file + ":8: %the parameter i of C.h has no type"},
+		{"protected method", "j(): Promise<void>", "j()", file + ":9: %C.j has no type for its result"},
+		{"field of an interface", "k: string", "k", file + ":12: %the field I.k has no type"},
+		{"method of an interface", "l(m: string): void", "l(m: string)", file + ":13: %I.l has no type for its result"},
+		{"function", "n(o?: string): Promise<void>", "n(o?: string)", file + ":15: %n has no type for its result"},
+		{"optional parameter", "o?: string", "o?", file + ":15: %the parameter o of n has no type"},
+		{"constant", "p: number", "p", file + ":16: %the constant p has no type"},
+		{"function in an export list", "q(r: string): string", "q(r: string)", file + ":17: %q has no type for its result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(source, tc.old) {
+				t.Fatalf("the source has no %q", tc.old)
+			}
+			at, text, _ := strings.Cut(tc.want, "%")
+			err := read(t, strings.Replace(source, tc.old, tc.text, 1))
+			wantErr(t, err, at)
+			wantErr(t, err, text)
+		})
+	}
+	for _, tc := range []struct{ name, added string }{
+		{"private method", "export class D { private a(b = 1) { return b; } }"},
+		{"private field", "export class D { private a = 1; #b = 2; }"},
+		{"function that is not exported", "function d(a = 1) { return a; }"},
+		{"class that is not exported", "class D { a = 1; b(c = 1) { return c; } }"},
+		{"constant that is not exported", "const d = 1;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := read(t, source+tc.added+"\n"); err != nil {
+				t.Errorf("no caller sees this type: %v", err)
+			}
+		})
+	}
+}
+
 func TestTypeScriptModules(t *testing.T) {
 	source := func(dir, index string) fstest.MapFS {
 		manifest := strings.Replace(typescriptPublished, `"types": "./dist/cjs/`, `"types": "./dist/`+dir+`/`, 1)
@@ -660,9 +735,9 @@ mod tests { pub fn t() {} }
 import x from 'y';
 export abstract class A extends Error {
   private readonly p: string = 'a}';
-  protected q = /[/}]/g;
+  protected q: RegExp = /[/}]/g;
   static made?: number;
-  constructor(public readonly host: string, private port = 1) { super(); }
+  constructor(public readonly host: string, private port: number = 1) { super(); }
   async go<T>(o: { a: string }, ...rest: T[]): Promise<{ b: T }> { return ` + "`${o.a + '}'}`" + `; }
   private no(): void {}
   get v(): string { return ''; }
@@ -673,7 +748,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 default 1; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; package types-format cjs; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 default 1; A.constructor.2 parameter port: number; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field RegExp; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; package types-format cjs; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -1538,7 +1613,6 @@ func TestTypeScriptOptionalMethods(t *testing.T) {
 	for _, tc := range []struct{ name, old, current, refused string }{
 		{"method of an interface", "interface A { m(): void }", "interface A { m?(): void }", "A.m required-method void"},
 		{"method with a type parameter", "interface A { m<T>(): T }", "interface A { m?<T>(): T }", "A.m required-method <T> T"},
-		{"method without a result", "interface A { m() }", "interface A { m?() }", "A.m required-method"},
 		{"method of a class", "class A { m(): void {} }", "class A { m?(): void; }", "A.m method void"},
 		{"no longer optional", "interface A { m?(): void }", "interface A { m(): void }", "A.m method optional void"},
 		{"added", "interface A { }", "interface A { m?(): void }", ""},

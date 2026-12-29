@@ -53,6 +53,7 @@ type lateErrorStorage struct {
 	lateMetaPut  bool   // metadata writes return an error after the change
 	rivalPut     string // another writer stores the same content before the put of this key fails
 	afterLookup  func() // runs once, after the next lookup of the metadata of an object
+	beforeDelete func() // runs once, before the next delete
 	existsErr    error  // Exists fails once a delete has returned an error
 	deleteFailed bool
 	puts         int64                      // counts the puts, and gives each its time
@@ -109,6 +110,10 @@ func (s *lateErrorStorage) store(key string, content []byte, metadata common.Met
 }
 
 func (s *lateErrorStorage) Delete(key string) error {
+	if run := s.beforeDelete; run != nil {
+		s.beforeDelete = nil
+		run()
+	}
 	if s.refuseDelete != "" && key == s.refuseDelete {
 		s.deleteFailed = true
 		return errNotRecorded
@@ -253,25 +258,66 @@ func TestRenameKeepsBothWhenCheckFails(t *testing.T) {
 	})
 }
 
-// A delete that changed nothing leaves the object under both names, each with
-// its metadata.
+// A delete that changed nothing leaves the object under both names. The metadata
+// stays with the old name, because another writer can own the new one by now, and
+// the error says what is left. The same rename then finishes.
 func TestRenameKeepsBothWhenOldStays(t *testing.T) {
 	eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
+		if err := sfs.Chmod(renameOld, 0o600); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
 		mode := modeOf(t, sfs, renameOld)
 		storage.refuseDelete = dataKey(renameOld)
-		if err := sfs.Rename(renameOld, renameNew); !errors.Is(err, errNotRecorded) {
+		err := sfs.Rename(renameOld, renameNew)
+		if !errors.Is(err, errNotRecorded) {
 			t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
 		}
-		requireKeys(t, storage, map[string]bool{
-			dataKey(renameOld):         true,
-			dataKey(renameNew):         true,
-			metadataPrefix + renameOld: true,
-			metadataPrefix + renameNew: true,
-		})
-		if got := modeOf(t, sfs, renameNew); got != mode {
-			t.Errorf("mode of the new name = %s, want %s", got, mode)
+		if !strings.Contains(err.Error(), "the new name may hold the copy without its metadata") {
+			t.Errorf("Rename = %q, want it to say what the new name may hold", err)
 		}
+		requireUnclaimed(t, sfs, storage, dataKey, false)
+		if got := modeOf(t, sfs, renameOld); got != mode {
+			t.Errorf("mode of the old name = %s, want %s", got, mode)
+		}
+
+		storage.refuseDelete = ""
+		if err := sfs.Rename(renameOld, renameNew); err != nil {
+			t.Fatalf("second Rename: %v", err)
+		}
+		requireMoved(t, sfs, storage, dataKey, mode)
 	})
+}
+
+// Another writer replaces the new object and its metadata after the copy, and the
+// old object stays because its delete fails or its lookup does. The metadata of
+// that writer stays.
+func TestRenameLeavesMetadataOfWriterWhenOldStays(t *testing.T) {
+	for name, existsErr := range map[string]error{"old is found": nil, "no answer": errNoAnswer} {
+		t.Run(name, func(t *testing.T) {
+			eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
+				storage.refuseDelete = dataKey(renameOld)
+				storage.existsErr = existsErr
+				storage.beforeDelete = func() {
+					putOwned(t, sfs, dataKey(renameNew), recreatedContent, 0o777)
+				}
+				if err := sfs.Rename(renameOld, renameNew); !errors.Is(err, errNotRecorded) {
+					t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
+				}
+				storage.existsErr = nil
+				if got := storedBytes(t, storage, dataKey(renameNew)); got != recreatedContent {
+					t.Errorf("new object = %q, want %q", got, recreatedContent)
+				}
+				requireUnclaimed(t, sfs, storage, dataKey, true)
+				info, err := sfs.Stat(renameNew)
+				if err != nil {
+					t.Fatalf("Stat: %v", err)
+				}
+				if info.Size() != int64(len(recreatedContent)) {
+					t.Errorf("size of the new name = %d, want %d", info.Size(), len(recreatedContent))
+				}
+			})
+		})
+	}
 }
 
 // Another writer creates the old name again after the delete was made. The
