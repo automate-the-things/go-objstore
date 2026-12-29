@@ -415,21 +415,25 @@ func (prm *PersistentReplicationManager) getFactories(policyID string) (policyFa
 	}, prm.factoryRevision
 }
 
-// encryptionFactories returns the encrypter factories a sync of policy uses.
-// Each side whose encryption the policy enables must have a factory that yields
-// an encrypter for the key the policy names, or the sync is refused: without
-// one the sync would write plaintext under a policy that reports a key. The
-// registrations are read once, so the factories returned are the ones checked,
-// and a noop factory stands in only for a side that is not enabled.
-func (prm *PersistentReplicationManager) encryptionFactories(
-	policy *common.ReplicationPolicy,
+// syncFactories returns the encrypter factories a sync of policy uses, given the
+// ones it was started with. Each side whose encryption the policy enables must have
+// a factory that yields an encrypter for the key the policy names, or the sync is
+// refused: without one the sync would write plaintext under a policy that reports a
+// key. The key is chosen before the check, so the key that is checked is the one the
+// sync uses. A noop factory stands in only for a side that is not enabled.
+func syncFactories(
+	policy *common.ReplicationPolicy, factories policyFactories,
 ) (backend, source, dest common.EncrypterFactory, err error) {
-	registered, _ := prm.getFactories(policy.ID)
-	if err := checkPolicyEncryption(policy, registered, true); err != nil {
+	if policy.Encryption != nil {
+		factories.backend = pinEnabled(factories.backend, policy.Encryption.Backend)
+		factories.source = pinEnabled(factories.source, policy.Encryption.Source)
+		factories.dest = pinEnabled(factories.dest, policy.Encryption.Destination)
+	}
+	if err := checkPolicyEncryption(policy, factories, true); err != nil {
 		return nil, nil, nil, err
 	}
 
-	backend, source, dest = registered.orNoop()
+	backend, source, dest = factories.orNoop()
 	if policy.Encryption != nil {
 		backend = requireEncrypter(backend, policy.Encryption.Backend)
 		source = requireEncrypter(source, policy.Encryption.Source)
@@ -556,6 +560,15 @@ func pinKey(factory common.EncrypterFactory, config *common.EncryptionConfig) *p
 	return &pinnedKeyFactory{EncrypterFactory: factory, keyID: keyID}
 }
 
+// pinEnabled returns factory with a pinned key when config is enabled. It leaves out a
+// side without a factory, which the check of the policy refuses.
+func pinEnabled(factory common.EncrypterFactory, config *common.EncryptionConfig) common.EncrypterFactory {
+	if factory == nil || config == nil || !config.Enabled {
+		return factory
+	}
+	return pinKey(factory, config)
+}
+
 // errKeyLost refuses a write or a read of an enabled layer whose encrypter factory
 // yields no encrypter although an earlier check has found one.
 var errKeyLost = errors.New("the encrypter factory of an enabled encryption yields no encrypter for its key")
@@ -660,16 +673,12 @@ func (prm *PersistentReplicationManager) SyncPolicy(ctx context.Context, policyI
 		return nil, err
 	}
 
-	backendFactory, sourceFactory, destFactory, err := prm.encryptionFactories(policy)
+	factories, _ := prm.getFactories(policyID)
+	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, factories.backend, factories.source, factories.dest, prm.logger, prm.auditLog)
 	if err != nil {
 		return nil, err
 	}
 	policyMetrics := prm.getOrCreateMetrics(policyID)
-
-	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, backendFactory, sourceFactory, destFactory, prm.logger, prm.auditLog)
-	if err != nil {
-		return nil, err
-	}
 
 	result, err := syncer.SyncAll(ctx)
 
@@ -747,16 +756,12 @@ func (prm *PersistentReplicationManager) SyncPolicyParallel(ctx context.Context,
 		return nil, err
 	}
 
-	backendFactory, sourceFactory, destFactory, err := prm.encryptionFactories(policy)
+	factories, _ := prm.getFactories(policyID)
+	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, factories.backend, factories.source, factories.dest, prm.logger, prm.auditLog)
 	if err != nil {
 		return nil, err
 	}
 	policyMetrics := prm.getOrCreateMetrics(policyID)
-
-	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, backendFactory, sourceFactory, destFactory, prm.logger, prm.auditLog)
-	if err != nil {
-		return nil, err
-	}
 
 	result, err := syncer.SyncAllParallel(ctx, workerCount)
 

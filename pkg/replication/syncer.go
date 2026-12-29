@@ -64,6 +64,11 @@ type Syncer struct {
 // - Layer 1: Backend at-rest encryption (for local backends)
 // - Layer 2: Source DEK (client-side encryption)
 // - Layer 3: Destination DEK (client-side encryption)
+// Each layer that the policy enables needs a factory that yields an encrypter for the
+// key of the policy, or for the default key of the factory when the policy names none.
+// Without one, or when the policy enables a layer that the sync would not apply, the
+// error is common.ErrInvalidArgument. The factory of a layer that is not enabled may
+// be nil. The Syncer keeps the key it starts with.
 func NewSyncer(
 	policy common.ReplicationPolicy,
 	backendFactory common.EncrypterFactory,
@@ -78,7 +83,8 @@ func NewSyncer(
 // NewSyncerWithProvider creates a Syncer whose backends are configured with the
 // handles a CredentialProvider yields for each target. The handles are
 // destroyed as soon as their backend is configured. A nil provider selects the
-// SDK default credential chain, as NewSyncer does.
+// SDK default credential chain, as NewSyncer does. The encrypter factories are
+// checked as NewSyncer checks them, before the provider is asked for a handle.
 func NewSyncerWithProvider(
 	ctx context.Context,
 	provider CredentialProvider,
@@ -89,6 +95,11 @@ func NewSyncerWithProvider(
 	logger adapters.Logger,
 	auditLog auditlog.AuditLogger,
 ) (*Syncer, error) {
+	backendFactory, sourceFactory, destFactory, err := syncFactories(&policy,
+		policyFactories{backend: backendFactory, source: sourceFactory, dest: destFactory})
+	if err != nil {
+		return nil, err
+	}
 
 	// Create source and destination backends
 	source, err := newBackend(ctx, provider, CredentialTarget{PolicyID: policy.ID, Side: SourceSide},
