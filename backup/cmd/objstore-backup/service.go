@@ -36,10 +36,9 @@ at start and before each run.
 --check loads and checks the configuration file and exits. It also connects to
 the server that takes the backups and fails if a lifecycle policy of the server
 deletes or archives objects of the repository, or if it cannot read the
-policies. It asks as the backup identity, or as the prune identity if there is
-a prune section whose connection has the same protocol, address, tls and tenant
-settings. If one of these differs, it checks both connections, each as its own
-identity.
+policies. It asks as the backup identity and, if there is a prune section, also
+as the prune identity. It asks once if every setting of the two connections
+except the timeout is the same.
 `
 
 func cmdService(ctx context.Context, e *env, args []string) int {
@@ -77,16 +76,16 @@ func cmdService(ctx context.Context, e *env, args []string) int {
 	return exitOK
 }
 
-// checkPolicies fails when a lifecycle policy of the server that takes the
-// backups covers the repository. The prune identity needs the right to read
-// policies anyway, so it alone asks when it connects to that same server. When
-// it connects elsewhere, both servers are checked, each as its own identity.
+// checkPolicies fails when a lifecycle policy covers the repository on the
+// connection that takes the backups or on the one that prunes. It asks as each
+// identity, because the two can be different tenants of one server, and asks once
+// only if the two connections are certainly the same.
 func (e *env) checkPolicies(ctx context.Context, cfg *serviceConfig) error {
 	if cfg.prune == nil {
 		return e.checkPoliciesOf(ctx, &cfg.conn, cfg.repo.repo)
 	}
 	err := e.checkPoliciesOf(ctx, &cfg.prune.conn, cfg.repo.repo)
-	if !cfg.prune.conn.sameServer(&cfg.conn) {
+	if !cfg.prune.conn.sameIdentity(&cfg.conn) {
 		err = errors.Join(e.checkPoliciesOf(ctx, &cfg.conn, cfg.repo.repo), err)
 	}
 	return err
@@ -105,11 +104,15 @@ func (e *env) checkPoliciesOf(ctx context.Context, conn *connFlags, prefix strin
 	return nil
 }
 
-// sameServer reports whether c and o reach the same store: the same transport
-// to the same address, as the same tenant. It compares the settings as they are
-// written, so two spellings of one address count as two servers.
-func (c *connFlags) sameServer(o *connFlags) bool {
-	return c.protocol == o.protocol && c.address == o.address && c.tls == o.tls && c.tenant == o.tenant
+// sameIdentity reports whether c and o are certainly one identity on one store:
+// every setting except the timeout is the same. A server can take the tenant
+// from the credential, so another token file or client certificate can be another
+// tenant. It compares the settings as they are written and reads no credential,
+// so two spellings of one address or two copies of one token count as two.
+func (c *connFlags) sameIdentity(o *connFlags) bool {
+	other := *o
+	other.prefix, other.timeout = c.prefix, c.timeout
+	return *c == other
 }
 
 // logWriter is where the service logs: the log file if one is set, which
