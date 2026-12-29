@@ -78,9 +78,13 @@ func TestListedKeyBehindLinks(t *testing.T) {
 		require.NoError(t, err, test.key)
 		assert.Equal(t, test.want, got, test.key)
 	}
-	for _, key := range []string{"loop/a", "outside/a", "absolute/a"} {
+	for key, want := range map[string]error{
+		"loop/a":     errTooManyLinks,
+		"outside/a":  errLinkOutside,
+		"absolute/a": errLinkOutside,
+	} {
 		_, err := listedKey(disk, key)
-		assert.Error(t, err, key)
+		assert.ErrorIs(t, err, want, key)
 	}
 
 	got, err := listedKey(foldingDisk{FS: disk}, strings.ToUpper("alias/a"))
