@@ -1,7 +1,9 @@
 import { Readable } from 'stream';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
-import { join } from 'path';
+import { accessSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import {
   GrpcClientConfig,
   IObjectStoreClient,
@@ -90,6 +92,26 @@ import {
   validateGetReplicationStatusRequest,
 } from '../validation';
 
+// Returns the directory of this file. An ES module has no __dirname, and the
+// source is also compiled to CommonJS, where import.meta is a syntax error. So
+// in an ES module the name comes from the call site: a file URL.
+function moduleDirectory(): string {
+  if (typeof __dirname !== 'undefined') {
+    return __dirname;
+  }
+  const prepare = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
+  try {
+    Error.prepareStackTrace = (_error, sites): unknown => sites[0].getFileName();
+    return dirname(fileURLToPath(new Error().stack as string));
+  } finally {
+    Object.defineProperty(
+      Error,
+      'prepareStackTrace',
+      prepare || { value: undefined, writable: true, configurable: true }
+    );
+  }
+}
+
 export class GrpcClient implements IObjectStoreClient {
   private client: GrpcServiceClient;
   private protoPath: string;
@@ -100,16 +122,17 @@ export class GrpcClient implements IObjectStoreClient {
     // 1. In Docker container: /app/proto/objstore.proto
     // 2. In local development: ../../../proto/objstore.proto (from dist)
     // 3. In source: ../../proto/objstore.proto (from src)
+    const directory = moduleDirectory();
     const possiblePaths = [
       '/app/proto/objstore.proto',
-      join(__dirname, '../../../proto/objstore.proto'),
-      join(__dirname, '../../proto/objstore.proto'),
+      join(directory, '../../../proto/objstore.proto'),
+      join(directory, '../../proto/objstore.proto'),
     ];
 
     this.protoPath = possiblePaths[0]; // Default to Docker path
     for (const path of possiblePaths) {
       try {
-        require('fs').accessSync(path);
+        accessSync(path);
         this.protoPath = path;
         break;
       } catch {
