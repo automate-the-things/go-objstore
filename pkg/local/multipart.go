@@ -41,11 +41,15 @@ const uploadFile = "upload.json"
 // can collide with it.
 var stagingDir = strings.TrimSuffix(common.MultipartPrefix, "/")
 
-// uploadRecord is the content of upload.json.
 // errNoEncrypter is returned when staged parts are encrypted and the store
 // has lost its encrypter, so they cannot be read back.
 var errNoEncrypter = errors.New("local: staged parts are encrypted but no encrypter is configured")
 
+// errNoKey is returned when the factory has no encrypter for the key that an
+// encrypted object or part names.
+var errNoKey = errors.New("local: no encrypter for the at-rest key")
+
+// uploadRecord is the content of upload.json.
 type uploadRecord struct {
 	Key       string           `json:"key"`
 	Metadata  *common.Metadata `json:"metadata,omitempty"`
@@ -99,6 +103,16 @@ func (l *Local) encrypterFor(keyID string) (common.Encrypter, error) {
 		return nil, fmt.Errorf("failed to get encrypter: %w", err)
 	}
 	return enc, nil
+}
+
+// decrypterFor returns the encrypter for data that is stored encrypted with the
+// key ID. Without one the data cannot be read, so that is an error.
+func (l *Local) decrypterFor(keyID string) (common.Encrypter, error) {
+	enc, err := l.encrypterFor(keyID)
+	if err == nil && enc == nil {
+		err = fmt.Errorf("%w %q", errNoKey, keyID)
+	}
+	return enc, err
 }
 
 func notFound(uploadID string) error {
@@ -415,7 +429,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		ordered = append(ordered, records[n])
 	}
 
-	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: l.encrypterFor}
+	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: l.decrypterFor}
 	defer stream.closeCurrent()
 	var in io.Reader = stream
 	if enc != nil {
@@ -428,19 +442,10 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	}
 
 	md := multipart.CloneMetadata(rec.Metadata)
-	recorded, err := l.replaceObject(root, key, md, enc, func(w io.Writer) error {
+	err = l.replaceObject(root, key, md, enc, func(w io.Writer) error {
 		_, werr := io.Copy(w, in)
 		return werr
 	})
-	if recorded != "" {
-		err = l.recordChange(err, ChangeEvent{
-			Key:       recorded,
-			Operation: "put",
-			Timestamp: time.Now(),
-			ETag:      md.ETag,
-			Size:      md.Size,
-		})
-	}
 	if err != nil {
 		// The upload stays, so that the caller can complete it again.
 		return err
