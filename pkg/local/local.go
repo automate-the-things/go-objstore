@@ -65,6 +65,9 @@ const (
 // There the contents are flushed, and the file system decides when the names are
 // on disk: a power loss right after a write can bring back the previous object,
 // or none for a new key.
+//
+// A delete flushes the directory that held the object before it returns. On
+// Windows a power loss right after a delete can bring back the object.
 type Local struct {
 	path                   string
 	policyFile             string // a non-default lifecyclePolicyFile, refused as a key
@@ -1174,7 +1177,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	path := filepath.Join(l.path, name)
 
 	recorded, size, err := l.removeObject(root, key)
-	if err != nil {
+	if err != nil && recorded == "" {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
 		if os.IsNotExist(err) {
@@ -1185,21 +1188,32 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 		return err
 	}
 
-	l.pruneEmptyDirs(filepath.Dir(name))
-
-	log.Printf("[LOCAL] ✓ DELETE '%s' ✗ %s (freed %s)", key, path, formatBytes(size))
-
-	return l.recordChange(nil, ChangeEvent{
+	if err == nil {
+		l.pruneEmptyDirs(filepath.Dir(name))
+	}
+	err = l.recordChange(err, ChangeEvent{
 		Key:       recorded,
 		Operation: "delete",
 		Timestamp: time.Now(),
 	})
+	if err != nil {
+		log.Printf("[LOCAL] ✗ DELETE '%s' failed after the object was removed: %v", key, err)
+		return err
+	}
+
+	log.Printf("[LOCAL] ✓ DELETE '%s' ✗ %s (freed %s)", key, path, formatBytes(size))
+	return nil
 }
 
 // removeObject removes the body of an object and then its sidecar, if it has one,
 // and returns the key for the change log and the size of the body. The body goes
 // first: when it cannot be removed, the object keeps the sidecar that names its
 // key. A key that resolves outside the root is refused here rather than unlinked.
+//
+// The directory is flushed before the sidecar goes, so a power loss cannot bring
+// back the body without it. When the flush fails, the sidecar stays and the error
+// comes with the key, because the body is gone and the change has to be recorded.
+// Any other error comes with an empty key.
 func (l *Local) removeObject(root *os.Root, key string) (recorded string, size int64, err error) {
 	dir, err := openObjectDir(root, key)
 	if err != nil {
@@ -1228,6 +1242,14 @@ func (l *Local) removeObject(root *os.Root, key string) (recorded string, size i
 	err = dir.Remove(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", size, errors.Join(err, unsettled)
+	}
+	if err != nil {
+		recorded = ""
+	}
+	// Also when the body was gone already: the flush of the delete that removed it
+	// can have failed. The path of the directory is not used, for the reason above.
+	if ferr := flushObject(dir.Root, "."); ferr != nil {
+		return recorded, size, ferr
 	}
 	// Without its body a sidecar counts for nothing, so one that cannot be
 	// removed does no harm: the next put replaces it.

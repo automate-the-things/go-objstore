@@ -184,6 +184,47 @@ func TestChangeThatIsNotRecordedIsAnError(t *testing.T) {
 	})
 }
 
+// A delete flushes the directory when the body is gone and the metadata still there,
+// so a power loss never brings back a body without its at-rest key ID.
+func TestDeleteFlushesDirectory(t *testing.T) {
+	const key = "reports/a"
+	store, _ := newRecordedStore(t)
+	require.NoError(t, store.Put(key, strings.NewReader(oldContent)))
+	flushes := 0
+	setFlushObject(t, func(root *os.Root, dir string) error {
+		flushes++
+		assert.NoFileExists(t, filepath.Join(store.path, "reports", "a"))
+		assert.FileExists(t, filepath.Join(store.path, "reports", "a"+metadataSuffix))
+		return syncDir(root, dir)
+	})
+
+	require.NoError(t, store.Delete(key))
+	assert.Equal(t, 1, flushes)
+	assert.NoDirExists(t, filepath.Join(store.path, "reports"))
+}
+
+// A delete whose flush fails returns the error and is recorded, because readers no
+// longer see the object. The next delete flushes again before it finds no object.
+func TestDeleteWhoseFlushFailsIsRecorded(t *testing.T) {
+	const key = "reports/a"
+	store, changes := newRecordedStore(t)
+	require.NoError(t, store.Put(key, strings.NewReader(oldContent)))
+	flushErr := errBroken
+	setFlushObject(t, func(*os.Root, string) error { return flushErr })
+
+	require.ErrorIs(t, store.Delete(key), errBroken)
+	exists, err := store.Exists(t.Context(), key)
+	require.NoError(t, err)
+	assert.False(t, exists)
+	want := []string{"put " + key, "delete " + key}
+	assert.Equal(t, want, recordedChanges(changes))
+
+	require.ErrorIs(t, store.Delete(key), errBroken)
+	flushErr = nil
+	require.ErrorIs(t, store.Delete(key), common.ErrKeyNotFound)
+	assert.Equal(t, want, recordedChanges(changes))
+}
+
 // A completion whose change was not recorded can run again and then records it.
 func TestCompletionRunsAgainUntilRecorded(t *testing.T) {
 	const key = "reports/a"
