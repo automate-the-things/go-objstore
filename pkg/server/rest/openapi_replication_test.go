@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -87,10 +88,10 @@ func readAPIDocument(t *testing.T) apiDocument {
 		t.Fatal(err)
 	}
 	d := apiDocument{schemas: map[string]apiSchema{}, paths: map[string]map[string]apiOperation{}}
-	// Only the policies and the replication part are read: other schemas have
-	// forms that apiSchema does not hold, such as "additionalProperties: true".
+	// Only the policies, the object and the replication part are read: other schemas
+	// have forms that apiSchema does not hold, such as "additionalProperties: true".
 	for path, item := range doc.Paths {
-		if path != "/policies" && !strings.HasPrefix(path, "/replication/") {
+		if path != "/policies" && path != "/objects/{key}" && !strings.HasPrefix(path, "/replication/") {
 			continue
 		}
 		d.paths[path] = map[string]apiOperation{}
@@ -383,6 +384,106 @@ func TestOpenAPIReplicationTriggerRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.compare(t, "request", schema, decodeJSON(t, data), true)
+}
+
+// TestOpenAPIReplicationTriggerInvalidRequest sends bodies that the document
+// does not allow. The answer is the documented 400 and nothing is synced. A body
+// that is absent or empty is allowed.
+func TestOpenAPIReplicationTriggerInvalidRequest(t *testing.T) {
+	d := readAPIDocument(t)
+	const path = "/replication/trigger"
+	for name, tt := range map[string]struct {
+		body  string
+		code  int
+		calls int
+	}{
+		"numeric policy":   {`{"policy_id":5}`, http.StatusBadRequest, 0},
+		"text for a flag":  {`{"policy_id":"p","parallel":"yes"}`, http.StatusBadRequest, 0},
+		"no JSON":          {`policy_id=p`, http.StatusBadRequest, 0},
+		"incomplete JSON":  {`{"policy_id":"p"`, http.StatusBadRequest, 0},
+		"an array":         {`[]`, http.StatusBadRequest, 0},
+		"empty body":       {"", http.StatusOK, 1},
+		"empty object":     {`{}`, http.StatusOK, 1},
+		"a line end alone": {"\n", http.StatusOK, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := NewMockStorageWithReplication()
+			router, _ := setupTestRouter(t, storage)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1"+path, strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tt.code {
+				t.Errorf("%q: %d %s, want %d", tt.body, w.Code, w.Body, tt.code)
+			}
+			if storage.replicationMgr.syncCalls != tt.calls {
+				t.Errorf("%q: %d sync calls, want %d", tt.body, storage.replicationMgr.syncCalls, tt.calls)
+			}
+			if w.Code == http.StatusBadRequest {
+				d.compare(t, "response", d.response(t, "post", path, "400"), decodeJSON(t, w.Body.Bytes()), true)
+			}
+		})
+	}
+}
+
+// TestOpenAPIMultipartUpload sends each field of the multipart form, and then
+// leaves each of them out. The server refuses exactly the forms that the
+// document does not allow, with the documented 400, and stores nothing then.
+func TestOpenAPIMultipartUpload(t *testing.T) {
+	d := readAPIDocument(t)
+	const path = "/objects/{key}"
+	schema := d.paths[path]["put"].RequestBody.Content["multipart/form-data"].Schema
+	names := slices.Sorted(maps.Keys(schema.Properties))
+	if want := []string{"file", "metadata"}; !slices.Equal(names, want) {
+		t.Fatalf("the form has the fields %q, want %q", names, want)
+	}
+	for _, absent := range append(names, "") {
+		t.Run("without "+absent, func(t *testing.T) {
+			var form bytes.Buffer
+			writer := multipart.NewWriter(&form)
+			if absent != "file" {
+				part, err := writer.CreateFormFile("file", "a.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := part.Write([]byte("a report")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if absent != "metadata" {
+				if err := writer.WriteField("metadata", `{"content_type":"text/plain"}`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			storage := NewMockStorage()
+			router, _ := setupTestRouter(t, storage)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/objects/a.txt", &form)
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+
+			want := http.StatusCreated
+			if slices.Contains(schema.Required, absent) {
+				want = http.StatusBadRequest
+			}
+			if w.Code != want {
+				t.Fatalf("%d %s, but the document requires %q", w.Code, w.Body, schema.Required)
+			}
+			stored, err := storage.Exists(t.Context(), "a.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored != (want == http.StatusCreated) {
+				t.Errorf("the object is stored: %t, but the answer is %d", stored, w.Code)
+			}
+			if want == http.StatusBadRequest {
+				d.compare(t, "response", d.response(t, "put", path, "400"), decodeJSON(t, w.Body.Bytes()), true)
+			}
+		})
+	}
 }
 
 // TestOpenAPIReplicationResponses compares the keys of real responses with

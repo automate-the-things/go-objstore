@@ -15,6 +15,7 @@ package rest
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -246,8 +247,12 @@ type TriggerReplicationRequest struct {
 // TriggerReplication handles manually triggering replication
 func (h *Handler) TriggerReplication(c *gin.Context) {
 	var req TriggerReplicationRequest
-	// Try to bind JSON body, but don't fail if empty (allows query param fallback)
-	_ = c.ShouldBindJSON(&req)
+	// An empty body is allowed: the policy can be a query parameter. Any other
+	// error is refused, because without its fields the request would mean all policies.
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		RespondWithError(c, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
 
 	// Fallback to query parameter for backwards compatibility
 	policyID := req.PolicyID
