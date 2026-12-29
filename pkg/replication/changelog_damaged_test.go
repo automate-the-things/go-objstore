@@ -178,6 +178,8 @@ func TestChangeLogDamagedLine(t *testing.T) {
 		"no key":                   `{"operation":"put","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
 		"empty key":                `{"key":"","operation":"put","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
 		"no operation":             `{"key":"secret-key","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
+		"unsupported operation":    `{"key":"secret-key","operation":"rename","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
+		"operation in upper case":  `{"key":"secret-key","operation":"PUT","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
 		"no time":                  `{"key":"secret-key","operation":"put","processed":{}}`,
 		"null as time":             `{"key":"secret-key","operation":"put","timestamp":null,"processed":{}}`,
 		"no processed":             `{"key":"secret-key","operation":"put","timestamp":"2026-01-02T03:04:05Z"}`,
@@ -197,6 +199,28 @@ func TestChangeLogDamagedLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An operation that no sync can apply is refused when it is recorded. One that is in the
+// log already ends the sync with the file and the line, also in a last line without a
+// newline: that line is whole, so it does not count as cut off and stays in the log.
+func TestChangeLogUnsupportedOperation(t *testing.T) {
+	rename := strings.Replace(lineA, `"put"`, `"rename"`, 1)
+	cl, path := openLogWith(t, rename, 1<<20)
+	require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "rename"}), errOperationUnsupported)
+	assertContent(t, path, rename)
+
+	sync := newChangeLogSync()
+	for range 2 {
+		_, err := sync.SyncIncremental(t.Context(), cl)
+		require.ErrorIs(t, err, errChangeLogDamaged)
+		require.ErrorContains(t, err, path+": line 1 has an operation other than put and delete")
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
+	}
+	assert.NoFileExists(t, path+".partial")
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(content), rename+"\n"))
 }
 
 // A field that this version does not know does not make a line damaged.

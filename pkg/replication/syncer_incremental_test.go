@@ -20,6 +20,8 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -527,15 +529,14 @@ func TestSyncIncremental_UnknownOperation(t *testing.T) {
 		metrics:  NewReplicationMetrics(),
 	}
 
-	// Run incremental sync - should not error but also not process
+	// The sync cannot apply the event, so it counts as failed
 	result, err := syncer.SyncIncremental(context.Background(), changeLog)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 
-	// Verify nothing was processed
 	assert.Equal(t, 0, result.Synced)
 	assert.Equal(t, 0, result.Deleted)
-	assert.Equal(t, 0, result.Failed)
+	assert.Equal(t, 1, result.Failed)
 
 	// Event should still be unprocessed
 	unprocessed, err := changeLog.GetUnprocessed("test-policy")
@@ -856,6 +857,64 @@ func TestSyncIncrementalAfterMissedRecord(t *testing.T) {
 	assert.Equal(t, []string{"new"}, keysOf(sync.to))
 }
 
+// recordAllKeys is step 3 of the guide for changes that were lost with their keys. The
+// policy is the only writer of its destination, so each delete is allowed. The keys of
+// the pending changes are compared under the name that the source lists.
+func recordAllKeys(t *testing.T, cl *JSONLChangeLog, sync changeLogSync, source common.Storage, listed func(key string) string) {
+	t.Helper()
+	list := func(storage common.Storage) (keys []string) {
+		page, err := storage.ListWithOptions(t.Context(), &common.ListOptions{})
+		require.NoError(t, err)
+		require.Empty(t, page.NextToken)
+		for _, object := range page.Objects {
+			keys = append(keys, object.Key)
+		}
+		return keys
+	}
+	atSource, elsewhere := list(source), list(sync.to)
+	for _, key := range unprocessedKeys(t, cl) {
+		elsewhere = append(elsewhere, listed(key))
+	}
+	for _, key := range atSource {
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "put"}))
+	}
+	for _, key := range elsewhere {
+		if !slices.Contains(atSource, key) {
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "delete"}))
+		}
+	}
+}
+
+// The local backend records a key as it was spelled and lists its cleaned path, and the
+// sync applies the change to that path. So the recovery of lost keys compares the
+// cleaned path too: a delete for the other spelling would remove the live replica.
+func TestSyncIncrementalAfterLostKeysLocal(t *testing.T) {
+	cl, _ := openLogWith(t, "", 1<<20)
+	source, ok := local.New().(*local.Local)
+	require.True(t, ok)
+	require.NoError(t, source.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+	source.SetChangeLog(&localChanges{JSONLChangeLog: cl})
+	sync := newChangeLogSync()
+	sync.source, sync.policy.SourceBackend = source, "local"
+
+	require.NoError(t, source.Put("./reports/x", strings.NewReader("content")))
+	require.NoError(t, source.Put("./reports/gone", strings.NewReader("content")))
+	require.NoError(t, source.Delete("reports/gone"))
+	sync.to.data["reports/gone"] = []byte("content")
+	assert.Equal(t, []string{"./reports/x", "./reports/gone", "reports/gone"}, unprocessedKeys(t, cl))
+
+	recordAllKeys(t, cl, sync, source, func(key string) string {
+		require.NoError(t, common.ValidateKey(key))
+		return strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(key)), "/")
+	})
+	sync.run(t, cl) // the old put of the deleted object fails
+	result := sync.run(t, cl)
+	assert.Zero(t, result.Failed)
+	assert.Empty(t, result.Errors)
+	assert.Empty(t, unprocessedKeys(t, cl))
+	assert.Equal(t, []string{"reports/x"}, keysOf(sync.to))
+}
+
 // The guide gives this procedure for changes that were lost with their keys. A full sync
 // skips a copy that has the size, the ETag and the time of the new object. A put for each
 // key of the source replaces it, and a delete removes what only the destination has. A
@@ -877,28 +936,10 @@ func TestSyncIncrementalAfterLostKeys(t *testing.T) {
 	assert.Zero(t, result.Synced)
 	assert.Equal(t, "old", string(sync.to.data["same"]))
 
-	list := func(storage common.Storage) (keys []string) {
-		listed, err := storage.ListWithOptions(t.Context(), &common.ListOptions{})
-		require.NoError(t, err)
-		require.Empty(t, listed.NextToken)
-		for _, object := range listed.Objects {
-			keys = append(keys, object.Key)
-		}
-		return keys
-	}
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "gone", Operation: "put"}))
 	assert.Equal(t, 1, sync.run(t, cl).Failed)
 
-	atSource := list(sync.from)
-	elsewhere := append(list(sync.to), unprocessedKeys(t, cl)...)
-	for _, key := range atSource {
-		require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "put"}))
-	}
-	for _, key := range elsewhere {
-		if !slices.Contains(atSource, key) {
-			require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "delete"}))
-		}
-	}
+	recordAllKeys(t, cl, sync, sync.from, func(key string) string { return key })
 	sync.run(t, cl) // the old put of the missing object fails once more
 	result = sync.run(t, cl)
 	assert.Empty(t, result.Errors)
