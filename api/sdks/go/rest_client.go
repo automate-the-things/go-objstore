@@ -606,10 +606,11 @@ func (f *syncFields) result() *SyncResult {
 }
 
 // decodeTriggerData returns the result in the data beside the message of a trigger
-// answer. Data with the count synced is a sync result, and each of its fields must have
-// the right type. The API document allows any other object: a field in it that has the
-// name of a result field but another type is not of the result, and is left out. An
-// error for it would have the caller repeat a run that the server has begun.
+// answer. Data where synced is an integer is a sync result, and each of its fields must
+// have the right type. The API document allows any other object, also one where synced
+// has another meaning: a field in it that has the name of a result field but another
+// type is not of the result, and is left out. An error for it would have the caller
+// repeat a run that the server has begun.
 func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -617,7 +618,7 @@ func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
 	}
 	var sent syncFields
 	err := json.Unmarshal(raw, &sent)
-	if _, isResult := fields["synced"]; isResult && err != nil {
+	if err != nil && isInteger(fields["synced"]) {
 		return nil, err
 	}
 	// After a field of another type, Unmarshal still decodes the fields that follow.
@@ -626,6 +627,12 @@ func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
 		return nil, err
 	}
 	return sent.result(), nil
+}
+
+// isInteger reports whether a field of a JSON object is there and holds an integer.
+func isInteger(raw json.RawMessage) bool {
+	var n *int64
+	return json.Unmarshal(raw, &n) == nil && n != nil
 }
 
 // triggerAnswer is the answer to a replication trigger over REST or QUIC. The API
