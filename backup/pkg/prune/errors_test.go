@@ -92,8 +92,8 @@ func TestRunErrors(t *testing.T) {
 
 // TestNoGoodCopyWithoutMark has the write of the mark fail when a run stops because
 // no copy of a chunk that the kept snapshot uses is left. The error still names the
-// packs and matches ErrNoGoodCopy, and it holds the failure of the mark and that of a
-// pack that could not be read.
+// packs and matches ErrNoGoodCopy, and it holds the failure of the mark. When a pack
+// could not be read, it holds that error instead, and the run writes no mark.
 func TestNoGoodCopyWithoutMark(t *testing.T) {
 	t.Parallel()
 	errMark := errors.New("mark refused")
@@ -101,11 +101,11 @@ func TestNoGoodCopyWithoutMark(t *testing.T) {
 		// lose is set when the packs are gone before the run starts.
 		lose   bool
 		first  error
-		wanted []error
+		wanted error
 	}{
-		"not stored":              {lose: true, first: store.ErrNotFound},
-		"gone when read":          {first: store.ErrNotFound},
-		"not stored, read failed": {lose: true, first: errDown, wanted: []error{errDown}},
+		"not stored":              {lose: true, first: store.ErrNotFound, wanted: errMark},
+		"gone when read":          {first: store.ErrNotFound, wanted: errMark},
+		"not stored, read failed": {lose: true, first: errDown, wanted: errDown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -127,7 +127,10 @@ func TestNoGoodCopyWithoutMark(t *testing.T) {
 			before := contents(fx.mem)
 
 			_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
-			e := assertPruneError(t, err, append(tc.wanted, ErrNoGoodCopy, ErrRepository, errMark)...)
+			e := assertPruneError(t, err, ErrNoGoodCopy, ErrRepository, tc.wanted)
+			if tc.wanted != errMark && errors.Is(err, errMark) {
+				t.Fatalf("error %v; want no write of a mark", err)
+			}
 			for _, id := range []seal.ID{packs1[0], packs2[0]} {
 				if n := fx.r.Layout().Name(repo.KindPack, id); !strings.Contains(e.Object, n) {
 					t.Fatalf("error %v does not name the pack %s", e, n)
