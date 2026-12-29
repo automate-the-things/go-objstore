@@ -1,0 +1,127 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+const (
+	expiredKey     = "logs/a"
+	expiredLateKey = "logs/b" // its delete is made and returns an error
+)
+
+var errNotRecorded = errors.New("the change was not recorded")
+
+// expiredStorage lists two expired objects under two policies that both take
+// them, so the second policy finds no object any more.
+type expiredStorage struct {
+	common.Storage
+	action string
+	gone   map[string]bool
+}
+
+func (s *expiredStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
+	policy := common.LifecyclePolicy{ID: "first", Prefix: "logs/", Action: s.action, Destination: discardArchive{}}
+	second := policy
+	second.ID = "second"
+	return []common.LifecyclePolicy{policy, second}, nil
+}
+
+func (s *expiredStorage) ListWithOptions(context.Context, *common.ListOptions) (*common.ListResult, error) {
+	metadata := &common.Metadata{LastModified: time.Now().Add(-time.Hour)}
+	return &common.ListResult{Objects: []*common.ObjectInfo{
+		{Key: expiredLateKey, Metadata: metadata},
+		{Key: expiredKey, Metadata: metadata},
+	}}, nil
+}
+
+func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error {
+	if s.gone[key] {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	s.gone[key] = true
+	if key == expiredLateKey {
+		return errNotRecorded
+	}
+	return nil
+}
+
+func (s *expiredStorage) Archive(key string, _ common.Archiver) error {
+	return s.DeleteWithContext(context.Background(), key)
+}
+
+// discardArchive is the destination of the archive policies.
+type discardArchive struct{}
+
+func (discardArchive) Put(string, io.Reader) error { return nil }
+
+// captureErrorLog collects what is logged at error level during the test.
+func captureErrorLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	var buf bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	return &buf
+}
+
+// An object whose action returned an error is reported in the answer and in the log, and one that is
+// gone already is not.
+func TestApplyPoliciesReportsFailedObject(t *testing.T) {
+	for _, action := range []string{"delete", "archive"} {
+		t.Run(action, func(t *testing.T) {
+			storage := &expiredStorage{action: action, gone: map[string]bool{}}
+			executor := createTestToolExecutor(t, storage)
+			logged := captureErrorLog(t)
+			result, err := executor.executeApplyPolicies(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("executeApplyPolicies: %v", err)
+			}
+			var answer struct {
+				Message          string `json:"message"`
+				ObjectsProcessed int    `json:"objects_processed"`
+			}
+			if err := json.Unmarshal([]byte(result), &answer); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			if want := "lifecycle policies applied with errors, failed actions: 1"; answer.Message != want {
+				t.Errorf("message = %q, want %q", answer.Message, want)
+			}
+			if answer.ObjectsProcessed != 1 {
+				t.Errorf("objects_processed = %d, want 1", answer.ObjectsProcessed)
+			}
+			if got := logged.String(); strings.Count(got, "level=ERROR") != 1 ||
+				!strings.Contains(got, "key="+expiredLateKey) || !strings.Contains(got, errNotRecorded.Error()) {
+				t.Errorf("logged %q, want one line for %s", got, expiredLateKey)
+			}
+		})
+	}
+}
