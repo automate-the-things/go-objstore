@@ -1471,7 +1471,8 @@ func (l *Local) removeLeftovers(dir *objectDir, name string) {
 // pruneEmptyDirs removes dir and then its parents for as long as they are
 // empty and nobody holds them, stopping below the store's own directory. A directory that still holds
 // an object, a sidecar or an upload is kept, since os.Remove refuses it. It stops
-// at a symbolic link too, which os.Remove would unlink whatever it leads to.
+// at a symbolic link too, which os.Remove would unlink whatever it leads to. The delete
+// is complete before this, so a directory that has to stay is no error of the delete.
 //
 // It holds the write side of pruneMu, so it waits for the writers that are
 // between creating a directory and creating a file in it.

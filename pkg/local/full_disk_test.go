@@ -16,6 +16,7 @@
 package local
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -194,6 +195,63 @@ func TestDeleteBucketWithHeldDirectory(t *testing.T) {
 			require.DirExists(t, filepath.Join(dir, held))
 			release()
 			require.NoError(t, buckets.DeleteBucket(t.Context(), "bkt"))
+		})
+	}
+}
+
+// setHoldDir makes the hold of each directory end with an error during a test.
+func setHoldDir(t *testing.T, err error) {
+	t.Helper()
+	original := holdDir
+	t.Cleanup(func() { holdDir = original })
+	holdDir = func(*os.Root, string) (func(), error) { return nil, err }
+}
+
+// A directory stays when it cannot be asked whether somebody holds it. The delete of its
+// last object is complete all the same. Where directories have no hold, nobody has it.
+func TestEmptyDirectoryNeedsKnownHold(t *testing.T) {
+	for name, test := range map[string]struct {
+		err   error
+		stays bool
+	}{
+		"input or output error": {syscall.EIO, true},
+		"no permission":         {fs.ErrPermission, true},
+		"no locks left":         {syscall.ENOLCK, true},
+		"no hold here":          {errors.ErrUnsupported, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := sharedStore(t, t.TempDir(), "parent")
+			require.NoError(t, store.Put(sharedKey, strings.NewReader("parent")))
+			setHoldDir(t, test.err)
+			require.NoError(t, store.Delete(sharedKey))
+			exists, err := store.Exists(t.Context(), sharedKey)
+			require.NoError(t, err)
+			require.False(t, exists)
+
+			dir := filepath.Join(store.path, "dir")
+			if !test.stays {
+				require.NoDirExists(t, dir)
+				return
+			}
+			require.DirExists(t, dir)
+			require.ErrorIs(t, removeEmptyDir(openTestRoot(t, store.path), "dir"), test.err)
+			require.DirExists(t, dir)
+		})
+	}
+}
+
+// A bucket stays when its directories cannot be asked whether somebody holds them, and
+// the error says why.
+func TestDeleteBucketNeedsKnownHold(t *testing.T) {
+	for _, dirs := range []string{"bkt", "bkt/dir"} {
+		t.Run(dirs, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, dirs), 0700))
+			buckets, err := NewBuckets(map[string]string{settingBucketRoot: dir})
+			require.NoError(t, err)
+			setHoldDir(t, syscall.EIO)
+			require.ErrorIs(t, buckets.DeleteBucket(t.Context(), "bkt"), syscall.EIO)
+			require.DirExists(t, filepath.Join(dir, dirs))
 		})
 	}
 }
