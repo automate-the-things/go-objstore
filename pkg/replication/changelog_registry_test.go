@@ -31,7 +31,7 @@ import (
 // starts with it and the log is not rotated. SetPolicies replaces it.
 func TestDamagedPolicies(t *testing.T) {
 	marked := strings.Replace(lineA, "{}", `{"p":true}`, 1) + "\n"
-	for _, damaged := range []string{"null", "null\n", `["q",null]`, "[\"q\xff\"]", `{"q":true}`, `"q"`, ""} {
+	for _, damaged := range []string{"null", "null\n", `["q",null]`, "[\"q\xff\"]", `["q\ud83d"]`, `{"q":true}`, `"q"`, ""} {
 		t.Run(damaged, func(t *testing.T) {
 			logged := captureLog(t)
 			cl, path := openLogWith(t, lineA+"\n", 1)
