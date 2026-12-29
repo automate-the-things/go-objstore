@@ -496,6 +496,9 @@ type sdkReader struct {
 	// generics holds the type parameters of the Rust item that the tokens are
 	// in. They hide the names of the module.
 	generics []string
+	// public is the name of the exported TypeScript declaration that the tokens
+	// are in, and nothing for one that the package does not export.
+	public string
 }
 
 func newReader(fsys fs.FS, file string, lang language) *sdkReader {
@@ -503,7 +506,7 @@ func newReader(fsys fs.FS, file string, lang language) *sdkReader {
 }
 
 func (r *sdkReader) inside(tokens []sdkToken) *sdkReader {
-	return &sdkReader{file: r.file, lang: r.lang, tokens: tokens, module: r.module, generics: r.generics}
+	return &sdkReader{file: r.file, lang: r.lang, tokens: tokens, module: r.module, generics: r.generics, public: r.public}
 }
 
 func (r *sdkReader) done() bool { return len(r.tokens) == 0 }
@@ -524,12 +527,16 @@ func (r *sdkReader) next() string {
 	return text
 }
 
-func (r *sdkReader) fail(what string) {
-	line := 0
-	if !r.done() {
-		line = r.tokens[0].line
+// line returns the line of the next token, or 0 after the last one.
+func (r *sdkReader) line() int {
+	if r.done() {
+		return 0
 	}
-	sdkFail(r.file, line, "unknown form of %s at %q", what, r.peek())
+	return r.tokens[0].line
+}
+
+func (r *sdkReader) fail(what string) {
+	sdkFail(r.file, r.line(), "unknown form of %s at %q", what, r.peek())
 }
 
 // refuse fails as fail does, and gives the whole text of r.
@@ -3403,9 +3410,6 @@ func typescriptAPI(fsys fs.FS) []string {
 			if l.kind == kindValueExport {
 				continue
 			}
-			if l.kind == kindConstant && l.detail == "" {
-				sdkFail(index, 0, "the constant %s has no type", name)
-			}
 			if l.kind == kindDefault && typescriptNamed(l.detail) {
 				sdkFail(index, 0, "the guard cannot tell the value of the default %s of %s%s", l.detail, name, l.suffix)
 			}
@@ -4248,6 +4252,11 @@ func (p *typescriptPackage) declaration(r *sdkReader) (name string, lines []sdkL
 	abstract := r.accept(keywordAbstract)
 	async := r.accept(keywordAsync)
 	kind := r.next()
+	line := r.line()
+	r.public = ""
+	if p != nil && p.published["./"+strings.TrimSuffix(r.file, ".ts")+"."+r.peek()] != "" {
+		r.public = r.peek()
+	}
 	switch kind {
 	case keywordClass, keywordInterface:
 		name = r.name("a type")
@@ -4276,6 +4285,7 @@ func (p *typescriptPackage) declaration(r *sdkReader) (name string, lines []sdkL
 		if in.accept(":") {
 			typ = p.typeText(r, in.until(true, "="))
 		}
+		p.typed(r, line, typ, "the constant "+name+" has no type")
 		lines = append(lines, sdkLine{"", kindConstant, typ})
 	case keywordType:
 		name = r.name("a type")
@@ -4336,6 +4346,7 @@ func (p *typescriptPackage) member(r *sdkReader, inInterface bool) []sdkLine {
 		}
 		return lines
 	}
+	line := r.line()
 	name := r.name("a member")
 	optional := r.accept("?")
 	r.accept("!")
@@ -4359,6 +4370,7 @@ func (p *typescriptPackage) member(r *sdkReader, inInterface bool) []sdkLine {
 		if r.accept(":") {
 			typ = p.typeText(r, r.until(true, "=", ";", ","))
 		}
+		p.typed(r, line, typ, "the field "+r.public+"."+name+" has no type")
 		if optional {
 			typ = strings.TrimSpace("optional " + typ)
 		}
@@ -4388,7 +4400,17 @@ func typescriptPrefix(modifiers map[string]bool) string {
 	return prefix
 }
 
+// typed refuses a public declaration without a type in the source: typ is its
+// text. The compiler infers such a type from the code, so it can change while
+// the line in the baseline stays. p is nil for a private member.
+func (p *typescriptPackage) typed(r *sdkReader, line int, typ, problem string) {
+	if p != nil && r.public != "" && typ == "" {
+		sdkFail(r.file, line, "%s, and the guard does not infer it", problem)
+	}
+}
+
 func (p *typescriptPackage) function(r *sdkReader, suffix, kind string, constructor bool) []sdkLine {
+	line := r.line()
 	generics := ""
 	if r.peek() == "<" {
 		generics = "<" + p.typeText(r, r.group("a function")) + ">"
@@ -4398,6 +4420,9 @@ func (p *typescriptPackage) function(r *sdkReader, suffix, kind string, construc
 	if r.peek() == ":" {
 		tokens := r.until(true, "{", ";", ",")
 		result = p.typeText(r, tokens[1:])
+	}
+	if !constructor && !strings.HasSuffix(kind, "setter") { // these have no result
+		p.typed(r, line, result, r.public+suffix+" has no type for its result")
 	}
 	// The last method of an interface can go without a separator.
 	if !r.accept(";") && !r.accept(",") && !r.done() {
@@ -4411,12 +4436,14 @@ func (p *typescriptPackage) function(r *sdkReader, suffix, kind string, construc
 			modifiers[param.next()] = true
 		}
 		rest := param.accept(ellipsis)
+		line := param.line()
 		name := param.name("a parameter")
 		undefined := param.accept("?")
 		typ := ""
 		if param.accept(":") {
 			typ = p.typeText(r, param.until(true, "="))
 		}
+		p.typed(r, line, typ, "the parameter "+name+" of "+r.public+suffix+" has no type")
 		value := param.accept("=")
 		optional := value || undefined || rest
 		if !optional {
