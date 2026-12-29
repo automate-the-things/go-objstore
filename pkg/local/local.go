@@ -99,7 +99,7 @@ type Local struct {
 
 // objectLocks hold an object body and its sidecar together. The sidecar names
 // the key the body is encrypted with, so a body must never be read with, or
-// left beside, the sidecar of another body. publishObject and removeObject hold
+// left beside, the sidecar of another body. publishObject and removeBody hold
 // the write side while they change the two files, UpdateMetadata while it reads
 // the sidecar and writes it back. openObject holds the read side while it reads the
 // key ID, and loadMetadata holds it.
@@ -109,10 +109,17 @@ type Local struct {
 // The root of one handle can also be below the root of another, so a lock
 // belongs to the directory that holds the object and not to the key. The locks
 // do not order the calls of two processes. Keys that share a lock only wait for
-// each other. No lock is held across a caller-supplied io.Reader or an
-// encrypter, and no call holds two of them.
+// each other. No lock is held across a caller-supplied io.Reader, an encrypter
+// or a change log, and no call holds two of them.
+//
+// changeLocks put the changes of one object into the change log in the order in
+// which they were made. A put, a multipart completion and a delete of a store
+// with a change log hold one from before the change until it is recorded, and
+// always take it before the lock of the object. Reads and stores without a
+// change log never wait for one, so a change log can use them.
 var (
 	objectLocks    [1024]sync.RWMutex
+	changeLocks    [len(objectLocks)]sync.Mutex
 	objectLockSeed = maphash.MakeSeed()
 )
 
@@ -122,16 +129,16 @@ var (
 // known: objects with the same file name then share a lock.
 type directoryID struct{ volume, file any }
 
-// objectLock returns the lock of the object with the file name base in the
-// directory. Names that a file system can take for one share it: those that differ
+// objectLock returns the index of the locks of the object with the file name
+// base in the directory. Names that a file system can take for one share it: those that differ
 // in letter case, in the Unicode form of a letter, or in an invisible character.
 // The disk is not asked, because the object may not be there yet.
-func objectLock(dir directoryID, base string) *sync.RWMutex {
+func objectLock(dir directoryID, base string) uint64 {
 	sum := maphash.Comparable(objectLockSeed, struct {
 		dir  directoryID
 		base string
 	}{dir, foldedName(base)})
-	return &objectLocks[sum%uint64(len(objectLocks))]
+	return sum % uint64(len(objectLocks))
 }
 
 // foldedName returns one spelling for all names that a file system can take for
@@ -154,6 +161,18 @@ type objectDir struct {
 	store *os.Root // the root that name is below
 	name  string
 	lock  *sync.RWMutex // of the object
+	order *sync.Mutex   // of the changes of the object
+}
+
+// orderChanges makes the call wait until the earlier changes of the object are
+// in the change log, and later ones until the returned function is called. It
+// comes before the lock of the object.
+func (l *Local) orderChanges(dir *objectDir) (release func()) {
+	if l.changeLog == nil {
+		return func() {}
+	}
+	dir.order.Lock()
+	return dir.order.Unlock
 }
 
 // openObjectDir opens the directory of an object. The error is fs.ErrNotExist
@@ -169,7 +188,8 @@ func openObjectDir(root *os.Root, key string) (*objectDir, error) {
 		_ = dir.Close()
 		return nil, err
 	}
-	return &objectDir{Root: dir, store: root, name: name, lock: objectLock(id, base)}, nil
+	index := objectLock(id, base)
+	return &objectDir{Root: dir, store: root, name: name, lock: &objectLocks[index], order: &changeLocks[index]}, nil
 }
 
 // errDirectoryReplaced reports that the path of an object leads to another
@@ -382,6 +402,9 @@ func (l *Local) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
 
 // SetChangeLog sets the change log for tracking Put and Delete operations.
 // When set, all mutations will be recorded to the change log for replication.
+// The changes of one object are recorded in the order in which they are made, so
+// RecordChange runs before the call that made the change returns. It can read
+// the store, but it must not change an object through a store with a change log.
 func (l *Local) SetChangeLog(changeLog ChangeLog) {
 	l.changeLog = changeLog
 }
@@ -495,19 +518,10 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	if metadata == nil {
 		metadata = &common.Metadata{}
 	}
-	recorded, err := l.replaceObject(root, key, metadata, encrypter, func(w io.Writer) error {
+	err = l.replaceObject(root, key, metadata, encrypter, func(w io.Writer) error {
 		_, werr := io.Copy(w, dataToWrite)
 		return werr
 	})
-	if recorded != "" {
-		err = l.recordChange(err, ChangeEvent{
-			Key:       recorded,
-			Operation: "put",
-			Timestamp: time.Now(),
-			ETag:      metadata.ETag,
-			Size:      metadata.Size,
-		})
-	}
 	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
@@ -550,16 +564,16 @@ func (l *Local) recordChange(result error, event ChangeEvent) error {
 // size, the times, the ETag and the at-rest entries of metadata; encrypter is
 // the one that write's data is encrypted with, or nil.
 //
-// It returns the key for the change log when the new object is in place, also
-// together with an error, and otherwise an empty key.
-func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) (string, error) {
+// When the new object is in place, the change is recorded, also when the call
+// returns an error.
+func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) error {
 	name := rootName(key)
 	digest := sha256.New()
 	body, err := stageFile(root, &l.pruneMu, name, 0644, true, func(w io.Writer) error {
 		return write(io.MultiWriter(w, digest))
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer body.discard()
 
@@ -579,15 +593,32 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 		BodySHA256: hex.EncodeToString(digest.Sum(nil)),
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer sidecar.discard()
 
-	recorded, err := l.publishObject(key, body, sidecar)
+	// The new body keeps the directory, and with it the lock, until the change
+	// is recorded.
+	dir, err := openObjectDir(root, key)
 	if err != nil {
-		return recorded, err
+		return err
 	}
-	return recorded, flushObject(root, filepath.Dir(name))
+	defer func() { _ = dir.Close() }()
+	defer l.orderChanges(dir)()
+	recorded, err := l.publishObject(dir, key, body, sidecar)
+	if recorded == "" {
+		return err
+	}
+	if err == nil {
+		err = flushObject(root, filepath.Dir(name))
+	}
+	return l.recordChange(err, ChangeEvent{
+		Key:       recorded,
+		Operation: "put",
+		Timestamp: time.Now(),
+		ETag:      metadata.ETag,
+		Size:      metadata.Size,
+	})
 }
 
 // publishObject renames a staged body and its staged sidecar into place under
@@ -607,14 +638,9 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 // It returns the key for the change log. An error before the commit point comes
 // with an empty key. An error after it leaves the new object in place and comes
 // with the key, because the change has to be recorded.
-func (l *Local) publishObject(key string, body, sidecar *stagedFile) (string, error) {
+func (l *Local) publishObject(dir *objectDir, key string, body, sidecar *stagedFile) (string, error) {
 	root, name := body.root, rootName(key)
 	// The staged files keep the directory from being removed.
-	dir, err := openObjectDir(root, key)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = dir.Close() }()
 	dir.lock.Lock()
 	defer dir.lock.Unlock()
 	if err := settleObject(root, key); err != nil {
@@ -963,7 +989,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	}
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
-	file, keyID, err := l.openObject(root, key)
+	file, stored, err := l.openObject(root, key)
 	if err != nil {
 		// Don't log "not found" errors - these are expected during initialization
 		// and should be handled by the caller. Only return a wrapped error.
@@ -975,7 +1001,11 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		return nil, err
 	}
 
-	encrypter, err := l.encrypterFor(keyID)
+	resolve := l.encrypterFor
+	if stored.encrypted() {
+		resolve = l.decrypterFor
+	}
+	encrypter, err := resolve(stored.keyID)
 	if err != nil {
 		_ = file.Close()
 		return nil, err
@@ -1097,16 +1127,25 @@ func storedCustom(root *os.Root, key string) (map[string]string, error) {
 	return stored.Custom, nil
 }
 
-// openObject opens the body of an object and returns the at-rest key ID that its
-// sidecar records. The ID is empty when no encrypter is configured, and for an
-// object that records no key, which uses the default key.
-func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) {
+// atRestRecord is what the sidecar of an object says about its encryption.
+type atRestRecord struct{ algorithm, keyID string }
+
+// encrypted reports whether the record names an encryption. The algorithm
+// "none" is the one of an encrypter that does not encrypt.
+func (r atRestRecord) encrypted() bool {
+	return r.keyID != "" || (r.algorithm != "" && r.algorithm != "none")
+}
+
+// openObject opens the body of an object and returns the at-rest entries that
+// its sidecar records. They are empty when no encrypter is configured, and for
+// an object that records no key, which uses the default key.
+func (l *Local) openObject(root *os.Root, key string) (*os.File, atRestRecord, error) {
 	if l.atRestEncrypterFactory == nil {
 		file, err := root.Open(rootName(key))
-		return file, "", err
+		return file, atRestRecord{}, err
 	}
 	var file *os.File
-	var keyID string
+	var stored atRestRecord
 	err := retryReplaced(root, key, func(dir *objectDir) error {
 		dir.lock.RLock()
 		defer dir.lock.RUnlock()
@@ -1122,10 +1161,11 @@ func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) 
 			_ = opened.Close()
 			return err
 		}
-		file, keyID = opened, custom[atRestKeyIDEntry]
+		file = opened
+		stored = atRestRecord{algorithm: custom[atRestAlgorithmEntry], keyID: custom[atRestKeyIDEntry]}
 		return nil
 	})
-	return file, keyID, err
+	return file, stored, err
 }
 
 // keepAtRestEntries gives metadata the at-rest entries of the stored object in
@@ -1176,8 +1216,8 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
 
-	recorded, size, err := l.removeObject(root, key)
-	if err != nil && recorded == "" {
+	size, removed, flushed, err := l.removeObject(root, key)
+	if err != nil && !removed {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
 		if os.IsNotExist(err) {
@@ -1188,14 +1228,9 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 		return err
 	}
 
-	if err == nil {
+	if flushed {
 		l.pruneEmptyDirs(filepath.Dir(name))
 	}
-	err = l.recordChange(err, ChangeEvent{
-		Key:       recorded,
-		Operation: "delete",
-		Timestamp: time.Now(),
-	})
 	if err != nil {
 		log.Printf("[LOCAL] ✗ DELETE '%s' failed after the object was removed: %v", key, err)
 		return err
@@ -1205,59 +1240,113 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	return nil
 }
 
-// removeObject removes the body of an object and then its sidecar, if it has one,
-// and returns the key for the change log and the size of the body. The body goes
-// first: when it cannot be removed, the object keeps the sidecar that names its
-// key. A key that resolves outside the root is refused here rather than unlinked.
+// removeObject removes the body of an object, records the change and then removes
+// the sidecar, if there is one. It returns the size of the body, whether the body
+// was removed, and whether that is on disk. The body goes first: when it cannot
+// be removed, the object keeps the sidecar that names its key.
 //
 // The directory is flushed before the sidecar goes, so a power loss cannot bring
-// back the body without it. When the flush fails, the sidecar stays and the error
-// comes with the key, because the body is gone and the change has to be recorded.
-// Any other error comes with an empty key.
-func (l *Local) removeObject(root *os.Root, key string) (recorded string, size int64, err error) {
+// back the body without it. When the flush fails, the sidecar stays, and the change
+// is recorded all the same, because the body is gone.
+//
+// The change is recorded before the last file of the object goes. An empty
+// directory can be removed by any other delete, and a put then makes a new one,
+// which has other locks: its change could be recorded before this one.
+func (l *Local) removeObject(root *os.Root, key string) (size int64, removed, flushed bool, err error) {
 	dir, err := openObjectDir(root, key)
 	if err != nil {
-		return "", 0, err
+		return 0, false, false, err
 	}
 	defer func() { _ = dir.Close() }()
+	defer l.orderChanges(dir)()
+	// From here on the names are below the directory that the locks belong to.
+	// Its path can lead to a new directory as soon as the body is gone.
+	name := filepath.Base(rootName(key))
+	if l.changeLog != nil {
+		defer keepDir(dir.Root, name)()
+	}
+	recorded, size, flushed, err := l.removeBody(dir, key)
+	removed = recorded != ""
+	if removed {
+		err = l.recordChange(err, ChangeEvent{
+			Key:       recorded,
+			Operation: "delete",
+			Timestamp: time.Now(),
+		})
+	}
+	// Without its body a sidecar counts for nothing, so one that cannot be
+	// removed does no harm: the next put replaces it.
+	if flushed {
+		removeLeftovers(dir, name)
+	}
+	return size, removed, flushed, err
+}
+
+// removeBody removes the body of an object and flushes the directory. It returns
+// the key for the change log, which is empty when it removed nothing, the size of
+// the body, and whether the flush was made. That is also made when the body was
+// gone already: the flush of the delete that removed it can have failed. A key
+// that resolves outside the root is refused here rather than unlinked.
+func (l *Local) removeBody(dir *objectDir, key string) (recorded string, size int64, flushed bool, err error) {
 	dir.lock.Lock()
 	defer dir.lock.Unlock()
-	info, err := root.Stat(rootName(key))
+	info, err := dir.store.Stat(rootName(key))
 	switch {
 	case err == nil:
 		size = info.Size()
 	case !errors.Is(err, fs.ErrNotExist):
-		return "", 0, err
+		return "", 0, false, err
 	}
 	// Nothing lists the name after the delete.
-	recorded, err = l.recordedKey(root, key)
+	recorded, err = l.recordedKey(dir.store, key)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
-	// From here on the names are below the directory that the lock belongs to.
-	// Its path can lead to a new directory as soon as the body is gone.
 	name := filepath.Base(rootName(key))
 	// When this fails, one of the two sidecars still belongs to the body.
 	unsettled := settleObject(dir.Root, name)
 	err = dir.Remove(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", size, errors.Join(err, unsettled)
+		return "", size, false, errors.Join(err, unsettled)
 	}
 	if err != nil {
 		recorded = ""
 	}
-	// Also when the body was gone already: the flush of the delete that removed it
-	// can have failed. The path of the directory is not used, for the reason above.
+	// The path of the directory is not used: it can lead to a new one by now.
 	if ferr := flushObject(dir.Root, "."); ferr != nil {
-		return recorded, size, ferr
+		return recorded, size, false, ferr
 	}
-	// Without its body a sidecar counts for nothing, so one that cannot be
-	// removed does no harm: the next put replaces it.
+	return recorded, size, true, err
+}
+
+// keepDir keeps the directory of an object from being removed as empty until the
+// returned function is called. A sidecar does that already. When the file for it
+// cannot be created, the delete goes on: a full disk must not stop it.
+func keepDir(dir *os.Root, name string) (release func()) {
+	if _, err := dir.Lstat(name + metadataSuffix); err == nil {
+		return func() {}
+	}
+	file, held, err := createTemp(dir, ".")
+	if err != nil {
+		return func() {}
+	}
+	_ = file.Close()
+	return func() { _ = dir.Remove(held) }
+}
+
+// removeLeftovers removes what a deleted object leaves beside its body. A store
+// without a change log can have put the object again by now, and then the files
+// belong to that one.
+func removeLeftovers(dir *objectDir, name string) {
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
+	if _, err := dir.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
 	waitingBody, waitingSidecar := waitingNames(name)
 	for _, leftover := range []string{waitingSidecar, waitingBody, name + metadataSuffix} {
 		_ = dir.Remove(leftover)
 	}
-	return recorded, size, err
 }
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
@@ -1572,8 +1661,9 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 		dir.lock.RLock()
 		defer dir.lock.RUnlock()
 		// A delete that stopped after it removed the body leaves the sidecar.
+		// The sidecar of a body that cannot be looked up tells nothing either.
 		_, err := root.Stat(rootName(key))
-		if !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
 			metadata, err = readMetadata(root, key)
 		}
 		return dir.checked(err)
