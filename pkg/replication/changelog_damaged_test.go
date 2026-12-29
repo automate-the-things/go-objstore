@@ -325,6 +325,67 @@ func TestSyncIncrementalKeyWithHalfPair(t *testing.T) {
 	}
 }
 
+// An acknowledgement whose policy id has half a surrogate pair names no policy:
+// encoding/json reads the half as U+FFFD, which another policy can have as its
+// id. The line is damaged, so that policy does not lose the delete.
+func TestSyncIncrementalPolicyWithHalfPair(t *testing.T) {
+	const policyID = "p\ufffd"
+	for name, test := range map[string]struct {
+		processed string // the field as it is written in the log
+		damaged   bool
+	}{
+		"first half":                  {processed: `"processed":{"p\ud83d":true}`, damaged: true},
+		"second half":                 {processed: `"processed":{"p\ude00":true}`, damaged: true},
+		"after another policy":        {processed: `"processed":{"q":true,"p\uD83D":true}`, damaged: true},
+		"in the first of two fields":  {processed: `"processed":{"p\ud83d":true},"processed":{}`, damaged: true},
+		"in a field with a capital P": {processed: `"Processed":{"p\ud83d":true},"processed":{}`, damaged: true},
+		"replacement character":       {processed: `"processed":{"p\ufffd":true}`},
+		"pair":                        {processed: `"processed":{"` + policyID + `":true,"p\ud83d\ude00":true}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			line := strings.NewReplacer(`"put"`, `"delete"`, `"processed":{}`, test.processed).Replace(lineA) + "\n"
+			cl, path := openLogWith(t, line, 1<<20)
+			dest := newExtendedMockStorage()
+			dest.data["a"] = []byte("content")
+			dest.objects["a"] = &common.Metadata{Size: 7}
+			syncer := &Syncer{
+				policy:   common.ReplicationPolicy{ID: policyID, SourceBackend: "mock", DestinationBackend: "mock"},
+				source:   newExtendedMockStorage(),
+				dest:     dest,
+				logger:   &mockLogger{},
+				auditLog: &mockAuditLogger{},
+				metrics:  NewReplicationMetrics(),
+			}
+			_, err := syncer.SyncIncremental(t.Context(), cl)
+			if test.damaged {
+				require.ErrorIs(t, err, errChangeLogDamaged)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Contains(t, dest.data, "a")
+			assertContent(t, path, line)
+		})
+	}
+}
+
+// JSON would store U+FFFD for a damaged byte in a policy id, so the event would
+// be acknowledged for another policy.
+func TestRecordChangePolicyNotUTF8(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	for _, policyID := range []string{"\xff", "p\xed\xa0\x80", "p\xc3"} {
+		err := cl.RecordChange(ChangeEvent{
+			Key: "b", Operation: "delete", Processed: map[string]bool{"q": true, policyID: true},
+		})
+		require.ErrorIs(t, err, errPolicyIDInvalid, "%q", policyID)
+	}
+	assertContent(t, path, lineA+"\n")
+
+	require.NoError(t, cl.RecordChange(ChangeEvent{
+		Key: "b", Operation: "delete", Processed: map[string]bool{"p": true, "\ufffd": true},
+	}))
+	require.Equal(t, []string{"a"}, unprocessedKeys(t, cl))
+}
+
 // A last line without a newline that is whole and holds no event is damage, as
 // it is in any other place: no crash leaves it. The reader names the file and the
 // line, and the next change does not move the line out of the log.

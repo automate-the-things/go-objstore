@@ -374,7 +374,8 @@ func (cl *JSONLChangeLog) refreshFile() error {
 
 // RecordChange records a new change event to the log and syncs it to disk.
 // An event without a key or with an operation other than "put" and "delete" is an
-// error, and so is one that takes more than 4 MiB in the log. A log that has reached its maximum size first moves to
+// error, and so is one that takes more than 4 MiB in the log or whose key or
+// policy id is not valid UTF-8. A log that has reached its maximum size first moves to
 // a segment, unless SetPolicies has named a policy. The new event is pending, so nothing
 // moves to a backup here but when the event is marked as processed. Safe for
 // concurrent use.
@@ -387,6 +388,11 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	}
 	if !utf8.ValidString(event.Key) {
 		return errChangeKeyInvalid
+	}
+	for policyID := range event.Processed {
+		if err := checkPolicyID(policyID); err != nil {
+			return err
+		}
 	}
 
 	cl.mutex.Lock()
@@ -753,7 +759,7 @@ func parseLine(line []byte) (event loggedEvent, err error) {
 	var written struct {
 		Key       json.RawMessage `json:"key"`
 		ID        json.RawMessage `json:"id"`
-		Processed json.RawMessage `json:"processed"`
+		Processed writtenMarks    `json:"processed"`
 	}
 	if !utf8.Valid(line) || json.Unmarshal(line, &event.ChangeEvent) != nil || json.Unmarshal(line, &written) != nil {
 		if cutOff(line) {
@@ -761,7 +767,8 @@ func parseLine(line []byte) (event loggedEvent, err error) {
 		}
 		return loggedEvent{}, errLineUnreadable
 	}
-	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil || !isExact(written.Key) {
+	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil ||
+		!isExact(written.Key) || !isExact(written.Processed) {
 		return loggedEvent{}, errLineUnreadable
 	}
 	if !supportedOperation(event.Operation) {
@@ -771,9 +778,19 @@ func parseLine(line []byte) (event loggedEvent, err error) {
 	return event, nil
 }
 
-// isExact tells whether a valid JSON string stands for exactly one Go string. An escape for
-// one half of a surrogate pair stands for no character. The decoder puts U+FFFD in its
-// place, which is a valid character of another key.
+// writtenMarks is the text of each processed field of a line. The decoder adds the
+// marks of all of them to one map, so the text of the last one is not enough.
+type writtenMarks []byte
+
+// UnmarshalJSON adds the text of one more field.
+func (m *writtenMarks) UnmarshalJSON(text []byte) error {
+	*m = append(*m, text...)
+	return nil
+}
+
+// isExact tells whether each string in valid JSON text stands for exactly one Go string.
+// An escape for one half of a surrogate pair stands for no character. The decoder puts
+// U+FFFD in its place, which is a valid character of another key or policy id.
 func isExact(text []byte) bool {
 	for i := 0; i < len(text); i++ {
 		if text[i] != '\\' {
@@ -1535,12 +1552,12 @@ func (cl *JSONLChangeLog) readPolicies() ([]string, error) {
 		return nil, fmt.Errorf("failed to read the policies of the change log: %w", err)
 	}
 	// encoding/json takes null for an empty list or an empty id, and replaces
-	// a damaged byte in an id, all without an error.
+	// a damaged byte or half a surrogate pair in an id, all without an error.
 	var ids []*string
 	if err := json.Unmarshal(data, &ids); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", errPoliciesDamaged, cl.policiesPath(), err)
 	}
-	if ids == nil || slices.Contains(ids, nil) || !utf8.Valid(data) {
+	if ids == nil || slices.Contains(ids, nil) || !utf8.Valid(data) || !isExact(data) {
 		return nil, fmt.Errorf("%w: %s", errPoliciesDamaged, cl.policiesPath())
 	}
 	policies := make([]string, 0, len(ids))
