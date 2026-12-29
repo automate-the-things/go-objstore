@@ -10,6 +10,8 @@ package store
 import (
 	"context"
 	"errors"
+
+	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 )
 
 // Store holds a repository's objects. Implementations are safe for
@@ -29,11 +31,20 @@ type Store interface {
 // PruneStore is a Store that can also remove objects. It is the privileged
 // capability prune runs with; the backup and restore paths take a Store, and
 // a repository never exposes removal from the store it is opened on.
+//
+// GetPolicies is part of the interface, not an optional extension that prune
+// looks for, so the compiler refuses a store that does not say which policies its
+// server has, and a wrapper that embeds a PruneStore passes the answer on.
 type PruneStore interface {
 	Store
 	// Remove deletes name. Removing a name that does not exist fails with
 	// ErrNotFound, or succeeds on a backend that cannot tell.
 	Remove(ctx context.Context, name string) error
+	// GetPolicies returns the lifecycle policies of the server whose prefix is
+	// prefix, or every policy when prefix is empty. A store without a server, or on
+	// a server without policies, returns none and no error. A store that cannot read
+	// them fails.
+	GetPolicies(ctx context.Context, prefix string) ([]*objstore.LifecyclePolicy, error)
 }
 
 var (

@@ -189,8 +189,7 @@ func (k known) confirmed() bool {
 // forgotten snapshots, superseded indexes, unreferenced packs and old marks
 // are removed. Running again completes an interrupted run.
 //
-// When the store is a PolicyLister, a run, also a dry run, first fails with
-// ErrServerPolicy if a server policy deletes or archives objects of the
+// A run, also a dry run, first fails with ErrServerPolicy if a server policy deletes or archives objects of the
 // repository. A dry run fails with ErrNoGoodCopy when the store answers that it
 // holds no pack of a chunk that a kept snapshot uses. Any other run then reads these
 // packs, and uses one that a read finds. It fails with ErrNoGoodCopy, before it

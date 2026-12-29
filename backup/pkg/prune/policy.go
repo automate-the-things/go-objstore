@@ -17,34 +17,28 @@ import (
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
-// PolicyLister is a store that can list the lifecycle policies of its server.
-// When the store that a Pruner is opened on is one, each run first checks that
-// no such policy deletes or archives objects of the repository. The check is
-// not made on any other store.
+// PolicyLister lists the lifecycle policies of the server that a store is on. Every
+// store.PruneStore is one, so each run can check first that no such policy deletes
+// or archives objects of the repository.
 type PolicyLister interface {
 	// GetPolicies returns the policies whose prefix is prefix, or every policy
 	// when prefix is empty, as objstore.Client does.
 	GetPolicies(ctx context.Context, prefix string) ([]*objstore.LifecyclePolicy, error)
 }
 
-var _ PolicyLister = (*store.SDK)(nil)
+var _ PolicyLister = (store.PruneStore)(nil)
 
 // CheckServerPolicies fails with ErrServerPolicy, and names the policies, when a
-// server policy that deletes or archives applies to a name of the repository
-// under prefix in st: its config or a name in one of the directories of its
+// policy of l that deletes or archives applies to a name of the repository
+// under prefix: its config or a name in one of the directories of its
 // layout. A policy applies to every name that begins with its prefix, so one with
 // a shorter prefix counts, and so does one for a part of a directory. A policy for
 // other names under prefix does not count, nor does one in a directory of the
 // layout with a prefix that begins no name there, such as packs/zz/. It fails with
-// ErrRepository when the policies cannot be read, and checks nothing when st is not
-// a PolicyLister.
-func CheckServerPolicies(ctx context.Context, st store.Store, prefix string) error {
+// ErrRepository when the policies cannot be read.
+func CheckServerPolicies(ctx context.Context, l PolicyLister, prefix string) error {
 	const op = "check server policies"
 	layout := repo.NewLayout(prefix)
-	l, ok := st.(PolicyLister)
-	if !ok {
-		return nil
-	}
 	policies, err := l.GetPolicies(ctx, "")
 	if err != nil {
 		return fromRepo(op, err)

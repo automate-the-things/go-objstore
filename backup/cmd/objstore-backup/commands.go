@@ -141,8 +141,8 @@ func (e *env) openStore(ctx context.Context, conn *connFlags) (store.PruneStore,
 }
 
 // withRepo opens the repository as the backup identity, calls fn and
-// closes everything. fn returns the exit code and an error to print.
-func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r *repo.Repository, st store.Store, w io.Writer) (int, error)) int {
+// closes everything. Of the store, fn gets only the policies of its server. fn returns the exit code and an error to print.
+func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error)) int {
 	s, st, err := e.connect(ctx, &o.conn, &o.repo, 0)
 	if err != nil {
 		return e.fail(name, err)
@@ -244,7 +244,7 @@ func cmdBackup(ctx context.Context, e *env, args []string) int {
 	if err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ store.Store, w io.Writer) (code int, err error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ prune.PolicyLister, w io.Writer) (code int, err error) {
 		log := slog.New(slog.NewTextHandler(e.stderr, nil))
 		snap, err := e.snapshotter(scfg, log)
 		if err != nil {
@@ -300,7 +300,7 @@ func cmdSnapshots(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ store.Store, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ prune.PolicyLister, w io.Writer) (int, error) {
 		ids, err := r.ListSnapshots(ctx)
 		if err != nil {
 			return exitFailure, err
@@ -387,7 +387,7 @@ func cmdRestore(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ store.Store, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ prune.PolicyLister, w io.Writer) (int, error) {
 		id, err := resolve(ctx, r, pos[0])
 		if err != nil {
 			return exitFailure, err
@@ -435,7 +435,7 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, st store.Store, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error) {
 		var ids []seal.ID
 		for _, s := range pos {
 			id, err := resolve(ctx, r, s)
@@ -447,7 +447,7 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 		// The data comes first: an identity that may read the repository and not
 		// the policies still learns what is damaged.
 		rep, err := restore.Verify(ctx, r, restore.VerifyOptions{Snapshots: ids})
-		perr := prune.CheckServerPolicies(ctx, st, o.repo.repo)
+		perr := prune.CheckServerPolicies(ctx, l, o.repo.repo)
 		if err != nil && (rep == nil || len(rep.Problems) == 0 ||
 			errors.Is(err, restore.ErrRepository) || errors.Is(err, restore.ErrCanceled)) {
 			return exitFailure, errors.Join(err, perr)

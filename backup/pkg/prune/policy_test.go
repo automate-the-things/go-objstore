@@ -169,7 +169,32 @@ func TestServerPolicy(t *testing.T) {
 	sameContents(t, before, contents(fx.mem))
 }
 
-// TestServerPolicyNotRead stops the run when the policies cannot be read.
+// wrapped is a store that adds nothing to the one it embeds.
+type wrapped struct {
+	store.PruneStore
+}
+
+// TestServerPolicyBehindWrapper runs prune on a wrapper around a store on a server
+// with a policy that deletes. The wrapper does not hide the policy from the check.
+func TestServerPolicyBehindWrapper(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newFixture(t)
+	fx.three(t)
+	fx.st.policies = []*objstore.LifecyclePolicy{{ID: "expire", Prefix: prefix, Action: "delete"}}
+	pr, err := Open(ctx, wrapped{PruneStore: fx.st}, prefix, passphrase(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = pr.Close() }()
+	before := contents(fx.mem)
+	_, err = pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+	if e := assertPruneError(t, err, ErrServerPolicy); !strings.Contains(e.Object, `"expire"`) {
+		t.Fatalf("error %v does not name the policy", e)
+	}
+	sameContents(t, before, contents(fx.mem))
+}
+
 // policied is a store on a server with lifecycle policies.
 type policied struct {
 	store.Store
@@ -256,6 +281,7 @@ func TestServerPolicyNames(t *testing.T) {
 	}
 }
 
+// TestServerPolicyNotRead stops the run when the policies cannot be read.
 func TestServerPolicyNotRead(t *testing.T) {
 	t.Parallel()
 	fx := newFixture(t)
