@@ -17,6 +17,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from objstore._http import build_auth_headers, handle_http_error
 from objstore._jsonrpc import raise_rpc_error
+from objstore._outcome import run_succeeded
 from objstore.exceptions import (
     ConnectionError,
     ServerError,
@@ -616,7 +617,7 @@ class McpClient:
         """
         result = self._call_tool("objstore_apply_policies", {})
         return ApplyPoliciesResponse(
-            success=result.get("success", True),
+            success=run_succeeded(result),
             policies_count=result.get("policies_count", 0),
             objects_processed=result.get("objects_processed", 0),
             message=result.get("message", "Policies applied successfully"),

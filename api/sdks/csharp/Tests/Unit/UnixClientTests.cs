@@ -614,6 +614,24 @@ public class UnixClientTests : IAsyncDisposable
         processed.Should().Be(15);
     }
 
+    [Theory]
+    [InlineData("""{"success":false,"policies_count":1,"objects_processed":2,"failed_actions":3}""", false)]
+    [InlineData("""{"success":false,"policies_count":1,"objects_processed":2}""", false)]
+    [InlineData("""{"policies_count":1,"objects_processed":2,"failed_actions":3}""", false)]
+    [InlineData("""{"success":true,"policies_count":1,"objects_processed":2,"failed_actions":0}""", true)]
+    [InlineData("""{"policies_count":1,"objects_processed":2}""", true)]
+    public async Task Unix_ApplyPolicies_ReturnsTheOutcomeOfTheServer(string answer, bool expected)
+    {
+        var socketPath = await StartMockServer(answer);
+        using var client = new UnixClient(socketPath);
+
+        var (success, count, processed) = await client.ApplyPoliciesAsync();
+
+        success.Should().Be(expected);
+        count.Should().Be(1);
+        processed.Should().Be(2);
+    }
+
     [Fact]
     public async Task Unix_ApplyPolicies_Error()
     {
@@ -773,6 +791,22 @@ public class UnixClientTests : IAsyncDisposable
         var result = await client.TriggerReplicationAsync("r1");
 
         result.Success.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("""{"success":false,"objects_synced":1,"objects_failed":0,"bytes_transferred":8}""", false)]
+    [InlineData("""{"objects_synced":1,"objects_failed":2,"bytes_transferred":8}""", false)]
+    [InlineData("""{"objects_synced":1,"objects_failed":0,"bytes_transferred":8,"errors":["refused"]}""", false)]
+    [InlineData("""{"objects_synced":1,"objects_failed":0,"bytes_transferred":8}""", true)]
+    public async Task Unix_TriggerReplication_ReturnsTheOutcomeOfTheServer(string answer, bool expected)
+    {
+        var socketPath = await StartMockServer(answer);
+        using var client = new UnixClient(socketPath);
+
+        var result = await client.TriggerReplicationAsync("r1");
+
+        result.Success.Should().Be(expected);
+        result.SyncResult!.Synced.Should().Be(1);
     }
 
     [Fact]

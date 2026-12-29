@@ -335,7 +335,7 @@ module ObjectStore
 
         handle_response(response) do |body|
           {
-            success: true,
+            success: run_succeeded?(body),
             policies_count: body["policies_count"] || 0,
             objects_processed: body["objects_processed"] || 0,
             message: body["message"]
@@ -395,7 +395,7 @@ module ObjectStore
 
         handle_response(response) do |body|
           {
-            success: true,
+            success: run_succeeded?(body),
             result: body["result"]&.transform_keys(&:to_sym),
             message: body["message"]
           }
@@ -458,6 +458,13 @@ module ObjectStore
         parsed.is_a?(Hash) ? parsed : {}
       rescue JSON::ParserError
         {}
+      end
+
+      # Report whether a policy run succeeded. The success field decides, and a
+      # run with failed actions is a failure. An older server leaves the fields
+      # out, and its answer counts as a success.
+      def run_succeeded?(answer)
+        answer["success"] != false && !answer["failed_actions"].to_i.positive?
       end
 
       def handle_response(response)

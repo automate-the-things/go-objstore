@@ -316,6 +316,24 @@ RSpec.describe ObjectStore::Clients::McpClient do
       expect(res[:policies_count]).to eq(2)
     end
 
+    {
+      { success: false, policies_count: 1, objects_processed: 2, failed_actions: 3 } => false,
+      { success: false, policies_count: 1, objects_processed: 2 } => false,
+      { policies_count: 1, objects_processed: 2, failed_actions: 3 } => false,
+      { success: true, policies_count: 1, objects_processed: 2, failed_actions: 0 } => true,
+      { policies_count: 1, objects_processed: 2 } => true
+    }.each do |answer, expected|
+      it "mcp_apply_policies returns #{expected} for #{answer}" do
+        stub_tool_ok(**answer)
+
+        res = client.apply_policies
+
+        expect(res[:success]).to be(expected)
+        expect(res[:policies_count]).to eq(1)
+        expect(res[:objects_processed]).to eq(2)
+      end
+    end
+
     it "mcp_apply_policies_error" do
       stub_tool_error(code: -32603, message: "internal")
       expect { client.apply_policies }.to raise_error(ObjectStore::ServerError)

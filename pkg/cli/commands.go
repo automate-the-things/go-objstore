@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -489,15 +490,15 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 			switch policy.Action {
 			case "delete":
 				err := ctx.Storage.DeleteWithContext(ctxBg, obj.Key)
-				if err != nil && !errors.Is(err, common.ErrKeyNotFound) {
+				if lifecycle.Failed(err) {
 					// Log error but continue with other objects
 					fmt.Fprintf(os.Stderr, "Error deleting %s: %v\n", obj.Key, err)
 					failed++
 				}
 			case "archive":
 				if policy.Destination != nil {
-					err := ctx.Storage.Archive(obj.Key, policy.Destination)
-					if err != nil && !errors.Is(err, common.ErrKeyNotFound) {
+					err := ctx.Storage.Archive(obj.Key, lifecycle.Destination(policy.Destination))
+					if lifecycle.Failed(err) {
 						fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
 						failed++
 					}
