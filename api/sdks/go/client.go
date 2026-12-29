@@ -160,7 +160,8 @@ const (
 
 // ReplicationPolicy defines a replication configuration between storage backends.
 type ReplicationPolicy struct {
-	ID                   string
+	ID string
+	// SourceBackend is empty for the default backend of the server.
 	SourceBackend        string
 	SourceSettings       map[string]string
 	SourcePrefix         string
@@ -192,6 +193,10 @@ type SyncResult struct {
 }
 
 // ReplicationStatus contains policy information and metrics.
+//
+// The API document describes the last run of a policy, and a server can also send the
+// totals of every run. A total is zero when the server does not send it: the count of
+// the last run is only in LastRunObjectsSynced.
 type ReplicationStatus struct {
 	PolicyID              string
 	SourceBackend         string
@@ -204,6 +209,15 @@ type ReplicationStatus struct {
 	LastSyncTime          time.Time
 	AverageSyncDurationMs int64
 	SyncCount             int64
+
+	// State is the state that a REST or QUIC server reports, such as "running",
+	// "completed" or "failed". It is empty when the server does not send one.
+	State string
+	// LastRunObjectsSynced is the number of objects that the last run replicated. It
+	// is nil when the server does not send the number.
+	LastRunObjectsSynced *int64
+	// LastRunError is the error of the last run, or empty when the server names none.
+	LastRunError string
 }
 
 // Protocol represents the supported protocol types.

@@ -159,10 +159,6 @@ var fieldCalls = map[string]func(context.Context, Client) error{
 		_, err := c.Health(ctx)
 		return err
 	},
-	"ApplyPolicies": func(ctx context.Context, c Client) error {
-		_, err := c.ApplyPolicies(ctx)
-		return err
-	},
 	"GetReplicationStatus": func(ctx context.Context, c Client) error {
 		_, err := c.GetReplicationStatus(ctx, "r")
 		return err
@@ -176,9 +172,6 @@ var fieldCalls = map[string]func(context.Context, Client) error{
 var fieldAnswers = []answerCase{
 	{"Health", `{}`, "without the field status"},
 	{"Health", `{"status":null}`, "without the field status"},
-	{"ApplyPolicies", `{}`, "without the field policies_count"},
-	{"ApplyPolicies", `{"policies_count":1}`, "without the field objects_processed"},
-	{"ApplyPolicies", `{"policies_count":0,"objects_processed":0}`, ""},
 	{"GetReplicationStatus", `{}`, "without the field policy_id"},
 	{"GetReplicationStatus", `{"policy_id":"r","source_backend":"local","destination_backend":"s3","average_sync_duration":"0s"}`, "without the field total_objects_synced"},
 	{"GetReplicationStatus", `{"policy_id":"r","source_backend":"local","destination_backend":"s3","total_objects_synced":0,"average_sync_duration":"0s"}`, ""},
@@ -194,7 +187,8 @@ var replicationAnswers = []answerCase{
 	{"GetReplicationPolicies", `{"policies":[{"id":"r","source_backend":"local"}],"count":1}`, "without the field destination_backend"},
 	{"GetReplicationPolicies", `{"policies":[],"count":0}`, ""},
 	{"GetReplicationPolicy", `{}`, "without the field id"},
-	{"GetReplicationPolicy", `{"id":"r","destination_backend":"s3"}`, "without the field source_backend"},
+	{"GetReplicationPolicy", `{"id":"r"}`, "without the field destination_backend"},
+	{"GetReplicationPolicy", `{"id":"r","source_backend":null,"destination_backend":"s3"}`, "null in the field source_backend"},
 	{"TriggerReplication", `{"success":true}`, "without a sync result"},
 	{"TriggerReplication", `{"success":true,"result":null}`, "without a sync result"},
 	{"TriggerReplication", `{"success":true,"result":{}}`, "without the field policy_id"},
@@ -244,29 +238,99 @@ func TestRESTClient_TriggerReplication_Answers(t *testing.T) {
 	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
 }
 
+// checkDefaultSource reads policies without a source backend, alone and in a list, on a
+// client of a server that sends them.
+func checkDefaultSource(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
+	t.Helper()
+	const first, second = `{"id":"r","destination_backend":"s3","enabled":true}`, `{"id":"q","source_backend":"local","destination_backend":"gcs"}`
+	want := &ReplicationPolicy{ID: "r", DestinationBackend: "s3", Enabled: true}
+
+	t.Run("policy", func(t *testing.T) {
+		got, err := client(t, answer(first)).GetReplicationPolicy(t.Context(), "r")
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("list", func(t *testing.T) {
+		got, err := client(t, answer(`{"policies":[`+first+`,`+second+`],"count":2}`)).GetReplicationPolicies(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, []*ReplicationPolicy{want, {ID: "q", SourceBackend: "local", DestinationBackend: "gcs"}}, got)
+	})
+}
+
+func TestRESTClient_ReplicationPolicy_DefaultSource(t *testing.T) {
+	checkDefaultSource(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
+}
+
+// checkApplyAnswers applies the policies on a client of a server that sends each form of
+// answer that the API document allows, and some that are no success answer.
+func checkApplyAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
+	t.Helper()
+	for name, tc := range map[string]struct {
+		body string
+		want *ApplyPoliciesResult
+	}{
+		"message only":         {`{"message":"applied"}`, &ApplyPoliciesResult{Success: true, Message: "applied"}},
+		"message and success":  {`{"success":true,"message":"applied"}`, &ApplyPoliciesResult{Success: true, Message: "applied"}},
+		"policies only":        {`{"policies_count":2}`, &ApplyPoliciesResult{Success: true, PoliciesCount: 2}},
+		"objects only":         {`{"objects_processed":5}`, &ApplyPoliciesResult{Success: true, ObjectsProcessed: 5}},
+		"empty object":         {`{}`, &ApplyPoliciesResult{Success: true}},
+		"both counts":          {`{"message":"applied","policies_count":2,"objects_processed":5}`, &ApplyPoliciesResult{Success: true, PoliciesCount: 2, ObjectsProcessed: 5, Message: "applied"}},
+		"null":                 {`null`, nil},
+		"list":                 {`[]`, nil},
+		"message of a number":  {`{"message":1}`, nil},
+		"policies of a string": {`{"message":"applied","policies_count":"2"}`, nil},
+		"objects of a string":  {`{"message":"applied","objects_processed":"5"}`, nil},
+		"null policies":        {`{"message":"applied","policies_count":null}`, nil},
+		"null objects":         {`{"message":"applied","objects_processed":null}`, nil},
+		"no success":           {`{"success":false,"policies_count":2,"objects_processed":0}`, nil},
+		"error answer":         {`{"error":"Internal Server Error","policies_count":2,"objects_processed":0}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := client(t, answer(tc.body)).ApplyPolicies(t.Context())
+			if tc.want == nil {
+				require.Error(t, err)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRESTClient_ApplyPolicies_Answers(t *testing.T) {
+	checkApplyAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
+}
+
 // checkStatusAnswers asks for the status of the policy r on a client of a server that
 // sends the answer of the API document, that of the servers of this project, and some
 // that are neither.
 func checkStatusAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
 	t.Helper()
 	last := time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC)
+	count := func(n int64) *int64 { return &n }
 	for name, tc := range map[string]struct {
 		body string
 		want *ReplicationStatus
 	}{
 		"documented": {
 			`{"policy_id":"r","status":"completed","objects_replicated":42,"last_run":"2025-11-05T10:00:00Z","error":""}`,
-			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 42, LastSyncTime: last},
+			&ReplicationStatus{PolicyID: "r", State: "completed", LastRunObjectsSynced: count(42), LastSyncTime: last},
 		},
 		"documented without a policy": {
 			`{"status":"completed","objects_replicated":42,"last_run":"2025-11-05T10:00:00Z"}`,
-			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 42, LastSyncTime: last},
+			&ReplicationStatus{PolicyID: "r", State: "completed", LastRunObjectsSynced: count(42), LastSyncTime: last},
 		},
 		"documented with an error": {
 			`{"policy_id":"r","status":"failed","objects_replicated":0,"error":"no route"}`,
-			&ReplicationStatus{PolicyID: "r", TotalErrors: 1},
+			&ReplicationStatus{PolicyID: "r", State: "failed", LastRunObjectsSynced: count(0), LastRunError: "no route"},
 		},
-		"status only": {`{"status":"running"}`, &ReplicationStatus{PolicyID: "r"}},
+		"running":    {`{"status":"running"}`, &ReplicationStatus{PolicyID: "r", State: "running"}},
+		"completed":  {`{"status":"completed"}`, &ReplicationStatus{PolicyID: "r", State: "completed"}},
+		"failed":     {`{"status":"failed"}`, &ReplicationStatus{PolicyID: "r", State: "failed"}},
+		"count only": {`{"policy_id":"r","objects_replicated":42}`, &ReplicationStatus{PolicyID: "r", LastRunObjectsSynced: count(42)}},
+		"time only":  {`{"last_run":"2025-11-05T10:00:00Z"}`, &ReplicationStatus{PolicyID: "r", LastSyncTime: last}},
+		"error only": {`{"error":"no route"}`, &ReplicationStatus{PolicyID: "r", LastRunError: "no route"}},
 		"totals": {
 			`{"success":true,"policy_id":"r","source_backend":"local","destination_backend":"s3","enabled":true,"total_objects_synced":7,"total_objects_deleted":1,"total_bytes_synced":9,"total_errors":2,"last_sync_time":"2025-11-05T10:00:00Z","average_sync_duration":"2s","sync_count":3}`,
 			&ReplicationStatus{
@@ -277,11 +341,18 @@ func checkStatusAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) 
 		},
 		"totals and the last run": {
 			`{"policy_id":"r","status":"failed","objects_replicated":4,"error":"no route","total_objects_synced":7,"total_errors":2,"average_sync_duration":"2s"}`,
-			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 7, TotalErrors: 2, AverageSyncDurationMs: 2000},
+			&ReplicationStatus{
+				PolicyID: "r", TotalObjectsSynced: 7, TotalErrors: 2, AverageSyncDurationMs: 2000,
+				State: "failed", LastRunObjectsSynced: count(4), LastRunError: "no route",
+			},
 		},
 		"null":              {`null`, nil},
 		"null status":       {`{"policy_id":"r","status":null,"objects_replicated":42}`, nil},
-		"no status":         {`{"policy_id":"r","objects_replicated":42}`, nil},
+		"policy only":       {`{"policy_id":"r"}`, nil},
+		"list":              {`[]`, nil},
+		"null count":        {`{"policy_id":"r","status":"completed","objects_replicated":null}`, nil},
+		"null total":        {`{"policy_id":"r","status":"completed","total_objects_synced":null}`, nil},
+		"total of a string": {`{"policy_id":"r","status":"completed","total_objects_synced":"7"}`, nil},
 		"count of a string": {`{"policy_id":"r","status":"completed","objects_replicated":"42"}`, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

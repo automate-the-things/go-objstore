@@ -493,6 +493,7 @@ func (c *QUICClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 }
 
 // ApplyPolicies executes all lifecycle policies via POST /policies/apply.
+// A count of the result is zero when the server does not send it.
 func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, error) {
 	resp, err := c.doJSON(ctx, "POST", c.baseURL+"/policies/apply", nil)
 	if err != nil {
@@ -504,22 +505,7 @@ func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		return nil, httpStatusError("APPLY policies", resp.StatusCode)
 	}
 
-	var result struct {
-		Message          string `json:"message"`
-		PoliciesCount    int32  `json:"policies_count"`
-		ObjectsProcessed int32  `json:"objects_processed"`
-	}
-
-	if err := decodeBodyFields(resp.Body, &result, "apply policies answer", "policies_count", "objects_processed"); err != nil {
-		return nil, err
-	}
-
-	return &ApplyPoliciesResult{
-		Success:          true,
-		PoliciesCount:    result.PoliciesCount,
-		ObjectsProcessed: result.ObjectsProcessed,
-		Message:          result.Message,
-	}, nil
+	return decodeApplyAnswer(resp.Body)
 }
 
 // AddReplicationPolicy adds a replication policy via POST /replication/policies.
@@ -669,8 +655,8 @@ func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 }
 
 // GetReplicationStatus retrieves replication status via GET /replication/status/{id}.
-// An answer in the form of the API document tells only of the last run: the synced total
-// is then its number of objects, and the error total is one when it names an error.
+// An answer in the form of the API document tells only of the last run: its state, number
+// of objects and error are in fields of their own, and the totals are zero.
 func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) (*ReplicationStatus, error) {
 	reqURL := fmt.Sprintf("%s/replication/status/%s", c.baseURL, url.PathEscape(policyID))
 
@@ -793,10 +779,14 @@ type quicReplicationPolicy struct {
 }
 
 // UnmarshalJSON decodes a replication policy and fails when it does not say which
-// policy it is or which backends it joins, as a null entry of a list does not.
+// policy it is or where it copies to, as a null entry of a list does not. A policy
+// without a source backend uses the default backend, and keeps an empty name for it.
 func (p *quicReplicationPolicy) UnmarshalJSON(raw []byte) error {
 	type plain quicReplicationPolicy
-	return decodeFields(raw, (*plain)(p), "replication policy", "id", "source_backend", "destination_backend")
+	if err := decodeFields(raw, (*plain)(p), "replication policy", "id", "destination_backend"); err != nil {
+		return err
+	}
+	return checkOptionalFields(raw, "replication policy", "source_backend")
 }
 
 // toModel converts the QUIC wire representation into the SDK ReplicationPolicy type.
