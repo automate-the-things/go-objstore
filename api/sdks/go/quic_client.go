@@ -779,10 +779,14 @@ type quicReplicationPolicy struct {
 }
 
 // UnmarshalJSON decodes a replication policy and fails when it does not say which
-// policy it is or which backends it joins, as a null entry of a list does not.
+// policy it is or where it copies to, as a null entry of a list does not. A policy
+// without a source backend uses the default backend, and keeps an empty name for it.
 func (p *quicReplicationPolicy) UnmarshalJSON(raw []byte) error {
 	type plain quicReplicationPolicy
-	return decodeFields(raw, (*plain)(p), "replication policy", "id", "source_backend", "destination_backend")
+	if err := decodeFields(raw, (*plain)(p), "replication policy", "id", "destination_backend"); err != nil {
+		return err
+	}
+	return checkOptionalFields(raw, "replication policy", "source_backend")
 }
 
 // toModel converts the QUIC wire representation into the SDK ReplicationPolicy type.
