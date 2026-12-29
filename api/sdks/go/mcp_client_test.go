@@ -792,6 +792,33 @@ func TestMCPClient_TriggerReplication(t *testing.T) {
 	assert.Equal(t, int64(500), res.DurationMs)
 }
 
+// TestMCPClient_ReplicationFieldMissing has the server leave out the field that the
+// server always sends, or send null for it. An empty list of policies is an answer.
+func TestMCPClient_ReplicationFieldMissing(t *testing.T) {
+	for _, tc := range []struct{ tool, result, want string }{
+		{"objstore_list_replication_policies", `{"success":true,"count":0}`, "without a policy list"},
+		{"objstore_list_replication_policies", `{"success":true,"policies":null,"count":0}`, "without a policy list"},
+		{"objstore_list_replication_policies", `{"success":true,"policies":[],"count":0}`, ""},
+		{"objstore_trigger_replication", `{"success":true,"message":"triggered"}`, "without a sync result"},
+		{"objstore_trigger_replication", `{"success":true,"result":null}`, "without a sync result"},
+	} {
+		t.Run(tc.tool+" "+tc.result, func(t *testing.T) {
+			srv := httptest.NewServer(mcpTestHandler(t, tc.tool, tc.result, ""))
+			defer srv.Close()
+			client := newMCPClientForTest(t, srv.URL)
+			defer client.Close()
+
+			err := mcpCallsWithValue[tc.tool](t.Context(), client)
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
 // TestMCPClient_GetReplicationStatus exercises the objstore_get_replication_status tool call.
 func TestMCPClient_GetReplicationStatus(t *testing.T) {
 	result := `{"success":true,"policy_id":"rp1","source_backend":"local","destination_backend":"s3","enabled":true,"total_objects_synced":100,"total_objects_deleted":5,"total_bytes_synced":10240,"total_errors":2,"last_sync_time":"2025-06-01T12:00:00Z","average_sync_duration":"1s","sync_count":10}`

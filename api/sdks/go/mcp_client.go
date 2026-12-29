@@ -510,6 +510,10 @@ func (c *MCPClient) GetReplicationPolicies(ctx context.Context) ([]*ReplicationP
 	if err := c.callTool(ctx, "objstore_list_replication_policies", map[string]any{}, &result); err != nil {
 		return nil, err
 	}
+	// The server sends an empty list when it has no policies.
+	if result.Policies == nil {
+		return nil, errNoPolicyList
+	}
 
 	policies := make([]*ReplicationPolicy, len(result.Policies))
 	for i := range result.Policies {
@@ -561,17 +565,20 @@ func (c *MCPClient) TriggerReplication(ctx context.Context, opts *TriggerReplica
 		return nil, err
 	}
 
-	syncResult := &SyncResult{}
-	if result.Result != nil {
-		syncResult.PolicyID = result.Result.PolicyID
-		syncResult.Synced = result.Result.Synced
-		syncResult.Deleted = result.Result.Deleted
-		syncResult.Failed = result.Result.Failed
-		syncResult.BytesTotal = result.Result.BytesTotal
-		syncResult.Errors = result.Result.Errors
-		if d, err := time.ParseDuration(result.Result.Duration); err == nil {
-			syncResult.DurationMs = d.Milliseconds()
-		}
+	if result.Result == nil {
+		return nil, fmt.Errorf("%w: trigger replication answer without a sync result", ErrOperationFailed)
+	}
+
+	syncResult := &SyncResult{
+		PolicyID:   result.Result.PolicyID,
+		Synced:     result.Result.Synced,
+		Deleted:    result.Result.Deleted,
+		Failed:     result.Result.Failed,
+		BytesTotal: result.Result.BytesTotal,
+		Errors:     result.Result.Errors,
+	}
+	if d, err := time.ParseDuration(result.Result.Duration); err == nil {
+		syncResult.DurationMs = d.Milliseconds()
 	}
 
 	return syncResult, nil
