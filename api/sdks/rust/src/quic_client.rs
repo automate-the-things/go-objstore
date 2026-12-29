@@ -1,5 +1,5 @@
 use crate::duration::parse_go_duration_ms;
-use crate::error::{error_from_http_status, Error, Result};
+use crate::error::{check_apply_outcome, error_from_http_status, Error, Result};
 use crate::rest_client::replication_policy_to_rest_json;
 use crate::types::*;
 use bytes::{Buf, Bytes};
@@ -853,9 +853,18 @@ impl QuicClient {
             policies_count: i32,
             #[serde(default)]
             objects_processed: i32,
+            success: Option<bool>,
+            failed_actions: Option<i64>,
+            message: Option<String>,
         }
 
         let parsed: ApplyResponse = serde_json::from_slice(&data)?;
+        check_apply_outcome(
+            parsed.success,
+            parsed.failed_actions,
+            parsed.objects_processed,
+            parsed.message.as_deref(),
+        )?;
         Ok((parsed.policies_count, parsed.objects_processed))
     }
 
@@ -1871,6 +1880,37 @@ mod tests {
         let (count, processed) = client.apply_policies().await.unwrap();
         assert_eq!(count, 2);
         assert_eq!(processed, 17);
+    }
+
+    #[tokio::test]
+    async fn quic_apply_policies_failed_actions() {
+        // The first body is the answer of the server, the others name one field.
+        for body in [
+            r#"{"message":"Lifecycle policies applied with errors, failed actions: 1","policies_count":2,"objects_processed":4,"success":false,"failed_actions":1}"#,
+            r#"{"policies_count":2,"objects_processed":4,"failed_actions":1}"#,
+            r#"{"policies_count":2,"objects_processed":4,"success":false}"#,
+        ] {
+            let server = one("POST /policies/apply", MockResponse::new(200).body(body)).await;
+            let client = server.client().await;
+            let result = client.apply_policies().await;
+            assert!(
+                matches!(&result, Err(Error::OperationFailed(m)) if m.contains("objects processed: 4")),
+                "{body}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn quic_apply_policies_no_failed_actions() {
+        let server = one(
+            "POST /policies/apply",
+            MockResponse::new(200).body(
+                r#"{"message":"lifecycle policies applied successfully","policies_count":2,"objects_processed":4,"success":true,"failed_actions":0}"#,
+            ),
+        )
+        .await;
+        let client = server.client().await;
+        assert_eq!(client.apply_policies().await.unwrap(), (2, 4));
     }
 
     #[tokio::test]
