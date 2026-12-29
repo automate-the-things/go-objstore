@@ -41,6 +41,16 @@ func (existsFails) Exists(context.Context, string) (bool, error) {
 	return false, errExistsQuestion
 }
 
+// keyNotFound is a storage that answers every metadata read with
+// common.ErrKeyNotFound, also for an object whose data it holds.
+type keyNotFound struct {
+	common.Storage
+}
+
+func (keyNotFound) GetMetadata(_ context.Context, key string) (*common.Metadata, error) {
+	return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+}
+
 // storageWithoutMetadata returns a local storage that holds the data of
 // obj.bin and not its metadata file, as an interrupted write leaves it.
 func storageWithoutMetadata(t *testing.T) common.Storage {
@@ -77,6 +87,11 @@ func TestMissingMetadataIsNotAbsent(t *testing.T) {
 		{"GET absent", storage, http.MethodGet, "/objects/absent", http.StatusNotFound},
 		{"HEAD absent", storage, http.MethodHead, "/objects/absent", http.StatusNotFound},
 		{"metadata of absent", storage, http.MethodGet, "/metadata/absent", http.StatusNotFound},
+		{"GET data, key not found", keyNotFound{storage}, http.MethodGet, "/objects/obj.bin", http.StatusInternalServerError},
+		{"HEAD data, key not found", keyNotFound{storage}, http.MethodHead, "/objects/obj.bin", http.StatusOK},
+		{"metadata of data, key not found", keyNotFound{storage}, http.MethodGet, "/metadata/obj.bin", http.StatusInternalServerError},
+		{"GET absent, key not found", keyNotFound{storage}, http.MethodGet, "/objects/absent", http.StatusNotFound},
+		{"metadata of absent, key not found", keyNotFound{storage}, http.MethodGet, "/metadata/absent", http.StatusNotFound},
 		{"GET with a failed question", existsFails{storage}, http.MethodGet, "/objects/obj.bin", http.StatusServiceUnavailable},
 		{"HEAD with a failed question", existsFails{storage}, http.MethodHead, "/objects/obj.bin", http.StatusServiceUnavailable},
 		{"metadata with a failed question", existsFails{storage}, http.MethodGet, "/metadata/obj.bin", http.StatusServiceUnavailable},
