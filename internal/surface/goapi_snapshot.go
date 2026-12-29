@@ -424,6 +424,13 @@ func symbolName(obj types.Object) string { return obj.Pkg().Path() + "." + obj.N
 func (s *snapshot) addTypeName(obj *types.TypeName) {
 	if alias, ok := obj.Type().(*types.Alias); ok {
 		s.add(symbolName(obj), "alias%s = %s", s.typeParams(alias.TypeParams()), s.typeText(alias.Rhs()))
+		// The list has the members of a type of this repository under its own
+		// name. A type of another module can change with its version, so its
+		// members follow the alias.
+		target, ok := types.Unalias(deref(alias.Rhs())).(*types.Named)
+		if ok && target.Obj().Pkg() != nil && !inRepository(target.Obj().Pkg().Path()) {
+			s.addMembers(symbolName(obj), "", target)
+		}
 		return
 	}
 	if named, ok := obj.Type().(*types.Named); ok {
@@ -438,10 +445,15 @@ func (s *snapshot) addType(named *types.Named) {
 		return
 	}
 	s.described[symbol] = true
-	params := s.typeParams(named.TypeParams())
+	s.addMembers(symbol, s.typeParams(named.TypeParams()), named)
+}
+
+// addMembers lists what named is and its members under symbol, which is its own
+// name or that of an alias. params is the text of its type parameters.
+func (s *snapshot) addMembers(symbol, params string, named *types.Named) {
 	switch u := named.Underlying().(type) {
 	case *types.Interface:
-		s.addInterface(symbol, params, u)
+		s.addInterface(symbol, params, named.Obj().Pkg(), u)
 		return
 	case *types.Struct:
 		s.add(symbol, "struct%s", params)
@@ -479,7 +491,7 @@ func positional(u *types.Struct) []string {
 // with comparable type arguments.
 func isComparable(named *types.Named) bool {
 	n := named.TypeParams().Len()
-	if n == 0 {
+	if n == 0 || named.TypeArgs().Len() > 0 {
 		return types.Comparable(named)
 	}
 	args := slices.Repeat([]types.Type{types.Typ[types.Int]}, n)
@@ -488,7 +500,8 @@ func isComparable(named *types.Named) bool {
 	return err == nil && types.Comparable(instance)
 }
 
-func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
+// addInterface lists an interface that the package pkg declares.
+func (s *snapshot) addInterface(symbol, params string, pkg *types.Package, i *types.Interface) {
 	if !i.IsMethodSet() {
 		s.add(symbol, "constraint%s %s", params, s.typeText(i))
 		return
@@ -503,7 +516,7 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 	}
 	// A new RPC adds a method to the generated interfaces. The gRPC contract
 	// allows that, and gRPC does not promise that others can implement them.
-	if strings.HasPrefix(symbol, protoPath+".") {
+	if pkg.Path() == protoPath {
 		kind, methodKind = "generated-interface", "generated-interface-method"
 	}
 	s.add(symbol, "%s%s", kind, params)
