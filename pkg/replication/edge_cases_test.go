@@ -359,14 +359,6 @@ func TestNewSyncerOpaqueMode(t *testing.T) {
 		DestinationBackend:  "local",
 		DestinationSettings: map[string]string{"path": "/tmp/dst"},
 		ReplicationMode:     common.ReplicationModeOpaque,
-		Encryption: &common.EncryptionPolicy{
-			Source: &common.EncryptionConfig{
-				Enabled: true,
-			},
-			Destination: &common.EncryptionConfig{
-				Enabled: true,
-			},
-		},
 	}
 
 	syncer, err := NewSyncer(

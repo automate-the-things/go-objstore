@@ -733,6 +733,48 @@ func TestSyncIncrementalSourcePrefixAsListed(t *testing.T) {
 	}
 }
 
+// A prefix that the local backend refuses to list fails the incremental sync with the
+// error of the full sync. The changes stay pending, so a corrected prefix applies them.
+func TestSyncIncrementalRefusedSourcePrefix(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"absolute":        "/reports/",
+		"parent":          "../reports/",
+		"policy file":     common.LifecyclePolicyFile,
+		"own policy file": "own-policies.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			sync := newChangeLogSync()
+			source := local.New()
+			require.NoError(t, source.Configure(map[string]string{
+				"path":                 t.TempDir(),
+				"lifecycleManagerType": "persistent",
+				"lifecyclePolicyFile":  "own-policies.json",
+			}, common.Credentials{}))
+			sync.source = source
+			sync.policy.SourceBackend, sync.policy.SourcePrefix = "local", prefix
+			sync.to.data["reports/old"] = []byte("content")
+			cl, path := openLogWith(t, "", 1<<20)
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "reports/old", Operation: "delete"}))
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+
+			_, full := sync.SyncAll(t.Context())
+			require.Error(t, full)
+			result, err := sync.SyncIncremental(t.Context(), cl)
+			require.EqualError(t, err, full.Error())
+			assert.Nil(t, result)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after))
+			assert.Equal(t, []string{"delete"}, pendingOperations(t, cl))
+
+			sync.policy.SourcePrefix = "reports/"
+			assert.Equal(t, 1, sync.run(t, cl).Deleted)
+			assert.Empty(t, sync.to.data)
+		})
+	}
+}
+
 // The local backend records a key as the caller has spelled it. A put and a delete reach
 // the object that the full sync has copied, under the name that the source lists.
 func TestSyncIncrementalUsesListedName(t *testing.T) {
