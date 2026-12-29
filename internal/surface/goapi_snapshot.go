@@ -37,7 +37,6 @@ const (
 	GoAPIFile = "api/surface/go-api.txt"
 
 	modulePath = "github.com/jeremyhahn/go-objstore"
-	protoPath  = modulePath + "/api/proto"
 
 	// goAPITags turns on every storage backend.
 	goAPITags = "local,awss3,gcpstorage,azureblob,glacier,azurearchive"
@@ -459,7 +458,7 @@ func (s *snapshot) addType(named *types.Named) {
 func (s *snapshot) addMembers(symbol, params string, named *types.Named) {
 	switch u := named.Underlying().(type) {
 	case *types.Interface:
-		s.addInterface(symbol, params, named.Obj().Pkg(), u)
+		s.addInterface(symbol, params, u)
 		return
 	case *types.Struct:
 		s.add(symbol, "struct%s", params)
@@ -507,7 +506,7 @@ func isComparable(named *types.Named) bool {
 }
 
 // addInterface lists an interface that the package pkg declares.
-func (s *snapshot) addInterface(symbol, params string, pkg *types.Package, i *types.Interface) {
+func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 	if !i.IsMethodSet() {
 		s.add(symbol, "constraint%s %s", params, s.typeText(i))
 		return
@@ -519,11 +518,6 @@ func (s *snapshot) addInterface(symbol, params string, pkg *types.Package, i *ty
 		if !m.Exported() {
 			kind, methodKind = "sealed-interface", "sealed-interface-method"
 		}
-	}
-	// A new RPC adds a method to the generated interfaces. The gRPC contract
-	// allows that, and gRPC does not promise that others can implement them.
-	if pkg.Path() == protoPath {
-		kind, methodKind = "generated-interface", "generated-interface-method"
 	}
 	s.add(symbol, "%s%s", kind, params)
 	for m := range i.Methods() {

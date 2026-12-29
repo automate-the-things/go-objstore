@@ -174,10 +174,33 @@ components:
     Key: {type: apiKey, in: header, name: X-Key}
     Token: {type: http, scheme: bearer, bearerFormat: JWT}
 `
+	const servers = `
+servers: [{url: http://a}, {url: http://b}]
+paths:
+  /a:
+    get: {}
+  /b:
+    servers: [{url: http://c}]
+    get: {}
+    put:
+      servers: [{url: http://d}]
+`
 	for _, tc := range []struct {
 		name, document, old, text string
 		incompatible              bool
 	}{
+		{"other default server", "", "  - url: http://localhost:8080\n", "  - url: http://localhost:9090\n", true},
+		{"servers in another order", servers, "{url: http://a}, {url: http://b}", "{url: http://b}, {url: http://a}", true},
+		{"new default server", servers, "[{url: http://a}", "[{url: http://e}, {url: http://a}", true},
+		{"server at the end", servers, "{url: http://b}]", "{url: http://b}, {url: http://e}]", false},
+		{"removed server", servers, ", {url: http://b}", "", true},
+		{"no server left in the document", servers, "servers: [{url: http://a}, {url: http://b}]\n", "", true},
+		{"first server of a document", tagged, "\npaths:", "\nservers: [{url: http://a}]\npaths:", true},
+		{"other server of a path", servers, "http://c", "http://e", true},
+		{"path without its own server", servers, "    servers: [{url: http://c}]\n", "", true},
+		{"other server of an operation", servers, "http://d", "http://e", true},
+		{"operation without its own server", servers, "    put:\n      servers: [{url: http://d}]\n", "    put: {}\n", true},
+		{"first server of an operation", servers, "  /a:\n    get: {}", "  /a:\n    get: {servers: [{url: http://e}]}", true},
 		{"removed response property", "", "        version:\n          type: string\n", "        build:\n          type: string\n", true},
 		{"integer to string", "", "        size:\n          type: integer\n", "        size:\n          type: string\n", true},
 		{"renamed operation ID", "", "operationId: listObjects\n", "operationId: findObjects\n", true},
@@ -334,10 +357,12 @@ paths:
 		"/a.get no-security",
 		"/a.get no-tag",
 		"/a.get operation",
+		"/a.get server 0 /",
 		"/a.get.query:q parameter integer",
 		"/a.put no-security",
 		"/a.put no-tag",
 		"/a.put operation",
+		"/a.put server 0 /",
 		`/a.put.query:q default "x"`,
 		"/a.put.query:q required-parameter string",
 	}
@@ -412,6 +437,7 @@ paths:
 		"/a.get no-security",
 		"/a.get no-tag",
 		"/a.get operation",
+		"/a.get server 0 /",
 		"/a.get.query:a%20b parameter any",
 		"/a.get.query:a%252Eb parameter any",
 		"/a.get.query:a%2Eb parameter any",
@@ -540,6 +566,11 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{"paths: {}\n", "no operation"},
 		{"paths: [\n", "yaml"},
 		{op + "      callbacks: {}\n", `"callbacks"`},
+		{op + "      servers: []\n", "without a server"},
+		{op + "      servers: [{description: a}]\n", `the URL ""`},
+		{op + "      servers: [{url: 'http://{host}'}]\n", "the URL"},
+		{op + "      servers: [{url: http://a, variables: {}}]\n", `"variables"`},
+		{"servers: {url: http://a}\n" + op + "      tags: [a]\n", "/a.get"},
 		{op + "      security:\n", "without a list"},
 		{op + "      security: {Key: []}\n", "/a.get"},
 		{op + "      security: [null]\n", "empty entry"},

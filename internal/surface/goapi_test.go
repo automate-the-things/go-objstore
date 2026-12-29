@@ -414,11 +414,13 @@ type S struct { `+fields+" }")
 	}
 }
 
-// TestGoAPIGenerated adds an RPC to the generated interfaces, which the gRPC
-// contract allows, and removes one. The new RPC is an addition for the client
-// too, although a type that implements its interface stops compiling. One that
-// implements the interface of the server through the embedded generated type gets
-// the new method.
+// protoPath is the package of the generated gRPC code.
+const protoPath = modulePath + "/api/proto"
+
+// TestGoAPIGenerated adds an RPC to the generated interfaces and removes one. A
+// type of another module can implement the interface of the client and stops
+// compiling with the new RPC. One that implements the interface of the server
+// through the embedded generated type gets the new method.
 func TestGoAPIGenerated(t *testing.T) {
 	const (
 		client    = "package p\n\ntype Client interface { Get() }\n"
@@ -442,8 +444,8 @@ func TestGoAPIGenerated(t *testing.T) {
 				t.Errorf("an existing implementation with the new method: got the error %v, want one: %t", err, tc.stops)
 			}
 			one, two := listSource(t, protoPath, tc.source), listSource(t, protoPath, added)
-			if d := CompareLines(one, two); d.Incompatible() || d.Empty() {
-				t.Errorf("a new RPC:\n%swant a compatible addition", d)
+			if d := CompareLines(one, two); d.Empty() || d.Incompatible() != tc.stops {
+				t.Errorf("a new RPC:\n%swant an incompatible change: %t", d, tc.stops)
 			}
 			if d := CompareLines(two, one); !d.Incompatible() {
 				t.Errorf("a removed RPC:\n%swant an incompatible change", d)
