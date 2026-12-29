@@ -1674,37 +1674,36 @@ const pruneRetryAttempts = 100
 // between the two.
 //
 // It flushes the parent of each directory that it creates, so that the new
-// names are durable. When it returns, the directories that other calls in the
-// process were creating at that moment are durable as well: dir can be below one.
+// names are durable. No other call in the process sees a directory before that: it
+// waits, and when the flush fails, the directory is gone and it makes its own.
 func mkdirAllPruneSafe(root *os.Root, dir string) error {
 	if dir == "." || dir == "" {
 		return nil
 	}
 	for attempt := 1; ; attempt++ {
+		dirsInCreation.RLock()
 		info, err := root.Stat(dir)
+		dirsInCreation.RUnlock()
 		if err == nil && info.IsDir() {
-			break
+			return nil
 		}
 		if err == nil {
 			return &fs.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
 		}
-		dirsInCreation.RLock()
+		dirsInCreation.Lock()
 		err = createDir(root, dir)
-		dirsInCreation.RUnlock()
+		dirsInCreation.Unlock()
 		if err == nil {
-			break
+			return nil
 		}
 		if !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
 			return err
 		}
 	}
-	dirsInCreation.Lock()
-	defer dirsInCreation.Unlock()
-	return nil
 }
 
-// dirsInCreation is held for reading while directories are created and their names
-// are flushed. Who takes the write side waits until those names are durable. Like
+// dirsInCreation is held for writing while directories are created and their names
+// are flushed, so a directory that is found under the read side is durable. Like
 // the object locks it belongs to the process, because two roots can overlap.
 var dirsInCreation sync.RWMutex
 
