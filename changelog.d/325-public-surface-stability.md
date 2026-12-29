@@ -26,6 +26,8 @@
 - surfaces: the guard of the C# SDK writes each type with its namespace and follows `using` lines and aliases. Another type behind the same short name is refused as an incompatible change (#325)
 - surfaces: the guard of the TypeScript SDK refuses a package that does not ship the gRPC contract, which its gRPC client reads (#325)
 - TypeScript SDK: a unit test packs the package as npm publishes it, loads it with `import` and with `require`, and calls a gRPC server with each (#325)
+- server: the REST, QUIC and Unix socket answers to a policy run have the fields `success` and `failed_actions`, and the REST and QUIC clients of the Go SDK report the outcome in `Success` (#325)
+- surfaces: the checks cover the names that the generated Python module binds, the REST parameters and tags of each operation, release records without their data, and the replication schedule that the Unix server sends (#325)
 
 ### Changed
 
@@ -33,6 +35,10 @@
 - replication: a change log that has reached its maximum size no longer moves to a backup while a policy still needs one of its changes. The new method `JSONLChangeLog.SetPolicies` names the policies, in the file `<log>.policy`. Then a full log moves to a backup when all of them have processed it, and it grows until then. Call it with the ids of all policies when the program starts, before the first sync, and again when a policy is added or retired. Without it, also after an upgrade, the active log stays bounded: a full log moves to a segment, `<log>.seg000001` and so on, where every sync still finds its pending changes. The segments stay on disk until `SetPolicies` names the policies that have processed them. `Rotate` still moves the whole log at once, with its segments. `docs/replication/README.md` gives the order of the steps for a rotation by hand and for a new policy (#325)
 - replication: `SyncIncremental` calls for the same policy take turns on one `JSONLChangeLog` file, also across processes, through a lock file beside the log for each policy. A sync that waits returns the error of its context when the context ends first. Before, a sync could apply a delete after another one had applied and acknowledged the later put, and the object was missing at the destination (#325)
 - replication: the path of a change log is resolved once, when the log is opened, also when it is absolute. The files beside the log are made in the directory where the system finds the log, also when `..` follows a symbolic link (#325)
+- replication: a policy that is added to a change log begins after the changes already in it, so an old delete no longer removes an unrelated object at its destination. Such a policy needs a full sync (#325)
+- replication: the change log refuses operations other than put and delete. A line with another one stops the sync and names its file and line number (#325)
+- replication: a sync keeps one key from start to end, and a copy fails when the key of an enabled encryption layer cannot be used any more. `NewSyncer` and `NewSyncerWithProvider` refuse enabled encryption without a usable key. Errors of a key lookup no longer show the text of the encrypter factory (#325)
+- replication: an incremental sync fails when the local source refuses the source prefix of the policy, and the changes stay pending (#325)
 
 ### Fixed
 
@@ -95,3 +101,14 @@
 - openapi: the document allows every page size that the object list accepts: `limit` and `max_results` can be 0, and a value above 1000 counts as 1000. Before, a client that checks the document refused such requests (#325)
 - openapi: the document names the field `file` of a multipart upload as required. The server already refused an upload without it (#325)
 - openapi: the document says that a policy with an existing ID replaces the stored one (201) or is refused (409), as the storage backend decides, for replication and for lifecycle policies. It also says that the interval of a replication policy is stored and returned but sets no schedule: all enabled policies run together, on the interval of the server (#325)
+- replication: a trigger with a null request or a null policy is refused. Before, it ran every policy (#325)
+- replication: a check interval above 9223372036 seconds is refused (#325)
+- replication: the recovery guide compares the keys of a local source by their cleaned path (#325)
+- lifecycle: an archive that its destination refused is always counted as a failed action (#325)
+- cli: `objstore policy apply` reads the outcome fields of the server, and a replication run shows its counts and errors over gRPC, REST and QUIC (#325)
+- storagefs: a rename whose write returns an error changes the metadata of the new name only when the storage shows that this rename stored the object. On a storage that cannot show it, the rename returns the error and leaves both objects and the metadata of the new name as they are (#325)
+- local: the change log records a change under the Unicode form of the name that a listing returns, so replication policies find the object (#325)
+- go sdk: the MCP and Unix socket clients report `Success: false` when a policy run has failed actions (#325)
+- c# sdk: the REST client can sync all replication policies again. It no longer sends a null `policy_id` (#325)
+- c#, python and ruby sdks: a lifecycle policy run with failed actions is reported as not successful, over every transport. The Python and Ruby replication triggers return the outcome that the server reports (#325)
+- typescript sdk: the gRPC client starts in both module formats whatever the `Error` settings are, and `applyPolicies` and `triggerReplication` return `success: false` when the server reports a failed run (#325)
