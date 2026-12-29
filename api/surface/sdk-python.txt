@@ -81,22 +81,22 @@ client.ObjectStoreClient.__init__.1 parameter protocol
 client.ObjectStoreClient.__init__.1 type Protocol
 client.ObjectStoreClient.__init__.10 default None
 client.ObjectStoreClient.__init__.10 parameter token
-client.ObjectStoreClient.__init__.10 type Optional[str]
+client.ObjectStoreClient.__init__.10 type typing.Optional[str]
 client.ObjectStoreClient.__init__.11 default None
 client.ObjectStoreClient.__init__.11 parameter headers
-client.ObjectStoreClient.__init__.11 type Optional[Dict[str, str]]
+client.ObjectStoreClient.__init__.11 type typing.Optional[typing.Dict[str, str]]
 client.ObjectStoreClient.__init__.12 default None
 client.ObjectStoreClient.__init__.12 parameter tenant_id
-client.ObjectStoreClient.__init__.12 type Optional[str]
+client.ObjectStoreClient.__init__.12 type typing.Optional[str]
 client.ObjectStoreClient.__init__.2 default None
 client.ObjectStoreClient.__init__.2 parameter base_url
-client.ObjectStoreClient.__init__.2 type Optional[str]
+client.ObjectStoreClient.__init__.2 type typing.Optional[str]
 client.ObjectStoreClient.__init__.3 default None
 client.ObjectStoreClient.__init__.3 parameter host
-client.ObjectStoreClient.__init__.3 type Optional[str]
+client.ObjectStoreClient.__init__.3 type typing.Optional[str]
 client.ObjectStoreClient.__init__.4 default None
 client.ObjectStoreClient.__init__.4 parameter port
-client.ObjectStoreClient.__init__.4 type Optional[int]
+client.ObjectStoreClient.__init__.4 type typing.Optional[int]
 client.ObjectStoreClient.__init__.5 default "v1"
 client.ObjectStoreClient.__init__.5 parameter api_version
 client.ObjectStoreClient.__init__.5 type str
@@ -111,19 +111,19 @@ client.ObjectStoreClient.__init__.8 parameter verify_ssl
 client.ObjectStoreClient.__init__.8 type bool
 client.ObjectStoreClient.__init__.9 default None
 client.ObjectStoreClient.__init__.9 parameter socket_path
-client.ObjectStoreClient.__init__.9 type Optional[str]
+client.ObjectStoreClient.__init__.9 type typing.Optional[str]
 client.ObjectStoreClient.add_policy method
-client.ObjectStoreClient.add_policy returns PolicyResponse
+client.ObjectStoreClient.add_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.add_policy.1 required-parameter policy
-client.ObjectStoreClient.add_policy.1 type LifecyclePolicy
+client.ObjectStoreClient.add_policy.1 type objstore.models.LifecyclePolicy
 client.ObjectStoreClient.add_replication_policy method
-client.ObjectStoreClient.add_replication_policy returns PolicyResponse
+client.ObjectStoreClient.add_replication_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.add_replication_policy.1 required-parameter policy
-client.ObjectStoreClient.add_replication_policy.1 type ReplicationPolicy
+client.ObjectStoreClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 client.ObjectStoreClient.apply_policies method
-client.ObjectStoreClient.apply_policies returns ApplyPoliciesResponse
+client.ObjectStoreClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 client.ObjectStoreClient.archive method
-client.ObjectStoreClient.archive returns ArchiveResponse
+client.ObjectStoreClient.archive returns objstore.models.ArchiveResponse
 client.ObjectStoreClient.archive.1 required-parameter key
 client.ObjectStoreClient.archive.1 type str
 client.ObjectStoreClient.archive.2 required-parameter destination_type
@@ -133,46 +133,46 @@ client.ObjectStoreClient.archive.3 type dict[str, str]
 client.ObjectStoreClient.close method
 client.ObjectStoreClient.close returns None
 client.ObjectStoreClient.delete method
-client.ObjectStoreClient.delete returns DeleteResponse
+client.ObjectStoreClient.delete returns objstore.models.DeleteResponse
 client.ObjectStoreClient.delete.1 required-parameter key
 client.ObjectStoreClient.delete.1 type str
 client.ObjectStoreClient.exists method
-client.ObjectStoreClient.exists returns ExistsResponse
+client.ObjectStoreClient.exists returns objstore.models.ExistsResponse
 client.ObjectStoreClient.exists.1 required-parameter key
 client.ObjectStoreClient.exists.1 type str
 client.ObjectStoreClient.get method
-client.ObjectStoreClient.get returns tuple[bytes, Metadata]
+client.ObjectStoreClient.get returns tuple[bytes, objstore.models.Metadata]
 client.ObjectStoreClient.get.1 required-parameter key
 client.ObjectStoreClient.get.1 type str
 client.ObjectStoreClient.get_metadata method
-client.ObjectStoreClient.get_metadata returns Metadata
+client.ObjectStoreClient.get_metadata returns objstore.models.Metadata
 client.ObjectStoreClient.get_metadata.1 required-parameter key
 client.ObjectStoreClient.get_metadata.1 type str
 client.ObjectStoreClient.get_policies method
-client.ObjectStoreClient.get_policies returns GetPoliciesResponse
+client.ObjectStoreClient.get_policies returns objstore.models.GetPoliciesResponse
 client.ObjectStoreClient.get_policies.1 default ""
 client.ObjectStoreClient.get_policies.1 parameter prefix
 client.ObjectStoreClient.get_policies.1 type str
 client.ObjectStoreClient.get_replication_policies method
-client.ObjectStoreClient.get_replication_policies returns GetReplicationPoliciesResponse
+client.ObjectStoreClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 client.ObjectStoreClient.get_replication_policy method
-client.ObjectStoreClient.get_replication_policy returns ReplicationPolicy
+client.ObjectStoreClient.get_replication_policy returns objstore.models.ReplicationPolicy
 client.ObjectStoreClient.get_replication_policy.1 required-parameter policy_id
 client.ObjectStoreClient.get_replication_policy.1 type str
 client.ObjectStoreClient.get_replication_status method
-client.ObjectStoreClient.get_replication_status returns GetReplicationStatusResponse
+client.ObjectStoreClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 client.ObjectStoreClient.get_replication_status.1 required-parameter policy_id
 client.ObjectStoreClient.get_replication_status.1 type str
 client.ObjectStoreClient.get_stream method
-client.ObjectStoreClient.get_stream returns Iterator[bytes]
+client.ObjectStoreClient.get_stream returns typing.Iterator[bytes]
 client.ObjectStoreClient.get_stream.1 required-parameter key
 client.ObjectStoreClient.get_stream.1 type str
 client.ObjectStoreClient.health method
-client.ObjectStoreClient.health returns HealthResponse
+client.ObjectStoreClient.health returns objstore.models.HealthResponse
 client.ObjectStoreClient.is_async property
 client.ObjectStoreClient.is_async returns bool
 client.ObjectStoreClient.list method
-client.ObjectStoreClient.list returns ListResponse
+client.ObjectStoreClient.list returns objstore.models.ListResponse
 client.ObjectStoreClient.list.1 default ""
 client.ObjectStoreClient.list.1 parameter prefix
 client.ObjectStoreClient.list.1 type str
@@ -184,48 +184,48 @@ client.ObjectStoreClient.list.3 parameter max_results
 client.ObjectStoreClient.list.3 type int
 client.ObjectStoreClient.list.4 default None
 client.ObjectStoreClient.list.4 parameter continue_from
-client.ObjectStoreClient.list.4 type Optional[str]
+client.ObjectStoreClient.list.4 type typing.Optional[str]
 client.ObjectStoreClient.max_retries attribute
 client.ObjectStoreClient.protocol attribute
 client.ObjectStoreClient.put method
-client.ObjectStoreClient.put returns PutResponse
+client.ObjectStoreClient.put returns objstore.models.PutResponse
 client.ObjectStoreClient.put.1 required-parameter key
 client.ObjectStoreClient.put.1 type str
 client.ObjectStoreClient.put.2 required-parameter data
-client.ObjectStoreClient.put.2 type Union[bytes, BinaryIO]
+client.ObjectStoreClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 client.ObjectStoreClient.put.3 default None
 client.ObjectStoreClient.put.3 parameter metadata
-client.ObjectStoreClient.put.3 type Optional[Metadata]
+client.ObjectStoreClient.put.3 type typing.Optional[objstore.models.Metadata]
 client.ObjectStoreClient.put_stream method
-client.ObjectStoreClient.put_stream returns PutResponse
+client.ObjectStoreClient.put_stream returns objstore.models.PutResponse
 client.ObjectStoreClient.put_stream.1 required-parameter key
 client.ObjectStoreClient.put_stream.1 type str
 client.ObjectStoreClient.put_stream.2 required-parameter data
-client.ObjectStoreClient.put_stream.2 type Union[bytes, BinaryIO]
+client.ObjectStoreClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 client.ObjectStoreClient.put_stream.3 default None
 client.ObjectStoreClient.put_stream.3 parameter metadata
-client.ObjectStoreClient.put_stream.3 type Optional[Metadata]
+client.ObjectStoreClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 client.ObjectStoreClient.remove_policy method
-client.ObjectStoreClient.remove_policy returns PolicyResponse
+client.ObjectStoreClient.remove_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.remove_policy.1 required-parameter policy_id
 client.ObjectStoreClient.remove_policy.1 type str
 client.ObjectStoreClient.remove_replication_policy method
-client.ObjectStoreClient.remove_replication_policy returns PolicyResponse
+client.ObjectStoreClient.remove_replication_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.remove_replication_policy.1 required-parameter policy_id
 client.ObjectStoreClient.remove_replication_policy.1 type str
 client.ObjectStoreClient.timeout attribute
 client.ObjectStoreClient.trigger_replication method
-client.ObjectStoreClient.trigger_replication returns TriggerReplicationResponse
+client.ObjectStoreClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 client.ObjectStoreClient.trigger_replication.1 required-parameter opts
-client.ObjectStoreClient.trigger_replication.1 type TriggerReplicationOptions
+client.ObjectStoreClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 client.ObjectStoreClient.update_metadata method
-client.ObjectStoreClient.update_metadata returns PolicyResponse
+client.ObjectStoreClient.update_metadata returns objstore.models.PolicyResponse
 client.ObjectStoreClient.update_metadata.1 required-parameter key
 client.ObjectStoreClient.update_metadata.1 type str
 client.ObjectStoreClient.update_metadata.2 required-parameter metadata
-client.ObjectStoreClient.update_metadata.2 type Metadata
+client.ObjectStoreClient.update_metadata.2 type objstore.models.Metadata
 client.Protocol class
-client.Protocol extends Enum
+client.Protocol extends enum.Enum
 client.Protocol extends str
 client.Protocol.GRPC value "grpc"
 client.Protocol.MCP value "mcp"
@@ -267,7 +267,7 @@ exceptions.ObjectStoreError.__init__.1 required-parameter message
 exceptions.ObjectStoreError.__init__.1 type str
 exceptions.ObjectStoreError.__init__.2 default None
 exceptions.ObjectStoreError.__init__.2 parameter status_code
-exceptions.ObjectStoreError.__init__.2 type Optional[int]
+exceptions.ObjectStoreError.__init__.2 type typing.Optional[int]
 exceptions.ObjectStoreError.message attribute
 exceptions.ObjectStoreError.status_code attribute
 exceptions.RateLimitError class
@@ -308,25 +308,25 @@ grpc_client.GrpcClient.__init__.4 parameter max_retries
 grpc_client.GrpcClient.__init__.4 type int
 grpc_client.GrpcClient.__init__.5 default None
 grpc_client.GrpcClient.__init__.5 parameter token
-grpc_client.GrpcClient.__init__.5 type Optional[str]
+grpc_client.GrpcClient.__init__.5 type typing.Optional[str]
 grpc_client.GrpcClient.__init__.6 default None
 grpc_client.GrpcClient.__init__.6 parameter headers
-grpc_client.GrpcClient.__init__.6 type Optional[Dict[str, str]]
+grpc_client.GrpcClient.__init__.6 type typing.Optional[typing.Dict[str, str]]
 grpc_client.GrpcClient.__init__.7 default None
 grpc_client.GrpcClient.__init__.7 parameter tenant_id
-grpc_client.GrpcClient.__init__.7 type Optional[str]
+grpc_client.GrpcClient.__init__.7 type typing.Optional[str]
 grpc_client.GrpcClient.add_policy method
-grpc_client.GrpcClient.add_policy returns PolicyResponse
+grpc_client.GrpcClient.add_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.add_policy.1 required-parameter policy
-grpc_client.GrpcClient.add_policy.1 type LifecyclePolicy
+grpc_client.GrpcClient.add_policy.1 type objstore.models.LifecyclePolicy
 grpc_client.GrpcClient.add_replication_policy method
-grpc_client.GrpcClient.add_replication_policy returns PolicyResponse
+grpc_client.GrpcClient.add_replication_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.add_replication_policy.1 required-parameter policy
-grpc_client.GrpcClient.add_replication_policy.1 type ReplicationPolicy
+grpc_client.GrpcClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 grpc_client.GrpcClient.apply_policies method
-grpc_client.GrpcClient.apply_policies returns ApplyPoliciesResponse
+grpc_client.GrpcClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 grpc_client.GrpcClient.archive method
-grpc_client.GrpcClient.archive returns ArchiveResponse
+grpc_client.GrpcClient.archive returns objstore.models.ArchiveResponse
 grpc_client.GrpcClient.archive.1 required-parameter key
 grpc_client.GrpcClient.archive.1 type str
 grpc_client.GrpcClient.archive.2 required-parameter destination_type
@@ -337,46 +337,46 @@ grpc_client.GrpcClient.channel attribute
 grpc_client.GrpcClient.close method
 grpc_client.GrpcClient.close returns None
 grpc_client.GrpcClient.delete method
-grpc_client.GrpcClient.delete returns DeleteResponse
+grpc_client.GrpcClient.delete returns objstore.models.DeleteResponse
 grpc_client.GrpcClient.delete.1 required-parameter key
 grpc_client.GrpcClient.delete.1 type str
 grpc_client.GrpcClient.exists method
-grpc_client.GrpcClient.exists returns ExistsResponse
+grpc_client.GrpcClient.exists returns objstore.models.ExistsResponse
 grpc_client.GrpcClient.exists.1 required-parameter key
 grpc_client.GrpcClient.exists.1 type str
 grpc_client.GrpcClient.extra_headers attribute
 grpc_client.GrpcClient.get method
-grpc_client.GrpcClient.get returns tuple[bytes, Metadata]
+grpc_client.GrpcClient.get returns tuple[bytes, objstore.models.Metadata]
 grpc_client.GrpcClient.get.1 required-parameter key
 grpc_client.GrpcClient.get.1 type str
 grpc_client.GrpcClient.get_metadata method
-grpc_client.GrpcClient.get_metadata returns Metadata
+grpc_client.GrpcClient.get_metadata returns objstore.models.Metadata
 grpc_client.GrpcClient.get_metadata.1 required-parameter key
 grpc_client.GrpcClient.get_metadata.1 type str
 grpc_client.GrpcClient.get_policies method
-grpc_client.GrpcClient.get_policies returns GetPoliciesResponse
+grpc_client.GrpcClient.get_policies returns objstore.models.GetPoliciesResponse
 grpc_client.GrpcClient.get_policies.1 default ""
 grpc_client.GrpcClient.get_policies.1 parameter prefix
 grpc_client.GrpcClient.get_policies.1 type str
 grpc_client.GrpcClient.get_replication_policies method
-grpc_client.GrpcClient.get_replication_policies returns GetReplicationPoliciesResponse
+grpc_client.GrpcClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 grpc_client.GrpcClient.get_replication_policy method
-grpc_client.GrpcClient.get_replication_policy returns ReplicationPolicy
+grpc_client.GrpcClient.get_replication_policy returns objstore.models.ReplicationPolicy
 grpc_client.GrpcClient.get_replication_policy.1 required-parameter policy_id
 grpc_client.GrpcClient.get_replication_policy.1 type str
 grpc_client.GrpcClient.get_replication_status method
-grpc_client.GrpcClient.get_replication_status returns GetReplicationStatusResponse
+grpc_client.GrpcClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 grpc_client.GrpcClient.get_replication_status.1 required-parameter policy_id
 grpc_client.GrpcClient.get_replication_status.1 type str
 grpc_client.GrpcClient.get_stream method
-grpc_client.GrpcClient.get_stream returns Iterator[bytes]
+grpc_client.GrpcClient.get_stream returns typing.Iterator[bytes]
 grpc_client.GrpcClient.get_stream.1 required-parameter key
 grpc_client.GrpcClient.get_stream.1 type str
 grpc_client.GrpcClient.health method
-grpc_client.GrpcClient.health returns HealthResponse
+grpc_client.GrpcClient.health returns objstore.models.HealthResponse
 grpc_client.GrpcClient.host attribute
 grpc_client.GrpcClient.list method
-grpc_client.GrpcClient.list returns ListResponse
+grpc_client.GrpcClient.list returns objstore.models.ListResponse
 grpc_client.GrpcClient.list.1 default ""
 grpc_client.GrpcClient.list.1 parameter prefix
 grpc_client.GrpcClient.list.1 type str
@@ -388,33 +388,33 @@ grpc_client.GrpcClient.list.3 parameter max_results
 grpc_client.GrpcClient.list.3 type int
 grpc_client.GrpcClient.list.4 default None
 grpc_client.GrpcClient.list.4 parameter continue_from
-grpc_client.GrpcClient.list.4 type Optional[str]
+grpc_client.GrpcClient.list.4 type typing.Optional[str]
 grpc_client.GrpcClient.max_retries attribute
 grpc_client.GrpcClient.port attribute
 grpc_client.GrpcClient.put method
-grpc_client.GrpcClient.put returns PutResponse
+grpc_client.GrpcClient.put returns objstore.models.PutResponse
 grpc_client.GrpcClient.put.1 required-parameter key
 grpc_client.GrpcClient.put.1 type str
 grpc_client.GrpcClient.put.2 required-parameter data
 grpc_client.GrpcClient.put.2 type bytes
 grpc_client.GrpcClient.put.3 default None
 grpc_client.GrpcClient.put.3 parameter metadata
-grpc_client.GrpcClient.put.3 type Optional[Metadata]
+grpc_client.GrpcClient.put.3 type typing.Optional[objstore.models.Metadata]
 grpc_client.GrpcClient.put_stream method
-grpc_client.GrpcClient.put_stream returns PutResponse
+grpc_client.GrpcClient.put_stream returns objstore.models.PutResponse
 grpc_client.GrpcClient.put_stream.1 required-parameter key
 grpc_client.GrpcClient.put_stream.1 type str
 grpc_client.GrpcClient.put_stream.2 required-parameter data
-grpc_client.GrpcClient.put_stream.2 type Union[bytes, BinaryIO]
+grpc_client.GrpcClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 grpc_client.GrpcClient.put_stream.3 default None
 grpc_client.GrpcClient.put_stream.3 parameter metadata
-grpc_client.GrpcClient.put_stream.3 type Optional[Metadata]
+grpc_client.GrpcClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 grpc_client.GrpcClient.remove_policy method
-grpc_client.GrpcClient.remove_policy returns PolicyResponse
+grpc_client.GrpcClient.remove_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.remove_policy.1 required-parameter policy_id
 grpc_client.GrpcClient.remove_policy.1 type str
 grpc_client.GrpcClient.remove_replication_policy method
-grpc_client.GrpcClient.remove_replication_policy returns PolicyResponse
+grpc_client.GrpcClient.remove_replication_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.remove_replication_policy.1 required-parameter policy_id
 grpc_client.GrpcClient.remove_replication_policy.1 type str
 grpc_client.GrpcClient.stub attribute
@@ -422,15 +422,15 @@ grpc_client.GrpcClient.tenant_id attribute
 grpc_client.GrpcClient.timeout attribute
 grpc_client.GrpcClient.token attribute
 grpc_client.GrpcClient.trigger_replication method
-grpc_client.GrpcClient.trigger_replication returns TriggerReplicationResponse
+grpc_client.GrpcClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 grpc_client.GrpcClient.trigger_replication.1 required-parameter opts
-grpc_client.GrpcClient.trigger_replication.1 type TriggerReplicationOptions
+grpc_client.GrpcClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 grpc_client.GrpcClient.update_metadata method
-grpc_client.GrpcClient.update_metadata returns PolicyResponse
+grpc_client.GrpcClient.update_metadata returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.update_metadata.1 required-parameter key
 grpc_client.GrpcClient.update_metadata.1 type str
 grpc_client.GrpcClient.update_metadata.2 required-parameter metadata
-grpc_client.GrpcClient.update_metadata.2 type Metadata
+grpc_client.GrpcClient.update_metadata.2 type objstore.models.Metadata
 mcp_client.McpClient class
 mcp_client.McpClient.__enter__ method
 mcp_client.McpClient.__enter__ returns McpClient
@@ -450,74 +450,74 @@ mcp_client.McpClient.__init__.3 parameter max_retries
 mcp_client.McpClient.__init__.3 type int
 mcp_client.McpClient.__init__.4 default None
 mcp_client.McpClient.__init__.4 parameter token
-mcp_client.McpClient.__init__.4 type Optional[str]
+mcp_client.McpClient.__init__.4 type typing.Optional[str]
 mcp_client.McpClient.__init__.5 default None
 mcp_client.McpClient.__init__.5 parameter headers
-mcp_client.McpClient.__init__.5 type Optional[Dict[str, str]]
+mcp_client.McpClient.__init__.5 type typing.Optional[typing.Dict[str, str]]
 mcp_client.McpClient.__init__.6 default None
 mcp_client.McpClient.__init__.6 parameter tenant_id
-mcp_client.McpClient.__init__.6 type Optional[str]
+mcp_client.McpClient.__init__.6 type typing.Optional[str]
 mcp_client.McpClient.add_policy method
-mcp_client.McpClient.add_policy returns PolicyResponse
+mcp_client.McpClient.add_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.add_policy.1 required-parameter policy
-mcp_client.McpClient.add_policy.1 type LifecyclePolicy
+mcp_client.McpClient.add_policy.1 type objstore.models.LifecyclePolicy
 mcp_client.McpClient.add_replication_policy method
-mcp_client.McpClient.add_replication_policy returns PolicyResponse
+mcp_client.McpClient.add_replication_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.add_replication_policy.1 required-parameter policy
-mcp_client.McpClient.add_replication_policy.1 type ReplicationPolicy
+mcp_client.McpClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 mcp_client.McpClient.apply_policies method
-mcp_client.McpClient.apply_policies returns ApplyPoliciesResponse
+mcp_client.McpClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 mcp_client.McpClient.archive method
-mcp_client.McpClient.archive returns ArchiveResponse
+mcp_client.McpClient.archive returns objstore.models.ArchiveResponse
 mcp_client.McpClient.archive.1 required-parameter key
 mcp_client.McpClient.archive.1 type str
 mcp_client.McpClient.archive.2 required-parameter destination_type
 mcp_client.McpClient.archive.2 type str
 mcp_client.McpClient.archive.3 required-parameter settings
-mcp_client.McpClient.archive.3 type Dict[str, str]
+mcp_client.McpClient.archive.3 type typing.Dict[str, str]
 mcp_client.McpClient.base_url attribute
 mcp_client.McpClient.close method
 mcp_client.McpClient.close returns None
 mcp_client.McpClient.delete method
-mcp_client.McpClient.delete returns DeleteResponse
+mcp_client.McpClient.delete returns objstore.models.DeleteResponse
 mcp_client.McpClient.delete.1 required-parameter key
 mcp_client.McpClient.delete.1 type str
 mcp_client.McpClient.exists method
-mcp_client.McpClient.exists returns ExistsResponse
+mcp_client.McpClient.exists returns objstore.models.ExistsResponse
 mcp_client.McpClient.exists.1 required-parameter key
 mcp_client.McpClient.exists.1 type str
 mcp_client.McpClient.extra_headers attribute
 mcp_client.McpClient.get method
-mcp_client.McpClient.get returns tuple[bytes, Metadata]
+mcp_client.McpClient.get returns tuple[bytes, objstore.models.Metadata]
 mcp_client.McpClient.get.1 required-parameter key
 mcp_client.McpClient.get.1 type str
 mcp_client.McpClient.get_metadata method
-mcp_client.McpClient.get_metadata returns Metadata
+mcp_client.McpClient.get_metadata returns objstore.models.Metadata
 mcp_client.McpClient.get_metadata.1 required-parameter key
 mcp_client.McpClient.get_metadata.1 type str
 mcp_client.McpClient.get_policies method
-mcp_client.McpClient.get_policies returns GetPoliciesResponse
+mcp_client.McpClient.get_policies returns objstore.models.GetPoliciesResponse
 mcp_client.McpClient.get_policies.1 default ""
 mcp_client.McpClient.get_policies.1 parameter prefix
 mcp_client.McpClient.get_policies.1 type str
 mcp_client.McpClient.get_replication_policies method
-mcp_client.McpClient.get_replication_policies returns GetReplicationPoliciesResponse
+mcp_client.McpClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 mcp_client.McpClient.get_replication_policy method
-mcp_client.McpClient.get_replication_policy returns ReplicationPolicy
+mcp_client.McpClient.get_replication_policy returns objstore.models.ReplicationPolicy
 mcp_client.McpClient.get_replication_policy.1 required-parameter policy_id
 mcp_client.McpClient.get_replication_policy.1 type str
 mcp_client.McpClient.get_replication_status method
-mcp_client.McpClient.get_replication_status returns GetReplicationStatusResponse
+mcp_client.McpClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 mcp_client.McpClient.get_replication_status.1 required-parameter policy_id
 mcp_client.McpClient.get_replication_status.1 type str
 mcp_client.McpClient.get_stream method
-mcp_client.McpClient.get_stream returns Iterator[bytes]
+mcp_client.McpClient.get_stream returns typing.Iterator[bytes]
 mcp_client.McpClient.get_stream.1 required-parameter key
 mcp_client.McpClient.get_stream.1 type str
 mcp_client.McpClient.health method
-mcp_client.McpClient.health returns HealthResponse
+mcp_client.McpClient.health returns objstore.models.HealthResponse
 mcp_client.McpClient.list method
-mcp_client.McpClient.list returns ListResponse
+mcp_client.McpClient.list returns objstore.models.ListResponse
 mcp_client.McpClient.list.1 default ""
 mcp_client.McpClient.list.1 parameter prefix
 mcp_client.McpClient.list.1 type str
@@ -529,32 +529,32 @@ mcp_client.McpClient.list.3 parameter max_results
 mcp_client.McpClient.list.3 type int
 mcp_client.McpClient.list.4 default None
 mcp_client.McpClient.list.4 parameter continue_from
-mcp_client.McpClient.list.4 type Optional[str]
+mcp_client.McpClient.list.4 type typing.Optional[str]
 mcp_client.McpClient.max_retries attribute
 mcp_client.McpClient.put method
-mcp_client.McpClient.put returns PutResponse
+mcp_client.McpClient.put returns objstore.models.PutResponse
 mcp_client.McpClient.put.1 required-parameter key
 mcp_client.McpClient.put.1 type str
 mcp_client.McpClient.put.2 required-parameter data
-mcp_client.McpClient.put.2 type Union[bytes, BinaryIO]
+mcp_client.McpClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 mcp_client.McpClient.put.3 default None
 mcp_client.McpClient.put.3 parameter metadata
-mcp_client.McpClient.put.3 type Optional[Metadata]
+mcp_client.McpClient.put.3 type typing.Optional[objstore.models.Metadata]
 mcp_client.McpClient.put_stream method
-mcp_client.McpClient.put_stream returns PutResponse
+mcp_client.McpClient.put_stream returns objstore.models.PutResponse
 mcp_client.McpClient.put_stream.1 required-parameter key
 mcp_client.McpClient.put_stream.1 type str
 mcp_client.McpClient.put_stream.2 required-parameter data
-mcp_client.McpClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
+mcp_client.McpClient.put_stream.2 type typing.Union[typing.Iterator[bytes], typing.BinaryIO]
 mcp_client.McpClient.put_stream.3 default None
 mcp_client.McpClient.put_stream.3 parameter metadata
-mcp_client.McpClient.put_stream.3 type Optional[Metadata]
+mcp_client.McpClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 mcp_client.McpClient.remove_policy method
-mcp_client.McpClient.remove_policy returns PolicyResponse
+mcp_client.McpClient.remove_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.remove_policy.1 required-parameter policy_id
 mcp_client.McpClient.remove_policy.1 type str
 mcp_client.McpClient.remove_replication_policy method
-mcp_client.McpClient.remove_replication_policy returns PolicyResponse
+mcp_client.McpClient.remove_replication_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.remove_replication_policy.1 required-parameter policy_id
 mcp_client.McpClient.remove_replication_policy.1 type str
 mcp_client.McpClient.session attribute
@@ -562,213 +562,213 @@ mcp_client.McpClient.tenant_id attribute
 mcp_client.McpClient.timeout attribute
 mcp_client.McpClient.token attribute
 mcp_client.McpClient.trigger_replication method
-mcp_client.McpClient.trigger_replication returns TriggerReplicationResponse
+mcp_client.McpClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 mcp_client.McpClient.trigger_replication.1 required-parameter opts
-mcp_client.McpClient.trigger_replication.1 type TriggerReplicationOptions
+mcp_client.McpClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 mcp_client.McpClient.update_metadata method
-mcp_client.McpClient.update_metadata returns PolicyResponse
+mcp_client.McpClient.update_metadata returns objstore.models.PolicyResponse
 mcp_client.McpClient.update_metadata.1 required-parameter key
 mcp_client.McpClient.update_metadata.1 type str
 mcp_client.McpClient.update_metadata.2 required-parameter metadata
-mcp_client.McpClient.update_metadata.2 type Metadata
+mcp_client.McpClient.update_metadata.2 type objstore.models.Metadata
 models.ApplyPoliciesResponse class
-models.ApplyPoliciesResponse extends BaseModel
+models.ApplyPoliciesResponse extends pydantic.BaseModel
 models.ApplyPoliciesResponse.message default None
-models.ApplyPoliciesResponse.message field Optional[str]
+models.ApplyPoliciesResponse.message field typing.Optional[str]
 models.ApplyPoliciesResponse.model_config constant
-models.ApplyPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ApplyPoliciesResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ApplyPoliciesResponse.objects_processed required-field int
 models.ApplyPoliciesResponse.policies_count required-field int
 models.ApplyPoliciesResponse.success required-field bool
 models.ArchiveResponse class
-models.ArchiveResponse extends BaseModel
+models.ArchiveResponse extends pydantic.BaseModel
 models.ArchiveResponse.message default None
-models.ArchiveResponse.message field Optional[str]
+models.ArchiveResponse.message field typing.Optional[str]
 models.ArchiveResponse.model_config constant
-models.ArchiveResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ArchiveResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ArchiveResponse.success required-field bool
 models.DeleteResponse class
-models.DeleteResponse extends BaseModel
+models.DeleteResponse extends pydantic.BaseModel
 models.DeleteResponse.message default None
-models.DeleteResponse.message field Optional[str]
+models.DeleteResponse.message field typing.Optional[str]
 models.DeleteResponse.model_config constant
-models.DeleteResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.DeleteResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.DeleteResponse.success required-field bool
 models.EncryptionConfig class
-models.EncryptionConfig extends BaseModel
+models.EncryptionConfig extends pydantic.BaseModel
 models.EncryptionConfig.default_key default None
-models.EncryptionConfig.default_key field Optional[str]
+models.EncryptionConfig.default_key field typing.Optional[str]
 models.EncryptionConfig.enabled default False
 models.EncryptionConfig.enabled field bool
 models.EncryptionConfig.model_config constant
-models.EncryptionConfig.model_config required-configuration ConfigDict(populate_by_name = True)
+models.EncryptionConfig.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.EncryptionConfig.provider default "noop"
 models.EncryptionConfig.provider field str
 models.EncryptionPolicy class
-models.EncryptionPolicy extends BaseModel
+models.EncryptionPolicy extends pydantic.BaseModel
 models.EncryptionPolicy.backend default None
-models.EncryptionPolicy.backend field Optional[EncryptionConfig]
+models.EncryptionPolicy.backend field typing.Optional[EncryptionConfig]
 models.EncryptionPolicy.destination default None
-models.EncryptionPolicy.destination field Optional[EncryptionConfig]
+models.EncryptionPolicy.destination field typing.Optional[EncryptionConfig]
 models.EncryptionPolicy.model_config constant
-models.EncryptionPolicy.model_config required-configuration ConfigDict(populate_by_name = True)
+models.EncryptionPolicy.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.EncryptionPolicy.source default None
-models.EncryptionPolicy.source field Optional[EncryptionConfig]
+models.EncryptionPolicy.source field typing.Optional[EncryptionConfig]
 models.ExistsResponse class
-models.ExistsResponse extends BaseModel
+models.ExistsResponse extends pydantic.BaseModel
 models.ExistsResponse.exists required-field bool
 models.ExistsResponse.model_config constant
-models.ExistsResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ExistsResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetPoliciesResponse class
-models.GetPoliciesResponse extends BaseModel
+models.GetPoliciesResponse extends pydantic.BaseModel
 models.GetPoliciesResponse.message default None
-models.GetPoliciesResponse.message field Optional[str]
+models.GetPoliciesResponse.message field typing.Optional[str]
 models.GetPoliciesResponse.model_config constant
-models.GetPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.GetPoliciesResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetPoliciesResponse.policies default-factory list
-models.GetPoliciesResponse.policies field List[LifecyclePolicy]
+models.GetPoliciesResponse.policies field typing.List[LifecyclePolicy]
 models.GetPoliciesResponse.success required-field bool
 models.GetReplicationPoliciesResponse class
-models.GetReplicationPoliciesResponse extends BaseModel
+models.GetReplicationPoliciesResponse extends pydantic.BaseModel
 models.GetReplicationPoliciesResponse.model_config constant
-models.GetReplicationPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.GetReplicationPoliciesResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetReplicationPoliciesResponse.policies default-factory list
-models.GetReplicationPoliciesResponse.policies field List[ReplicationPolicy]
+models.GetReplicationPoliciesResponse.policies field typing.List[ReplicationPolicy]
 models.GetReplicationStatusResponse class
-models.GetReplicationStatusResponse extends BaseModel
+models.GetReplicationStatusResponse extends pydantic.BaseModel
 models.GetReplicationStatusResponse.message default None
-models.GetReplicationStatusResponse.message field Optional[str]
+models.GetReplicationStatusResponse.message field typing.Optional[str]
 models.GetReplicationStatusResponse.model_config constant
-models.GetReplicationStatusResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.GetReplicationStatusResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetReplicationStatusResponse.status default None
-models.GetReplicationStatusResponse.status field Optional[ReplicationStatus]
+models.GetReplicationStatusResponse.status field typing.Optional[ReplicationStatus]
 models.GetReplicationStatusResponse.success required-field bool
 models.HealthResponse class
-models.HealthResponse extends BaseModel
+models.HealthResponse extends pydantic.BaseModel
 models.HealthResponse.message default None
-models.HealthResponse.message field Optional[str]
+models.HealthResponse.message field typing.Optional[str]
 models.HealthResponse.model_config constant
-models.HealthResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.HealthResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.HealthResponse.status required-field HealthStatus
 models.HealthStatus class
-models.HealthStatus extends Enum
+models.HealthStatus extends enum.Enum
 models.HealthStatus extends str
 models.HealthStatus.NOT_SERVING value "NOT_SERVING"
 models.HealthStatus.SERVING value "SERVING"
 models.HealthStatus.UNKNOWN value "UNKNOWN"
 models.LifecyclePolicy class
-models.LifecyclePolicy extends BaseModel
+models.LifecyclePolicy extends pydantic.BaseModel
 models.LifecyclePolicy.action required-field str
 models.LifecyclePolicy.days_after_creation default None
-models.LifecyclePolicy.days_after_creation field Optional[int]
+models.LifecyclePolicy.days_after_creation field typing.Optional[int]
 models.LifecyclePolicy.days_after_creation.exclude required-constraint True
 models.LifecyclePolicy.destination_settings default-factory dict
-models.LifecyclePolicy.destination_settings field Dict[str, str]
+models.LifecyclePolicy.destination_settings field typing.Dict[str, str]
 models.LifecyclePolicy.destination_type default None
-models.LifecyclePolicy.destination_type field Optional[str]
+models.LifecyclePolicy.destination_type field typing.Optional[str]
 models.LifecyclePolicy.enabled default True
 models.LifecyclePolicy.enabled field bool
 models.LifecyclePolicy.id required-field str
 models.LifecyclePolicy.model_config constant
-models.LifecyclePolicy.model_config required-configuration ConfigDict(populate_by_name = True)
+models.LifecyclePolicy.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.LifecyclePolicy.model_post_init method
 models.LifecyclePolicy.model_post_init returns None
 models.LifecyclePolicy.model_post_init.1 required-parameter __context
-models.LifecyclePolicy.model_post_init.1 type Any
+models.LifecyclePolicy.model_post_init.1 type typing.Any
 models.LifecyclePolicy.prefix required-field str
 models.LifecyclePolicy.retention_seconds default None
-models.LifecyclePolicy.retention_seconds field Optional[int]
+models.LifecyclePolicy.retention_seconds field typing.Optional[int]
 models.ListResponse class
-models.ListResponse extends BaseModel
+models.ListResponse extends pydantic.BaseModel
 models.ListResponse.common_prefixes default-factory list
-models.ListResponse.common_prefixes field List[str]
+models.ListResponse.common_prefixes field typing.List[str]
 models.ListResponse.model_config constant
-models.ListResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ListResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ListResponse.next_token default None
-models.ListResponse.next_token field Optional[str]
+models.ListResponse.next_token field typing.Optional[str]
 models.ListResponse.objects default-factory list
-models.ListResponse.objects field List[ObjectInfo]
+models.ListResponse.objects field typing.List[ObjectInfo]
 models.ListResponse.truncated default False
 models.ListResponse.truncated field bool
 models.Metadata class
-models.Metadata extends BaseModel
+models.Metadata extends pydantic.BaseModel
 models.Metadata.content_encoding default None
-models.Metadata.content_encoding field Optional[str]
+models.Metadata.content_encoding field typing.Optional[str]
 models.Metadata.content_type default None
-models.Metadata.content_type field Optional[str]
+models.Metadata.content_type field typing.Optional[str]
 models.Metadata.custom default-factory dict
-models.Metadata.custom field Dict[str, str]
+models.Metadata.custom field typing.Dict[str, str]
 models.Metadata.etag default None
-models.Metadata.etag field Optional[str]
+models.Metadata.etag field typing.Optional[str]
 models.Metadata.last_modified default None
-models.Metadata.last_modified field Optional[datetime]
+models.Metadata.last_modified field typing.Optional[datetime.datetime]
 models.Metadata.model_config constant
-models.Metadata.model_config required-configuration ConfigDict(populate_by_name = True)
+models.Metadata.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.Metadata.size default None
-models.Metadata.size field Optional[int]
+models.Metadata.size field typing.Optional[int]
 models.ObjectInfo class
-models.ObjectInfo extends BaseModel
+models.ObjectInfo extends pydantic.BaseModel
 models.ObjectInfo.key required-field str
 models.ObjectInfo.metadata default None
-models.ObjectInfo.metadata field Optional[Metadata]
+models.ObjectInfo.metadata field typing.Optional[Metadata]
 models.ObjectInfo.model_config constant
-models.ObjectInfo.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ObjectInfo.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.PolicyResponse class
-models.PolicyResponse extends BaseModel
+models.PolicyResponse extends pydantic.BaseModel
 models.PolicyResponse.message default None
-models.PolicyResponse.message field Optional[str]
+models.PolicyResponse.message field typing.Optional[str]
 models.PolicyResponse.model_config constant
-models.PolicyResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.PolicyResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.PolicyResponse.success required-field bool
 models.PutResponse class
-models.PutResponse extends BaseModel
+models.PutResponse extends pydantic.BaseModel
 models.PutResponse.etag default None
-models.PutResponse.etag field Optional[str]
+models.PutResponse.etag field typing.Optional[str]
 models.PutResponse.message default None
-models.PutResponse.message field Optional[str]
+models.PutResponse.message field typing.Optional[str]
 models.PutResponse.model_config constant
-models.PutResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.PutResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.PutResponse.success required-field bool
 models.ReplicationMode class
-models.ReplicationMode extends Enum
+models.ReplicationMode extends enum.Enum
 models.ReplicationMode extends str
 models.ReplicationMode.OPAQUE value "opaque"
 models.ReplicationMode.TRANSPARENT value "transparent"
 models.ReplicationPolicy class
-models.ReplicationPolicy extends BaseModel
+models.ReplicationPolicy extends pydantic.BaseModel
 models.ReplicationPolicy.check_interval_seconds default 0
 models.ReplicationPolicy.check_interval_seconds field int
 models.ReplicationPolicy.destination_backend required-field str
 models.ReplicationPolicy.destination_settings default-factory dict
-models.ReplicationPolicy.destination_settings field Dict[str, str]
+models.ReplicationPolicy.destination_settings field typing.Dict[str, str]
 models.ReplicationPolicy.enabled default True
 models.ReplicationPolicy.enabled field bool
 models.ReplicationPolicy.encryption default None
-models.ReplicationPolicy.encryption field Optional[EncryptionPolicy]
+models.ReplicationPolicy.encryption field typing.Optional[EncryptionPolicy]
 models.ReplicationPolicy.id required-field str
 models.ReplicationPolicy.last_sync_time default None
-models.ReplicationPolicy.last_sync_time field Optional[datetime]
+models.ReplicationPolicy.last_sync_time field typing.Optional[datetime.datetime]
 models.ReplicationPolicy.model_config constant
-models.ReplicationPolicy.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ReplicationPolicy.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ReplicationPolicy.replication_mode default ReplicationMode.TRANSPARENT
 models.ReplicationPolicy.replication_mode field ReplicationMode
 models.ReplicationPolicy.source_backend required-field str
 models.ReplicationPolicy.source_prefix default ""
-models.ReplicationPolicy.source_prefix field Optional[str]
+models.ReplicationPolicy.source_prefix field typing.Optional[str]
 models.ReplicationPolicy.source_settings default-factory dict
-models.ReplicationPolicy.source_settings field Dict[str, str]
+models.ReplicationPolicy.source_settings field typing.Dict[str, str]
 models.ReplicationStatus class
-models.ReplicationStatus extends BaseModel
+models.ReplicationStatus extends pydantic.BaseModel
 models.ReplicationStatus.average_sync_duration default None
-models.ReplicationStatus.average_sync_duration field Optional[str]
+models.ReplicationStatus.average_sync_duration field typing.Optional[str]
 models.ReplicationStatus.average_sync_duration_ms default None
-models.ReplicationStatus.average_sync_duration_ms field Optional[int]
+models.ReplicationStatus.average_sync_duration_ms field typing.Optional[int]
 models.ReplicationStatus.destination_backend required-field str
 models.ReplicationStatus.enabled required-field bool
 models.ReplicationStatus.last_sync_time default None
-models.ReplicationStatus.last_sync_time field Optional[datetime]
+models.ReplicationStatus.last_sync_time field typing.Optional[datetime.datetime]
 models.ReplicationStatus.model_config constant
-models.ReplicationStatus.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ReplicationStatus.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ReplicationStatus.model_validator required-validator _normalise_avg_duration (mode = "after")
 models.ReplicationStatus.policy_id required-field str
 models.ReplicationStatus.source_backend required-field str
@@ -778,38 +778,38 @@ models.ReplicationStatus.total_errors required-field int
 models.ReplicationStatus.total_objects_deleted required-field int
 models.ReplicationStatus.total_objects_synced required-field int
 models.SyncResult class
-models.SyncResult extends BaseModel
+models.SyncResult extends pydantic.BaseModel
 models.SyncResult.bytes_total required-field int
 models.SyncResult.deleted required-field int
 models.SyncResult.duration default None
-models.SyncResult.duration field Optional[str]
+models.SyncResult.duration field typing.Optional[str]
 models.SyncResult.duration_ms default None
-models.SyncResult.duration_ms field Optional[int]
+models.SyncResult.duration_ms field typing.Optional[int]
 models.SyncResult.errors default-factory list
-models.SyncResult.errors field List[str]
+models.SyncResult.errors field typing.List[str]
 models.SyncResult.failed required-field int
 models.SyncResult.model_config constant
-models.SyncResult.model_config required-configuration ConfigDict(populate_by_name = True)
+models.SyncResult.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.SyncResult.model_validator required-validator _normalise_duration (mode = "after")
 models.SyncResult.policy_id required-field str
 models.SyncResult.synced required-field int
 models.TriggerReplicationOptions class
-models.TriggerReplicationOptions extends BaseModel
+models.TriggerReplicationOptions extends pydantic.BaseModel
 models.TriggerReplicationOptions.model_config constant
-models.TriggerReplicationOptions.model_config required-configuration ConfigDict(populate_by_name = True)
+models.TriggerReplicationOptions.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.TriggerReplicationOptions.parallel default False
 models.TriggerReplicationOptions.parallel field bool
 models.TriggerReplicationOptions.policy_id required-field str
 models.TriggerReplicationOptions.worker_count default 1
 models.TriggerReplicationOptions.worker_count field int
 models.TriggerReplicationResponse class
-models.TriggerReplicationResponse extends BaseModel
+models.TriggerReplicationResponse extends pydantic.BaseModel
 models.TriggerReplicationResponse.message default None
-models.TriggerReplicationResponse.message field Optional[str]
+models.TriggerReplicationResponse.message field typing.Optional[str]
 models.TriggerReplicationResponse.model_config constant
-models.TriggerReplicationResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.TriggerReplicationResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.TriggerReplicationResponse.result default None
-models.TriggerReplicationResponse.result field Optional[SyncResult]
+models.TriggerReplicationResponse.result field typing.Optional[SyncResult]
 models.TriggerReplicationResponse.success required-field bool
 objstore_pb2 module
 objstore_pb2.AddPolicyRequest class
@@ -2222,76 +2222,76 @@ quic_client.QuicClient.__init__.4 parameter verify_ssl
 quic_client.QuicClient.__init__.4 type bool
 quic_client.QuicClient.__init__.5 default None
 quic_client.QuicClient.__init__.5 parameter token
-quic_client.QuicClient.__init__.5 type Optional[str]
+quic_client.QuicClient.__init__.5 type typing.Optional[str]
 quic_client.QuicClient.__init__.6 default None
 quic_client.QuicClient.__init__.6 parameter headers
-quic_client.QuicClient.__init__.6 type Optional[Dict[str, str]]
+quic_client.QuicClient.__init__.6 type typing.Optional[typing.Dict[str, str]]
 quic_client.QuicClient.__init__.7 default None
 quic_client.QuicClient.__init__.7 parameter tenant_id
-quic_client.QuicClient.__init__.7 type Optional[str]
+quic_client.QuicClient.__init__.7 type typing.Optional[str]
 quic_client.QuicClient.add_policy async-method
-quic_client.QuicClient.add_policy returns PolicyResponse
+quic_client.QuicClient.add_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.add_policy.1 required-parameter policy
-quic_client.QuicClient.add_policy.1 type LifecyclePolicy
+quic_client.QuicClient.add_policy.1 type objstore.models.LifecyclePolicy
 quic_client.QuicClient.add_replication_policy async-method
-quic_client.QuicClient.add_replication_policy returns PolicyResponse
+quic_client.QuicClient.add_replication_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.add_replication_policy.1 required-parameter policy
-quic_client.QuicClient.add_replication_policy.1 type ReplicationPolicy
+quic_client.QuicClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 quic_client.QuicClient.api_version attribute
 quic_client.QuicClient.apply_policies async-method
-quic_client.QuicClient.apply_policies returns ApplyPoliciesResponse
+quic_client.QuicClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 quic_client.QuicClient.archive async-method
-quic_client.QuicClient.archive returns ArchiveResponse
+quic_client.QuicClient.archive returns objstore.models.ArchiveResponse
 quic_client.QuicClient.archive.1 required-parameter key
 quic_client.QuicClient.archive.1 type str
 quic_client.QuicClient.archive.2 required-parameter destination_type
 quic_client.QuicClient.archive.2 type str
 quic_client.QuicClient.archive.3 required-parameter settings
-quic_client.QuicClient.archive.3 type Dict[str, str]
+quic_client.QuicClient.archive.3 type typing.Dict[str, str]
 quic_client.QuicClient.base_url attribute
 quic_client.QuicClient.client attribute
 quic_client.QuicClient.close async-method
 quic_client.QuicClient.close returns None
 quic_client.QuicClient.delete async-method
-quic_client.QuicClient.delete returns DeleteResponse
+quic_client.QuicClient.delete returns objstore.models.DeleteResponse
 quic_client.QuicClient.delete.1 required-parameter key
 quic_client.QuicClient.delete.1 type str
 quic_client.QuicClient.exists async-method
-quic_client.QuicClient.exists returns ExistsResponse
+quic_client.QuicClient.exists returns objstore.models.ExistsResponse
 quic_client.QuicClient.exists.1 required-parameter key
 quic_client.QuicClient.exists.1 type str
 quic_client.QuicClient.extra_headers attribute
 quic_client.QuicClient.get async-method
-quic_client.QuicClient.get returns tuple[bytes, Metadata]
+quic_client.QuicClient.get returns tuple[bytes, objstore.models.Metadata]
 quic_client.QuicClient.get.1 required-parameter key
 quic_client.QuicClient.get.1 type str
 quic_client.QuicClient.get_metadata async-method
-quic_client.QuicClient.get_metadata returns Metadata
+quic_client.QuicClient.get_metadata returns objstore.models.Metadata
 quic_client.QuicClient.get_metadata.1 required-parameter key
 quic_client.QuicClient.get_metadata.1 type str
 quic_client.QuicClient.get_policies async-method
-quic_client.QuicClient.get_policies returns GetPoliciesResponse
+quic_client.QuicClient.get_policies returns objstore.models.GetPoliciesResponse
 quic_client.QuicClient.get_policies.1 default ""
 quic_client.QuicClient.get_policies.1 parameter prefix
 quic_client.QuicClient.get_policies.1 type str
 quic_client.QuicClient.get_replication_policies async-method
-quic_client.QuicClient.get_replication_policies returns GetReplicationPoliciesResponse
+quic_client.QuicClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 quic_client.QuicClient.get_replication_policy async-method
-quic_client.QuicClient.get_replication_policy returns ReplicationPolicy
+quic_client.QuicClient.get_replication_policy returns objstore.models.ReplicationPolicy
 quic_client.QuicClient.get_replication_policy.1 required-parameter policy_id
 quic_client.QuicClient.get_replication_policy.1 type str
 quic_client.QuicClient.get_replication_status async-method
-quic_client.QuicClient.get_replication_status returns GetReplicationStatusResponse
+quic_client.QuicClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 quic_client.QuicClient.get_replication_status.1 required-parameter policy_id
 quic_client.QuicClient.get_replication_status.1 type str
 quic_client.QuicClient.get_stream async-method
-quic_client.QuicClient.get_stream returns AsyncIterator[bytes]
+quic_client.QuicClient.get_stream returns typing.AsyncIterator[bytes]
 quic_client.QuicClient.get_stream.1 required-parameter key
 quic_client.QuicClient.get_stream.1 type str
 quic_client.QuicClient.health async-method
-quic_client.QuicClient.health returns HealthResponse
+quic_client.QuicClient.health returns objstore.models.HealthResponse
 quic_client.QuicClient.list async-method
-quic_client.QuicClient.list returns ListResponse
+quic_client.QuicClient.list returns objstore.models.ListResponse
 quic_client.QuicClient.list.1 default ""
 quic_client.QuicClient.list.1 parameter prefix
 quic_client.QuicClient.list.1 type str
@@ -2303,46 +2303,46 @@ quic_client.QuicClient.list.3 parameter max_results
 quic_client.QuicClient.list.3 type int
 quic_client.QuicClient.list.4 default None
 quic_client.QuicClient.list.4 parameter continue_from
-quic_client.QuicClient.list.4 type Optional[str]
+quic_client.QuicClient.list.4 type typing.Optional[str]
 quic_client.QuicClient.put async-method
-quic_client.QuicClient.put returns PutResponse
+quic_client.QuicClient.put returns objstore.models.PutResponse
 quic_client.QuicClient.put.1 required-parameter key
 quic_client.QuicClient.put.1 type str
 quic_client.QuicClient.put.2 required-parameter data
-quic_client.QuicClient.put.2 type Union[bytes, BinaryIO]
+quic_client.QuicClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 quic_client.QuicClient.put.3 default None
 quic_client.QuicClient.put.3 parameter metadata
-quic_client.QuicClient.put.3 type Optional[Metadata]
+quic_client.QuicClient.put.3 type typing.Optional[objstore.models.Metadata]
 quic_client.QuicClient.put_stream async-method
-quic_client.QuicClient.put_stream returns PutResponse
+quic_client.QuicClient.put_stream returns objstore.models.PutResponse
 quic_client.QuicClient.put_stream.1 required-parameter key
 quic_client.QuicClient.put_stream.1 type str
 quic_client.QuicClient.put_stream.2 required-parameter data
-quic_client.QuicClient.put_stream.2 type Union[bytes, BinaryIO]
+quic_client.QuicClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 quic_client.QuicClient.put_stream.3 default None
 quic_client.QuicClient.put_stream.3 parameter metadata
-quic_client.QuicClient.put_stream.3 type Optional[Metadata]
+quic_client.QuicClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 quic_client.QuicClient.remove_policy async-method
-quic_client.QuicClient.remove_policy returns PolicyResponse
+quic_client.QuicClient.remove_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.remove_policy.1 required-parameter policy_id
 quic_client.QuicClient.remove_policy.1 type str
 quic_client.QuicClient.remove_replication_policy async-method
-quic_client.QuicClient.remove_replication_policy returns PolicyResponse
+quic_client.QuicClient.remove_replication_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.remove_replication_policy.1 required-parameter policy_id
 quic_client.QuicClient.remove_replication_policy.1 type str
 quic_client.QuicClient.tenant_id attribute
 quic_client.QuicClient.timeout attribute
 quic_client.QuicClient.token attribute
 quic_client.QuicClient.trigger_replication async-method
-quic_client.QuicClient.trigger_replication returns TriggerReplicationResponse
+quic_client.QuicClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 quic_client.QuicClient.trigger_replication.1 required-parameter opts
-quic_client.QuicClient.trigger_replication.1 type TriggerReplicationOptions
+quic_client.QuicClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 quic_client.QuicClient.update_metadata async-method
-quic_client.QuicClient.update_metadata returns PolicyResponse
+quic_client.QuicClient.update_metadata returns objstore.models.PolicyResponse
 quic_client.QuicClient.update_metadata.1 required-parameter key
 quic_client.QuicClient.update_metadata.1 type str
 quic_client.QuicClient.update_metadata.2 required-parameter metadata
-quic_client.QuicClient.update_metadata.2 type Metadata
+quic_client.QuicClient.update_metadata.2 type objstore.models.Metadata
 quic_client.QuicClient.verify_ssl attribute
 rest_client.RestClient class
 rest_client.RestClient.__enter__ method
@@ -2366,75 +2366,75 @@ rest_client.RestClient.__init__.4 parameter max_retries
 rest_client.RestClient.__init__.4 type int
 rest_client.RestClient.__init__.5 default None
 rest_client.RestClient.__init__.5 parameter token
-rest_client.RestClient.__init__.5 type Optional[str]
+rest_client.RestClient.__init__.5 type typing.Optional[str]
 rest_client.RestClient.__init__.6 default None
 rest_client.RestClient.__init__.6 parameter headers
-rest_client.RestClient.__init__.6 type Optional[Dict[str, str]]
+rest_client.RestClient.__init__.6 type typing.Optional[typing.Dict[str, str]]
 rest_client.RestClient.__init__.7 default None
 rest_client.RestClient.__init__.7 parameter tenant_id
-rest_client.RestClient.__init__.7 type Optional[str]
+rest_client.RestClient.__init__.7 type typing.Optional[str]
 rest_client.RestClient.add_policy method
-rest_client.RestClient.add_policy returns PolicyResponse
+rest_client.RestClient.add_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.add_policy.1 required-parameter policy
-rest_client.RestClient.add_policy.1 type LifecyclePolicy
+rest_client.RestClient.add_policy.1 type objstore.models.LifecyclePolicy
 rest_client.RestClient.add_replication_policy method
-rest_client.RestClient.add_replication_policy returns PolicyResponse
+rest_client.RestClient.add_replication_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.add_replication_policy.1 required-parameter policy
-rest_client.RestClient.add_replication_policy.1 type ReplicationPolicy
+rest_client.RestClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 rest_client.RestClient.api_version attribute
 rest_client.RestClient.apply_policies method
-rest_client.RestClient.apply_policies returns ApplyPoliciesResponse
+rest_client.RestClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 rest_client.RestClient.archive method
-rest_client.RestClient.archive returns ArchiveResponse
+rest_client.RestClient.archive returns objstore.models.ArchiveResponse
 rest_client.RestClient.archive.1 required-parameter key
 rest_client.RestClient.archive.1 type str
 rest_client.RestClient.archive.2 required-parameter destination_type
 rest_client.RestClient.archive.2 type str
 rest_client.RestClient.archive.3 required-parameter settings
-rest_client.RestClient.archive.3 type Dict[str, str]
+rest_client.RestClient.archive.3 type typing.Dict[str, str]
 rest_client.RestClient.base_url attribute
 rest_client.RestClient.close method
 rest_client.RestClient.close returns None
 rest_client.RestClient.delete method
-rest_client.RestClient.delete returns DeleteResponse
+rest_client.RestClient.delete returns objstore.models.DeleteResponse
 rest_client.RestClient.delete.1 required-parameter key
 rest_client.RestClient.delete.1 type str
 rest_client.RestClient.exists method
-rest_client.RestClient.exists returns ExistsResponse
+rest_client.RestClient.exists returns objstore.models.ExistsResponse
 rest_client.RestClient.exists.1 required-parameter key
 rest_client.RestClient.exists.1 type str
 rest_client.RestClient.extra_headers attribute
 rest_client.RestClient.get method
-rest_client.RestClient.get returns tuple[bytes, Metadata]
+rest_client.RestClient.get returns tuple[bytes, objstore.models.Metadata]
 rest_client.RestClient.get.1 required-parameter key
 rest_client.RestClient.get.1 type str
 rest_client.RestClient.get_metadata method
-rest_client.RestClient.get_metadata returns Metadata
+rest_client.RestClient.get_metadata returns objstore.models.Metadata
 rest_client.RestClient.get_metadata.1 required-parameter key
 rest_client.RestClient.get_metadata.1 type str
 rest_client.RestClient.get_policies method
-rest_client.RestClient.get_policies returns GetPoliciesResponse
+rest_client.RestClient.get_policies returns objstore.models.GetPoliciesResponse
 rest_client.RestClient.get_policies.1 default ""
 rest_client.RestClient.get_policies.1 parameter prefix
 rest_client.RestClient.get_policies.1 type str
 rest_client.RestClient.get_replication_policies method
-rest_client.RestClient.get_replication_policies returns GetReplicationPoliciesResponse
+rest_client.RestClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 rest_client.RestClient.get_replication_policy method
-rest_client.RestClient.get_replication_policy returns ReplicationPolicy
+rest_client.RestClient.get_replication_policy returns objstore.models.ReplicationPolicy
 rest_client.RestClient.get_replication_policy.1 required-parameter policy_id
 rest_client.RestClient.get_replication_policy.1 type str
 rest_client.RestClient.get_replication_status method
-rest_client.RestClient.get_replication_status returns GetReplicationStatusResponse
+rest_client.RestClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 rest_client.RestClient.get_replication_status.1 required-parameter policy_id
 rest_client.RestClient.get_replication_status.1 type str
 rest_client.RestClient.get_stream method
-rest_client.RestClient.get_stream returns Iterator[bytes]
+rest_client.RestClient.get_stream returns typing.Iterator[bytes]
 rest_client.RestClient.get_stream.1 required-parameter key
 rest_client.RestClient.get_stream.1 type str
 rest_client.RestClient.health method
-rest_client.RestClient.health returns HealthResponse
+rest_client.RestClient.health returns objstore.models.HealthResponse
 rest_client.RestClient.list method
-rest_client.RestClient.list returns ListResponse
+rest_client.RestClient.list returns objstore.models.ListResponse
 rest_client.RestClient.list.1 default ""
 rest_client.RestClient.list.1 parameter prefix
 rest_client.RestClient.list.1 type str
@@ -2446,35 +2446,35 @@ rest_client.RestClient.list.3 parameter max_results
 rest_client.RestClient.list.3 type int
 rest_client.RestClient.list.4 default None
 rest_client.RestClient.list.4 parameter continue_from
-rest_client.RestClient.list.4 type Optional[str]
+rest_client.RestClient.list.4 type typing.Optional[str]
 rest_client.RestClient.max_retries attribute
 rest_client.RestClient.put method
-rest_client.RestClient.put returns PutResponse
+rest_client.RestClient.put returns objstore.models.PutResponse
 rest_client.RestClient.put.1 required-parameter key
 rest_client.RestClient.put.1 type str
 rest_client.RestClient.put.2 required-parameter data
-rest_client.RestClient.put.2 type Union[bytes, BinaryIO]
+rest_client.RestClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 rest_client.RestClient.put.3 default None
 rest_client.RestClient.put.3 parameter metadata
-rest_client.RestClient.put.3 type Optional[Metadata]
+rest_client.RestClient.put.3 type typing.Optional[objstore.models.Metadata]
 rest_client.RestClient.put_stream method
-rest_client.RestClient.put_stream returns PutResponse
+rest_client.RestClient.put_stream returns objstore.models.PutResponse
 rest_client.RestClient.put_stream.1 required-parameter key
 rest_client.RestClient.put_stream.1 type str
 rest_client.RestClient.put_stream.2 required-parameter data
-rest_client.RestClient.put_stream.2 type Union[bytes, BinaryIO]
+rest_client.RestClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 rest_client.RestClient.put_stream.3 default None
 rest_client.RestClient.put_stream.3 parameter metadata
-rest_client.RestClient.put_stream.3 type Optional[Metadata]
+rest_client.RestClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 rest_client.RestClient.put_stream.4 default 8192
 rest_client.RestClient.put_stream.4 parameter chunk_size
 rest_client.RestClient.put_stream.4 type int
 rest_client.RestClient.remove_policy method
-rest_client.RestClient.remove_policy returns PolicyResponse
+rest_client.RestClient.remove_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.remove_policy.1 required-parameter policy_id
 rest_client.RestClient.remove_policy.1 type str
 rest_client.RestClient.remove_replication_policy method
-rest_client.RestClient.remove_replication_policy returns PolicyResponse
+rest_client.RestClient.remove_replication_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.remove_replication_policy.1 required-parameter policy_id
 rest_client.RestClient.remove_replication_policy.1 type str
 rest_client.RestClient.session attribute
@@ -2482,15 +2482,15 @@ rest_client.RestClient.tenant_id attribute
 rest_client.RestClient.timeout attribute
 rest_client.RestClient.token attribute
 rest_client.RestClient.trigger_replication method
-rest_client.RestClient.trigger_replication returns TriggerReplicationResponse
+rest_client.RestClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 rest_client.RestClient.trigger_replication.1 required-parameter opts
-rest_client.RestClient.trigger_replication.1 type TriggerReplicationOptions
+rest_client.RestClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 rest_client.RestClient.update_metadata method
-rest_client.RestClient.update_metadata returns PolicyResponse
+rest_client.RestClient.update_metadata returns objstore.models.PolicyResponse
 rest_client.RestClient.update_metadata.1 required-parameter key
 rest_client.RestClient.update_metadata.1 type str
 rest_client.RestClient.update_metadata.2 required-parameter metadata
-rest_client.RestClient.update_metadata.2 type Metadata
+rest_client.RestClient.update_metadata.2 type objstore.models.Metadata
 unix_client.UnixClient class
 unix_client.UnixClient.__enter__ method
 unix_client.UnixClient.__enter__ returns UnixClient
@@ -2506,64 +2506,64 @@ unix_client.UnixClient.__init__.2 default 30
 unix_client.UnixClient.__init__.2 parameter timeout
 unix_client.UnixClient.__init__.2 type int
 unix_client.UnixClient.add_policy method
-unix_client.UnixClient.add_policy returns PolicyResponse
+unix_client.UnixClient.add_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.add_policy.1 required-parameter policy
-unix_client.UnixClient.add_policy.1 type LifecyclePolicy
+unix_client.UnixClient.add_policy.1 type objstore.models.LifecyclePolicy
 unix_client.UnixClient.add_replication_policy method
-unix_client.UnixClient.add_replication_policy returns PolicyResponse
+unix_client.UnixClient.add_replication_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.add_replication_policy.1 required-parameter policy
-unix_client.UnixClient.add_replication_policy.1 type ReplicationPolicy
+unix_client.UnixClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 unix_client.UnixClient.apply_policies method
-unix_client.UnixClient.apply_policies returns ApplyPoliciesResponse
+unix_client.UnixClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 unix_client.UnixClient.archive method
-unix_client.UnixClient.archive returns ArchiveResponse
+unix_client.UnixClient.archive returns objstore.models.ArchiveResponse
 unix_client.UnixClient.archive.1 required-parameter key
 unix_client.UnixClient.archive.1 type str
 unix_client.UnixClient.archive.2 required-parameter destination_type
 unix_client.UnixClient.archive.2 type str
 unix_client.UnixClient.archive.3 required-parameter settings
-unix_client.UnixClient.archive.3 type Dict[str, str]
+unix_client.UnixClient.archive.3 type typing.Dict[str, str]
 unix_client.UnixClient.close method
 unix_client.UnixClient.close returns None
 unix_client.UnixClient.delete method
-unix_client.UnixClient.delete returns DeleteResponse
+unix_client.UnixClient.delete returns objstore.models.DeleteResponse
 unix_client.UnixClient.delete.1 required-parameter key
 unix_client.UnixClient.delete.1 type str
 unix_client.UnixClient.exists method
-unix_client.UnixClient.exists returns ExistsResponse
+unix_client.UnixClient.exists returns objstore.models.ExistsResponse
 unix_client.UnixClient.exists.1 required-parameter key
 unix_client.UnixClient.exists.1 type str
 unix_client.UnixClient.get method
-unix_client.UnixClient.get returns tuple[bytes, Metadata]
+unix_client.UnixClient.get returns tuple[bytes, objstore.models.Metadata]
 unix_client.UnixClient.get.1 required-parameter key
 unix_client.UnixClient.get.1 type str
 unix_client.UnixClient.get_metadata method
-unix_client.UnixClient.get_metadata returns Metadata
+unix_client.UnixClient.get_metadata returns objstore.models.Metadata
 unix_client.UnixClient.get_metadata.1 required-parameter key
 unix_client.UnixClient.get_metadata.1 type str
 unix_client.UnixClient.get_policies method
-unix_client.UnixClient.get_policies returns GetPoliciesResponse
+unix_client.UnixClient.get_policies returns objstore.models.GetPoliciesResponse
 unix_client.UnixClient.get_policies.1 default ""
 unix_client.UnixClient.get_policies.1 parameter prefix
 unix_client.UnixClient.get_policies.1 type str
 unix_client.UnixClient.get_replication_policies method
-unix_client.UnixClient.get_replication_policies returns GetReplicationPoliciesResponse
+unix_client.UnixClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 unix_client.UnixClient.get_replication_policy method
-unix_client.UnixClient.get_replication_policy returns ReplicationPolicy
+unix_client.UnixClient.get_replication_policy returns objstore.models.ReplicationPolicy
 unix_client.UnixClient.get_replication_policy.1 required-parameter policy_id
 unix_client.UnixClient.get_replication_policy.1 type str
 unix_client.UnixClient.get_replication_status method
-unix_client.UnixClient.get_replication_status returns GetReplicationStatusResponse
+unix_client.UnixClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 unix_client.UnixClient.get_replication_status.1 required-parameter policy_id
 unix_client.UnixClient.get_replication_status.1 type str
 unix_client.UnixClient.get_stream method
-unix_client.UnixClient.get_stream returns Iterator[bytes]
+unix_client.UnixClient.get_stream returns typing.Iterator[bytes]
 unix_client.UnixClient.get_stream.1 required-parameter key
 unix_client.UnixClient.get_stream.1 type str
 unix_client.UnixClient.health method
-unix_client.UnixClient.health returns HealthResponse
+unix_client.UnixClient.health returns objstore.models.HealthResponse
 unix_client.UnixClient.list method
-unix_client.UnixClient.list returns ListResponse
+unix_client.UnixClient.list returns objstore.models.ListResponse
 unix_client.UnixClient.list.1 default ""
 unix_client.UnixClient.list.1 parameter prefix
 unix_client.UnixClient.list.1 type str
@@ -2575,42 +2575,42 @@ unix_client.UnixClient.list.3 parameter max_results
 unix_client.UnixClient.list.3 type int
 unix_client.UnixClient.list.4 default None
 unix_client.UnixClient.list.4 parameter continue_from
-unix_client.UnixClient.list.4 type Optional[str]
+unix_client.UnixClient.list.4 type typing.Optional[str]
 unix_client.UnixClient.put method
-unix_client.UnixClient.put returns PutResponse
+unix_client.UnixClient.put returns objstore.models.PutResponse
 unix_client.UnixClient.put.1 required-parameter key
 unix_client.UnixClient.put.1 type str
 unix_client.UnixClient.put.2 required-parameter data
-unix_client.UnixClient.put.2 type Union[bytes, BinaryIO]
+unix_client.UnixClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 unix_client.UnixClient.put.3 default None
 unix_client.UnixClient.put.3 parameter metadata
-unix_client.UnixClient.put.3 type Optional[Metadata]
+unix_client.UnixClient.put.3 type typing.Optional[objstore.models.Metadata]
 unix_client.UnixClient.put_stream method
-unix_client.UnixClient.put_stream returns PutResponse
+unix_client.UnixClient.put_stream returns objstore.models.PutResponse
 unix_client.UnixClient.put_stream.1 required-parameter key
 unix_client.UnixClient.put_stream.1 type str
 unix_client.UnixClient.put_stream.2 required-parameter data
-unix_client.UnixClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
+unix_client.UnixClient.put_stream.2 type typing.Union[typing.Iterator[bytes], typing.BinaryIO]
 unix_client.UnixClient.put_stream.3 default None
 unix_client.UnixClient.put_stream.3 parameter metadata
-unix_client.UnixClient.put_stream.3 type Optional[Metadata]
+unix_client.UnixClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 unix_client.UnixClient.remove_policy method
-unix_client.UnixClient.remove_policy returns PolicyResponse
+unix_client.UnixClient.remove_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.remove_policy.1 required-parameter policy_id
 unix_client.UnixClient.remove_policy.1 type str
 unix_client.UnixClient.remove_replication_policy method
-unix_client.UnixClient.remove_replication_policy returns PolicyResponse
+unix_client.UnixClient.remove_replication_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.remove_replication_policy.1 required-parameter policy_id
 unix_client.UnixClient.remove_replication_policy.1 type str
 unix_client.UnixClient.socket_path attribute
 unix_client.UnixClient.timeout attribute
 unix_client.UnixClient.trigger_replication method
-unix_client.UnixClient.trigger_replication returns TriggerReplicationResponse
+unix_client.UnixClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 unix_client.UnixClient.trigger_replication.1 required-parameter opts
-unix_client.UnixClient.trigger_replication.1 type TriggerReplicationOptions
+unix_client.UnixClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 unix_client.UnixClient.update_metadata method
-unix_client.UnixClient.update_metadata returns PolicyResponse
+unix_client.UnixClient.update_metadata returns objstore.models.PolicyResponse
 unix_client.UnixClient.update_metadata.1 required-parameter key
 unix_client.UnixClient.update_metadata.1 type str
 unix_client.UnixClient.update_metadata.2 required-parameter metadata
-unix_client.UnixClient.update_metadata.2 type Metadata
+unix_client.UnixClient.update_metadata.2 type objstore.models.Metadata
