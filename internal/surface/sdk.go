@@ -4353,6 +4353,9 @@ func (p *typescriptPackage) member(r *sdkReader, inInterface bool) []sdkLine {
 	name := r.name("a member")
 	optional := r.accept("?")
 	r.accept("!")
+	// Every type that has the interface or extends the class must have it. An
+	// abstract member is needed also when it is optional.
+	required := inInterface && !optional || modifiers[keywordAbstract]
 	switch {
 	case r.peek() == "(" || r.peek() == "<":
 		kind := "method"
@@ -4361,10 +4364,7 @@ func (p *typescriptPackage) member(r *sdkReader, inInterface bool) []sdkLine {
 		} else if modifiers["set"] {
 			kind = "setter"
 		}
-		if inInterface && !optional {
-			kind = requiredPrefix + kind
-		}
-		lines = p.function(r, "."+name, prefix+kind, name == "constructor")
+		lines = p.function(r, "."+name, requiredIf(required, prefix+kind), name == "constructor")
 		if optional { // a caller has to check that the method is there
 			lines[0].detail = strings.TrimSpace("optional " + lines[0].detail)
 		}
@@ -4383,7 +4383,7 @@ func (p *typescriptPackage) member(r *sdkReader, inInterface bool) []sdkLine {
 		if !r.accept(";") && !(inInterface && (r.accept(",") || r.done())) {
 			r.fail("a member")
 		}
-		lines = []sdkLine{{"." + name, requiredIf(inInterface && !optional, prefix+"field"), typ}}
+		lines = []sdkLine{{"." + name, requiredIf(required, prefix+"field"), typ}}
 	}
 	if private {
 		return nil

@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -1629,6 +1630,54 @@ func TestTypeScriptOptionalMethods(t *testing.T) {
 			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
 				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
 			}
+		})
+	}
+}
+
+// TestTypeScriptAbstractMembers adds a member to an exported class and updates
+// the baseline of a frozen version. A subclass that a user has must implement
+// an abstract member, so the update refuses one on a class that the baseline
+// has, and only there.
+func TestTypeScriptAbstractMembers(t *testing.T) {
+	t.Parallel()
+	const old = "abstract class A { run(): void {} abstract stop(): void; }"
+	member := func(source string) string { return strings.Replace(old, "run()", source+" run()", 1) }
+	for _, tc := range []struct{ name, current, refused string }{
+		{"method", member("abstract m(x: string): void;"), "A.m required-abstract-method void"},
+		{"optional method", member("abstract m?(): void;"), "A.m required-abstract-method optional void"},
+		{"protected method", member("protected abstract m(): void;"), "A.m required-protected-abstract-method void"},
+		{"property", member("abstract p: string;"), "A.p required-abstract-field string"},
+		{"optional property", member("abstract p?: string;"), "A.p required-abstract-field optional string"},
+		{"read-only property", member("abstract readonly p: string;"), "A.p required-abstract-readonly-field string"},
+		{"getter", member("abstract get v(): string;"), "A.v required-abstract-getter string"},
+		{"setter", member("abstract set v(x: string);"), "A.v required-abstract-setter"},
+		{"no change", old, ""},
+		{"method with a body", member("m(): void {}"), ""},
+		{"property with a value", member("p: string = 'x';"), ""},
+		{"abstract member of a new class", old + "\nexport abstract class B { abstract m(): void; abstract p: string; abstract get v(): string; }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := func(declaration string) []string {
+				lines, err := typescriptLines("export "+declaration+"\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			committed := []byte(strings.Join(read(old), "\n") + "\n")
+			guard := LineGuard("TypeScript SDK", SDKFile("typescript"), read(tc.current))
+			err := guard.Run(guardTree(t, "1.0.0", guard.File, committed), true)
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, errIncompatible) {
+				t.Fatalf("got %v, want %v", err, errIncompatible)
+			}
+			wantErr(t, err, "+ added and required:      "+tc.refused+"\n")
 		})
 	}
 }
