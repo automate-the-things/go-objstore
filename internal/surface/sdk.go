@@ -2526,10 +2526,8 @@ func (c *rustCrate) bind(r *sdkReader) {
 				continue
 			}
 			r.skip()
-		case "impl", "macro_rules", keywordAsync, "unsafe", "fn", "extern":
+		default: // no name of a type, or an item that items refuses
 			r.skip()
-		default:
-			r.fail("an item")
 		}
 	}
 }
