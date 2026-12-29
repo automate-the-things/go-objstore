@@ -10,10 +10,11 @@
 // unreferenced and the stored marks have named it for a full grace period,
 // longer than any backup runs.
 //
-// A pack that the index names and the store does not list goes the same way. The
+// A pack that the index names and the store does not hold goes the same way. The
 // run marks it, so a backup stores its chunks again, and a run after the grace
 // period drops its index entries, but not those of a chunk that a kept snapshot
-// uses.
+// uses. A listing can leave out a pack that is there, so a pack is missing only when
+// the store, asked for it, answers that it does not hold it.
 //
 // A backup stores the chunks of a marked pack again, so a chunk can have several
 // copies. When a run merges the indexes it prefers the copy that no mark names,
@@ -85,9 +86,9 @@ type Report struct {
 	// and UnusedBytes those chunks' bytes. Prune does not repack them.
 	Partial     int
 	UnusedBytes int64
-	// Missing lists the packs that the indexes name and the store does not
-	// list, or lists and does not hold. The run marks them. A pack that the run
-	// could read after that is not missing.
+	// Missing lists the packs that the indexes name and the store does not hold.
+	// The run marks them. A pack that only the listing left out is not missing, nor
+	// is one that the run could read after the store had denied it.
 	Missing []seal.ID
 	// Dropped counts the index entries dropped because their pack has been
 	// missing for the grace period and no kept snapshot uses the chunk. A dry run
@@ -163,7 +164,8 @@ type known struct {
 	// denied is set when the latest answer, to that question or to a read, is that
 	// the store does not hold the pack.
 	denied bool
-	// back is set when the run read the pack after it had taken it as missing.
+	// back is set when the run read a pack that the listing left out or that the
+	// store had denied.
 	back bool
 }
 
@@ -172,15 +174,10 @@ func (k known) stored() bool {
 	return k.listed || k.back
 }
 
-// missing reports whether the listing left out the pack and no read found it, or the
-// store answered that it does not hold it.
+// missing reports whether the store answered that it does not hold the pack, or has
+// not said yet that it does: not in the listing, to a question or to a read.
 func (k known) missing() bool {
-	return k.denied || !k.stored()
-}
-
-// confirmed reports whether the store answered that it holds the pack.
-func (k known) confirmed() bool {
-	return k.asked && !k.denied
+	return k.denied || (!k.stored() && !k.asked)
 }
 
 // Run forgets the snapshots pol does not keep and removes what only they
@@ -432,31 +429,24 @@ func (ru *run) learn(id seal.ID, k known) {
 	ru.packs[id] = k
 }
 
-// checkStored asks the store for every pack that entries name and the listing
-// shows, because a listing can name a pack that is gone. A listing can also leave
-// out a pack that is there: such a pack is asked for only when a read found it or no
-// other pack of a chunk in use is stored. checkStored returns one entry for each pack
-// of the chunks in use of which the store holds no pack in entries. A copy that did
-// not open when the run read its pack counts as not held. checkStored asks for a pack
-// once and opens none, so a dry run makes the same check.
+// checkStored asks the store for every pack that entries name, because a listing can
+// name a pack that is gone and leave out one that is there. checkStored returns one
+// entry for each pack of the chunks in use of which the store holds no pack in
+// entries. A copy that did not open when the run read its pack counts as not held.
+// checkStored asks for a pack once and opens none, so a dry run makes the same check.
 func (ru *run) checkStored(entries []repo.Entry) (lost []repo.Entry, err error) {
 	held := make(map[seal.ID]bool)
-	for _, stored := range []bool{true, false} {
-		for _, e := range entries {
-			k := ru.packs[e.Pack]
-			if k.stored() != stored || (!stored && (!ru.live[e.Chunk] || held[e.Chunk])) {
-				continue
+	for _, e := range entries {
+		k := ru.packs[e.Pack]
+		if !k.asked {
+			ok, err := ru.p.st.Exists(ru.ctx, ru.p.r.Layout().Name(repo.KindPack, e.Pack))
+			if err != nil {
+				return nil, fromRepo("check pack", err)
 			}
-			if !k.asked {
-				ok, err := ru.p.st.Exists(ru.ctx, ru.p.r.Layout().Name(repo.KindPack, e.Pack))
-				if err != nil {
-					return nil, fromRepo("check pack", err)
-				}
-				k.asked, k.denied = true, !ok
-				ru.learn(e.Pack, k)
-			}
-			held[e.Chunk] = held[e.Chunk] || (!k.denied && !ru.unreadable(e))
+			k.asked, k.denied = true, !ok
+			ru.learn(e.Pack, k)
 		}
+		held[e.Chunk] = held[e.Chunk] || (!k.denied && !ru.unreadable(e))
 	}
 	seen := make(map[seal.ID]bool)
 	for _, e := range entries {
@@ -517,9 +507,9 @@ func (ru *run) missingPacks() []seal.ID {
 // for the grace period: the pack can be one that a running backup has just written
 // and the listing does not show yet.
 //
-// A pack in use that an earlier mark names keeps its mark, and one that was missing
-// before a read found it gets one, unless the pack is sound and lists every entry as
-// the index does. Without a mark a damaged pack would stop the next backup that needs
+// A pack in use that an earlier mark names keeps its mark, and one that the listing
+// left out or the store denied before a read found it gets one, unless the pack is
+// sound and lists every entry as the index does. Without a mark a damaged pack would stop the next backup that needs
 // a chunk in it, and so would one that came back in another layout: the compressed
 // and the uncompressed form of a pack have the same ID.
 func (ru *run) toMark(pl *plan) map[seal.ID]bool {
@@ -639,10 +629,10 @@ func (ru *run) plan() (pl *plan, lost []repo.Entry, err error) {
 	if ru.opts.DryRun {
 		return pl, lost, nil
 	}
-	// toMark has to know whether these packs are sound. A pack that the listing left
-	// out and the store holds is one of them: the store said only that it is there.
+	// toMark has to know whether these packs are sound. The store has said only that
+	// it holds them.
 	for id := range pl.named {
-		if _, ok := ru.since[id]; !ok || !ru.livePacks[id] || (ru.packs[id].missing() && !ru.packs[id].confirmed()) {
+		if _, ok := ru.since[id]; !ok || !ru.livePacks[id] || ru.packs[id].missing() {
 			continue
 		}
 		if _, err := ru.check(id); err != nil {
@@ -856,7 +846,7 @@ func (ru *run) check(id seal.ID) (checked, error) {
 	ru.checked[id] = k
 	// The read is later than every other answer about the pack.
 	said := ru.packs[id]
-	said.back = said.back || (!absent && said.missing())
+	said.back = said.back || (!absent && (said.denied || !said.listed))
 	said.denied = absent
 	ru.learn(id, said)
 	return k, nil
