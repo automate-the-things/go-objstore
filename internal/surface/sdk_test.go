@@ -115,6 +115,11 @@ func TestSDKChanges(t *testing.T) {
 			"UnixClient export objstore.unix_client.UnixClient",
 		},
 		{
+			"rust", "another type behind the name of an import", "src/types.rs",
+			"use std::collections::HashMap;", "use std::collections::BTreeMap as HashMap;",
+			"types.Metadata.custom required-field std::collections::HashMap<String, String>",
+		},
+		{
 			"typescript", "another type behind the name of an import", "src/clients/rest-client.ts",
 			"  ClientConfig,\n", "  QuicClientConfig as ClientConfig,\n", "RestClient.constructor.1 required-parameter config: package.ClientConfig",
 		},
@@ -650,7 +655,7 @@ impl Hidden { pub fn not_listed(&self) {} }
 impl<'a, T: Copy> Drop for A<'a, T> { fn drop(&mut self) {} }
 #[cfg(test)]
 mod tests { pub fn t() {} }
-`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E implements From<Hidden>; E implements From<io::Error>; F struct; F implements From<G<u8>>; E.Four required-variant {source: io::Error}; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
+`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), crate::E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E implements From<crate::Hidden>; E implements From<io::Error>; F struct; F implements From<G<u8>>; E.Four required-variant {source: io::Error}; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (crate::Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
 		{"typescript", `
 import x from 'y';
 export abstract class A extends Error {
