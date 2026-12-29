@@ -45,8 +45,13 @@ var errChangeEventIncomplete = errors.New("change event has no key or no operati
 // errOperationUnsupported refuses an event that no sync can apply.
 var errOperationUnsupported = errors.New("change event has an operation other than put and delete")
 
-// errLineUnreadable is the error of parseLine for a line that is not a whole event.
+// errLineUnreadable is the error of parseLine for a line that is no event and does
+// not become one when more bytes follow.
 var errLineUnreadable = errors.New("line cannot be read")
+
+// errLineCutOff is the error of parseLine for the start of a line whose end is
+// missing.
+var errLineCutOff = errors.New("line is cut off")
 
 // errChangeEventTooLong refuses an event for the same reason as errChangeEventIncomplete.
 var errChangeEventTooLong = errors.New("change event is too long")
@@ -446,8 +451,8 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 // can lack its newline. A whole event gets the newline. A fragment would turn
 // into a damaged line that stops the replication, so it moves to the file
 // <log>.partial, where it can still be looked at. So does a last line that is
-// longer than any event. An event with an operation that is not supported is whole, so it
-// stays, and the next sync names its line.
+// longer than any event. A line that is damaged and not cut off, and an event with an
+// operation that is not supported, stay, and the next sync names their line.
 func (cl *JSONLChangeLog) endLastLine() error {
 	info, err := cl.file.Stat()
 	if err != nil {
@@ -475,7 +480,7 @@ func (cl *JSONLChangeLog) endLastLine() error {
 		if _, err := cl.file.ReadAt(line, start); err != nil {
 			return fmt.Errorf("failed to read the last line: %w", err)
 		}
-		if _, err := parseLine(line); !errors.Is(err, errLineUnreadable) {
+		if _, err := parseLine(line); !errors.Is(err, errLineCutOff) {
 			if _, err := cl.file.Write([]byte{'\n'}); err != nil {
 				return fmt.Errorf("failed to end the last line: %w", err)
 			}
@@ -662,8 +667,8 @@ func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte,
 // scanFile reads a file of the log one line at a time and hands each event to use
 // (must be called with the log locked). The line of the event is valid only until use
 // returns, so the memory for a scan does not grow with the log.
-// The fragment is the last line when it has no newline and cannot be read. Any
-// other line that cannot be read is an error with the file and the line number.
+// The fragment is the last line when it has no newline and is cut off. Any other
+// line that cannot be read is an error with the file and the line number.
 // The error leaves out the cause, because the messages of encoding/json quote
 // the content of the line. A line that is too long is damaged also without a
 // newline: no crash leaves one, and it can hold many changes.
@@ -694,7 +699,7 @@ func scanFile(file *os.File, path string, use func(event loggedEvent)) (fragment
 			use(event)
 		case errors.Is(err, errOperationUnsupported):
 			return nil, fmt.Errorf("%w: %s: line %d has an operation other than put and delete", errChangeLogDamaged, path, number)
-		case atEnd:
+		case atEnd && errors.Is(err, errLineCutOff):
 			return line, nil
 		default:
 			return nil, fmt.Errorf("%w: %s: line %d cannot be read", errChangeLogDamaged, path, number)
@@ -729,14 +734,18 @@ func readLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
 // error, so a line that is not valid UTF-8 is refused. So is a line without one
 // of the fields that every event has, such as null or {}. Other fields may be
 // missing, and unknown ones, from a later version, are allowed. The error is
-// errOperationUnsupported for a whole event that no sync can apply, and
-// errLineUnreadable for any other line that is refused.
+// errOperationUnsupported for a whole event that no sync can apply,
+// errLineCutOff for the start of a line, and errLineUnreadable for any other line
+// that is refused.
 func parseLine(line []byte) (event loggedEvent, err error) {
 	var written struct {
 		ID        json.RawMessage `json:"id"`
 		Processed json.RawMessage `json:"processed"`
 	}
 	if !utf8.Valid(line) || json.Unmarshal(line, &event.ChangeEvent) != nil || json.Unmarshal(line, &written) != nil {
+		if cutOff(line) {
+			return loggedEvent{}, errLineCutOff
+		}
 		return loggedEvent{}, errLineUnreadable
 	}
 	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil {
@@ -747,6 +756,15 @@ func parseLine(line []byte) (event loggedEvent, err error) {
 	}
 	event.id = string(written.ID)
 	return event, nil
+}
+
+// cutOff tells whether the line is the start of a JSON text whose end is missing.
+// After a crash the file can be longer than what was written to it. The rest then
+// reads as zeros, which no JSON text has, so they do not count.
+func cutOff(line []byte) bool {
+	var value json.RawMessage
+	err := json.NewDecoder(bytes.NewReader(bytes.TrimRight(line, "\x00"))).Decode(&value)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // supportedOperation tells whether a sync can apply the operation.
