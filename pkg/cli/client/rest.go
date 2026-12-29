@@ -630,12 +630,7 @@ func (c *RESTClient) TriggerReplication(ctx context.Context, policyID string) (*
 		return nil, fmt.Errorf("%w %d", ErrServerError, resp.StatusCode)
 	}
 
-	var result common.SyncResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	return &result, nil
+	return readSyncAnswer(resp.Body)
 }
 
 // GetReplicationStatus retrieves replication status for a specific policy

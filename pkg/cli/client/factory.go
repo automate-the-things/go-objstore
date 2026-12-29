@@ -19,6 +19,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 var (
@@ -78,6 +81,39 @@ func (a *policiesAnswer) failure() error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrServerError, message)
+}
+
+// readSyncAnswer returns the sync result of the answer in body. The REST and QUIC
+// servers send it in a field of its own, with the duration as text. An answer
+// without that field is the result itself.
+func readSyncAnswer(body io.Reader) (*common.SyncResult, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		Result *struct {
+			common.SyncResult
+			Duration string `json:"duration"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return nil, err
+	}
+	if answer.Result == nil {
+		var result common.SyncResult
+		if err := json.Unmarshal(data, &result); err != nil {
+			return nil, err
+		}
+		return &result, nil
+	}
+	result := answer.Result.SyncResult
+	if answer.Result.Duration != "" {
+		if result.Duration, err = time.ParseDuration(answer.Result.Duration); err != nil {
+			return nil, err
+		}
+	}
+	return &result, nil
 }
 
 // NewClient creates a new client based on the protocol specified in the config
