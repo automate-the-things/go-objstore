@@ -39,6 +39,7 @@ var errNotRecorded = errors.New("the change was not recorded")
 type expiredStorage struct {
 	common.Storage
 	action string
+	broken bool // every action fails and leaves the object
 	gone   map[string]bool
 }
 
@@ -58,6 +59,9 @@ func (s *expiredStorage) ListWithOptions(context.Context, *common.ListOptions) (
 }
 
 func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error {
+	if s.broken {
+		return errNotRecorded
+	}
 	if s.gone[key] {
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
@@ -105,12 +109,36 @@ func TestApplyPoliciesReportsFailedObject(t *testing.T) {
 			if want := "lifecycle policies applied with errors, failed actions: 1"; answer.Message != want {
 				t.Errorf("message = %q, want %q", answer.Message, want)
 			}
+			if answer.Success {
+				t.Error("success = true although an action failed")
+			}
 			if answer.ObjectsProcessed != 1 {
 				t.Errorf("objects processed = %d, want 1", answer.ObjectsProcessed)
 			}
 			if len(logger.lines) != 1 || !strings.Contains(logger.lines[0], expiredLateKey) ||
 				!strings.Contains(logger.lines[0], errNotRecorded.Error()) {
 				t.Errorf("logged %q, want one line for %s", logger.lines, expiredLateKey)
+			}
+		})
+	}
+}
+
+// A run in which every action fails is no success either.
+func TestApplyPoliciesReportsTotalFailure(t *testing.T) {
+	for _, action := range []string{"delete", "archive"} {
+		t.Run(action, func(t *testing.T) {
+			server, err := newTestServer(t, &expiredStorage{action: action, broken: true}, WithLogger(adapters.NewNoOpLogger()))
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			answer, err := server.ApplyPolicies(t.Context(), &objstorepb.ApplyPoliciesRequest{})
+			if err != nil {
+				t.Fatalf("ApplyPolicies: %v", err)
+			}
+			// Two policies take each of the two objects.
+			want := "lifecycle policies applied with errors, failed actions: 4"
+			if answer.Success || answer.ObjectsProcessed != 0 || answer.Message != want {
+				t.Errorf("answer = %v, want no success, no processed object and the message %q", answer, want)
 			}
 		})
 	}
