@@ -702,12 +702,7 @@ func (c *QUICClient) TriggerReplication(ctx context.Context, policyID string) (*
 		return nil, fmt.Errorf("%w %d", ErrServerError, resp.StatusCode)
 	}
 
-	var result common.SyncResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	return &result, nil
+	return readSyncAnswer(resp.Body)
 }
 
 func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) (*replication.ReplicationStatus, error) {
