@@ -1641,8 +1641,8 @@ func TestTypeScriptRuntimeClasses(t *testing.T) {
 		{"removed value of an enum", "export enum E { X = 'x', Y = 'y' }\n", "export enum E { X = 'x' }\n", "E.Y value"},
 		{"function with another parameter", "export function f(x: string): void {}\n", "export function f(x: number): void {}\n", "f.1 required-parameter x: string"},
 		{"removed method of the base", based, "export class B {}\nexport class A extends B {}\n", "B.go method"},
-		{"another base", based, "class B {}\nexport class A extends B {}\n", "A class extends package.B"},
-		{"base that is not exported", based, "export { A } from './index';\n", "A has the base B"},
+		{"base that is not exported", based, "class B {}\nexport class A extends B {}\n", "A class extends package.B"},
+		{"base that only the types have", based, "export { A } from './index';\n", "A class extends package.B"},
 		{"base exported as a type", based, "class B {}\nexport class A extends B {}\nexport type { B };\n", "B.go method"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
