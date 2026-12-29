@@ -40,6 +40,15 @@ const callServer = `
     }
   };`;
 
+// Error settings that nothing can change any more, as a hardened program has them.
+const lockSettings = `
+  Object.defineProperty(Error, 'stackTraceLimit', { value: 0, writable: false, configurable: false });
+  Object.defineProperty(Error, 'prepareStackTrace', {
+    value: () => 'own',
+    writable: false,
+    configurable: false,
+  });`;
+
 interface Loaded {
   file: string;
   names: string[];
@@ -142,6 +151,7 @@ describe('Packed package', () => {
       'have a locked format',
       "Object.defineProperty(Error, 'prepareStackTrace', { value: () => 'own', writable: false, configurable: true });",
     ],
+    ['are locked for good', lockSettings],
   ])('calls a server when loaded with import while stack traces %s', (_name, setting) => {
     const loaded = node(
       '--input-type=module',
@@ -181,5 +191,28 @@ describe('Packed package', () => {
     expect(loaded.names).toEqual(Object.keys(source).sort());
     expect(loaded.proto).toBe(join(installed, 'dist', 'proto', 'objstore.proto'));
     expect(loaded.exists).toBe(true);
+  });
+
+  it('calls a server when loaded with require while stack traces are locked for good', () => {
+    const loaded = node(
+      '--input-type=commonjs',
+      '--eval',
+      `const sdk = require('@go-objstore/client');
+      const grpc = require('@grpc/grpc-js');
+      const loader = require('@grpc/proto-loader');${callServer}
+      ${lockSettings}
+      call(sdk, grpc, loader).then((called) => console.log(JSON.stringify(called)));`
+    );
+
+    expect(loaded.proto).toBe(join(installed, 'dist', 'proto', 'objstore.proto'));
+    expect(loaded.exists).toBe(true);
+  });
+
+  it('ships the directory module of each format', () => {
+    const shipped = (output: string) =>
+      readFileSync(join(installed, 'dist', output, 'clients', 'directory.js'), 'utf8');
+
+    expect(shipped('cjs')).toContain('__dirname;');
+    expect(shipped('esm')).toBe(readFileSync(join(root, 'scripts', 'directory.mjs'), 'utf8'));
   });
 });
