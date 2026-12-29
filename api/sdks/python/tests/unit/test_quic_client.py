@@ -391,6 +391,26 @@ async def test_quic_apply_policies_success() -> None:
     assert result.policies_count == 3
 
 
+# Answers of a server to a policy run, with the outcome a client returns.
+APPLY_OUTCOMES = [
+    ({"success": False, "policies_count": 1, "objects_processed": 2, "failed_actions": 3}, False),
+    ({"success": False, "policies_count": 1, "objects_processed": 2}, False),
+    ({"policies_count": 1, "objects_processed": 2, "failed_actions": 3}, False),
+    ({"success": True, "policies_count": 1, "objects_processed": 2, "failed_actions": 0}, True),
+    ({"policies_count": 1, "objects_processed": 2}, True),
+]
+
+
+@pytest.mark.parametrize("answer, expected", APPLY_OUTCOMES)
+async def test_quic_apply_policies_returns_the_outcome_of_the_server(answer: dict, expected: bool) -> None:
+    client = _client()
+    _mock(client, "post").return_value = _resp(200, json=answer)
+    result = await client.apply_policies()
+    assert result.success is expected
+    assert result.policies_count == 1
+    assert result.objects_processed == 2
+
+
 async def test_quic_apply_policies_error() -> None:
     client = _client()
     _mock(client, "post").return_value = _resp(500, json={"message": "boom"})
@@ -514,6 +534,18 @@ async def test_quic_trigger_replication_success() -> None:
     assert result.result.synced == 100
     assert result.result.duration_ms == 5000
     assert post.call_args.kwargs["params"] == {"policy_id": "r1"}
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ({"success": False, "message": "partial"}, False),
+    ({"success": True, "message": "done"}, True),
+])
+async def test_quic_trigger_replication_returns_the_outcome_of_the_server(answer: dict, expected: bool) -> None:
+    client = _client()
+    _mock(client, "post").return_value = _resp(200, json=answer)
+    result = await client.trigger_replication(_opts())
+    assert result.success is expected
+    assert result.message == answer["message"]
 
 
 async def test_quic_trigger_replication_error() -> None:

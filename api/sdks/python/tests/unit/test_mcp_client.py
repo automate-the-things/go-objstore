@@ -524,6 +524,26 @@ def test_mcp_apply_policies_success() -> None:
     assert result.objects_processed == 7
 
 
+# Answers of a server to a policy run, with the outcome a client returns.
+APPLY_OUTCOMES = [
+    ({"success": False, "policies_count": 1, "objects_processed": 2, "failed_actions": 3}, False),
+    ({"success": False, "policies_count": 1, "objects_processed": 2}, False),
+    ({"policies_count": 1, "objects_processed": 2, "failed_actions": 3}, False),
+    ({"success": True, "policies_count": 1, "objects_processed": 2, "failed_actions": 0}, True),
+    ({"policies_count": 1, "objects_processed": 2}, True),
+]
+
+
+@responses.activate
+@pytest.mark.parametrize("answer, expected", APPLY_OUTCOMES)
+def test_mcp_apply_policies_returns_the_outcome_of_the_server(answer: dict, expected: bool) -> None:
+    responses.add(responses.POST, RPC_URL, json=_tool_result(answer), status=200)
+    result = _client().apply_policies()
+    assert result.success is expected
+    assert result.policies_count == 1
+    assert result.objects_processed == 2
+
+
 @responses.activate
 def test_mcp_apply_policies_error() -> None:
     responses.add(responses.POST, RPC_URL, json=_rpc_error(-32603, "boom"), status=200)
