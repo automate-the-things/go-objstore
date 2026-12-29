@@ -446,6 +446,7 @@ func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		PoliciesCount    int   `json:"policies_count"`
 		ObjectsProcessed int   `json:"objects_processed"`
 		Success          *bool `json:"success"` // nil from a server that does not report it
+		FailedActions    int64 `json:"failed_actions"`
 	}
 
 	if err := c.call(ctx, "apply_policies", map[string]any{}, &result); err != nil {
@@ -453,7 +454,7 @@ func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 	}
 
 	return &ApplyPoliciesResult{
-		Success:          result.Success == nil || *result.Success,
+		Success:          runSucceeded(result.Success, result.FailedActions),
 		PoliciesCount:    int32(result.PoliciesCount),
 		ObjectsProcessed: int32(result.ObjectsProcessed),
 	}, nil

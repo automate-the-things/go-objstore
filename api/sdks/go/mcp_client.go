@@ -433,6 +433,7 @@ func (c *MCPClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, er
 		ObjectsProcessed int32  `json:"objects_processed"`
 		Message          string `json:"message"`
 		Success          *bool  `json:"success"` // nil from a server that does not report it
+		FailedActions    int64  `json:"failed_actions"`
 	}
 
 	if err := c.callTool(ctx, "objstore_apply_policies", map[string]any{}, &result); err != nil {
@@ -440,7 +441,7 @@ func (c *MCPClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, er
 	}
 
 	return &ApplyPoliciesResult{
-		Success:          result.Success == nil || *result.Success,
+		Success:          runSucceeded(result.Success, result.FailedActions),
 		PoliciesCount:    result.PoliciesCount,
 		ObjectsProcessed: result.ObjectsProcessed,
 		Message:          result.Message,

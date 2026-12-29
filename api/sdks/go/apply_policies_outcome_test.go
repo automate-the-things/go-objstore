@@ -25,9 +25,13 @@ func TestApplyPoliciesOutcome(t *testing.T) {
 		answer map[string]any
 		want   bool
 	}{
-		"failed":    {map[string]any{"policies_count": 1, "objects_processed": 2, "success": false, "failed_actions": 3}, false},
-		"succeeded": {map[string]any{"policies_count": 1, "objects_processed": 2, "success": true, "failed_actions": 0}, true},
-		"no field":  {map[string]any{"policies_count": 1, "objects_processed": 2}, true},
+		"failed":      {map[string]any{"policies_count": 1, "objects_processed": 2, "success": false, "failed_actions": 3}, false},
+		"succeeded":   {map[string]any{"policies_count": 1, "objects_processed": 2, "success": true, "failed_actions": 0}, true},
+		"count alone": {map[string]any{"policies_count": 1, "objects_processed": 2, "failed_actions": 1}, false},
+		"count with success": {
+			map[string]any{"policies_count": 1, "objects_processed": 2, "success": true, "failed_actions": 1}, false,
+		},
+		"no field": {map[string]any{"policies_count": 1, "objects_processed": 2}, true},
 	} {
 		answer := func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, tc.answer) }
 		body, err := json.Marshal(tc.answer)
