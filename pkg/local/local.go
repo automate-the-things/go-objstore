@@ -37,6 +37,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -117,13 +120,28 @@ var (
 type directoryID struct{ volume, file any }
 
 // objectLock returns the lock of the object with the file name base in the
-// directory. Letter case is set aside, for a file system that does the same.
+// directory. Names that a file system can take for one share it: those that differ
+// in letter case, in the Unicode form of a letter, or in an invisible character.
+// The disk is not asked, because the object may not be there yet.
 func objectLock(dir directoryID, base string) *sync.RWMutex {
 	sum := maphash.Comparable(objectLockSeed, struct {
 		dir  directoryID
 		base string
-	}{dir, strings.ToLower(base)})
+	}{dir, foldedName(base)})
 	return &objectLocks[sum%uint64(len(objectLocks))]
+}
+
+// foldedName returns one spelling for all names that a file system can take for
+// name. It sets more aside than any one of them, so different files can share it.
+func foldedName(name string) string {
+	visible := strings.Map(func(letter rune) rune {
+		if unicode.In(letter, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
+			return -1
+		}
+		return letter
+	}, name)
+	// Folding can bring back a composed letter.
+	return norm.NFKD.String(cases.Fold().String(norm.NFKD.String(visible)))
 }
 
 // objectDir is the open directory of an object. While it is open, no other
