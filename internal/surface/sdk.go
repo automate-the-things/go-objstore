@@ -2606,8 +2606,9 @@ type protoToRust struct {
 }
 
 // rustProtoLines lists the types that are generated from the file, in the module
-// symbol. The gRPC contract allows a new field, so none is required here, although
-// it stops a struct literal or, in a oneof, an exhaustive match from compiling.
+// symbol. The gRPC contract allows a new field, but in Rust it stops a struct
+// literal or, in a oneof, an exhaustive match from compiling. So each has a line
+// that is required, besides the one with its type.
 func rustProtoLines(file *descriptorpb.FileDescriptorProto, symbol string) []string {
 	p := &protoToRust{file: file}
 	for _, message := range file.GetMessageType() {
@@ -2701,7 +2702,7 @@ func (p *protoToRust) message(module, parent string, message *descriptorpb.Descr
 		if field.GetProto3Optional() && !strings.HasPrefix(typ, "Option<") {
 			typ = "Option<" + typ + ">"
 		}
-		p.add(symbol+"."+p.fieldName(field.GetName()), "field", typ)
+		p.field(symbol+"."+p.fieldName(field.GetName()), typ)
 	}
 	for i, fields := range oneofs {
 		if len(fields) == 0 {
@@ -2709,13 +2710,21 @@ func (p *protoToRust) message(module, parent string, message *descriptorpb.Descr
 		}
 		name := p.fieldName(message.GetOneofDecl()[i].GetName())
 		enum := inner + "." + camel(name)
-		p.add(symbol+"."+name, "field", "Option<"+p.snake(message.GetName())+"::"+camel(name)+">")
+		p.field(symbol+"."+name, "Option<"+p.snake(message.GetName())+"::"+camel(name)+">")
 		p.add(enum, keywordEnum, "")
 		p.add(enum, "exhaustive", "")
 		for _, field := range fields {
-			p.add(enum+"."+camel(p.fieldName(field.GetName())), "variant", "("+p.valueType(field)+")")
+			variant := enum + "." + camel(p.fieldName(field.GetName()))
+			p.add(variant, "variant", "("+p.valueType(field)+")")
+			p.add(variant, requiredPrefix+"match-arm", "")
 		}
 	}
+}
+
+// field lists a field of a message, which a struct literal has to give.
+func (p *protoToRust) field(symbol, typ string) {
+	p.add(symbol, "field", typ)
+	p.add(symbol, requiredPrefix+"initializer", "")
 }
 
 // protoScalars holds the Rust type of each type that is neither a message nor a
