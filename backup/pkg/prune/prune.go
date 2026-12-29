@@ -178,6 +178,11 @@ func (k known) missing() bool {
 	return k.denied || !k.stored()
 }
 
+// confirmed reports whether the store answered that it holds the pack.
+func (k known) confirmed() bool {
+	return k.asked && !k.denied
+}
+
 // Run forgets the snapshots pol does not keep and removes what only they
 // used. Objects are removed in an order that leaves every kept snapshot
 // restorable if the run stops part way: the new index is written first, then
@@ -636,9 +641,10 @@ func (ru *run) plan() (pl *plan, lost []repo.Entry, err error) {
 	if ru.opts.DryRun {
 		return pl, lost, nil
 	}
-	// toMark has to know whether these packs are sound.
+	// toMark has to know whether these packs are sound. A pack that the listing left
+	// out and the store holds is one of them: the store said only that it is there.
 	for id := range pl.named {
-		if _, ok := ru.since[id]; !ok || !ru.livePacks[id] || ru.packs[id].missing() {
+		if _, ok := ru.since[id]; !ok || !ru.livePacks[id] || (ru.packs[id].missing() && !ru.packs[id].confirmed()) {
 			continue
 		}
 		if _, err := ru.check(id); err != nil {
