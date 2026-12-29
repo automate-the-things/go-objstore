@@ -786,7 +786,7 @@ class McpClient:
                 sync_result = None
 
         return TriggerReplicationResponse(
-            success=result.get("success", True),
+            success=run_succeeded(result),
             result=sync_result,
             message=result.get("message", "Replication triggered successfully"),
         )

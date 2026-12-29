@@ -696,6 +696,33 @@ def test_mcp_trigger_replication_success() -> None:
     assert result.result.synced == 3
 
 
+@pytest.mark.parametrize(
+    "failed,errors,expected",
+    [(1, ["a: refused"], False), (1, None, False), (0, ["refused"], False), (0, None, True)],
+)
+@responses.activate
+def test_mcp_trigger_replication_returns_the_outcome_of_the_run(
+    failed: int, errors: object, expected: bool
+) -> None:
+    payload = {
+        "success": True,
+        "result": {
+            "policy_id": "r1",
+            "synced": 2,
+            "deleted": 0,
+            "failed": failed,
+            "bytes_total": 8,
+            "duration": "5s",
+            "errors": errors,
+        },
+        "message": "done",
+    }
+    responses.add(responses.POST, RPC_URL, json=_tool_result(payload), status=200)
+    result = _client().trigger_replication(_opts())
+    assert result.success is expected
+    assert result.result is not None
+
+
 @responses.activate
 def test_mcp_trigger_replication_error() -> None:
     responses.add(responses.POST, RPC_URL, json=_rpc_error(-32603, "boom"), status=200)
