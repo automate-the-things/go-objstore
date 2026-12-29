@@ -115,6 +115,15 @@ func TestSDKChanges(t *testing.T) {
 			"UnixClient export objstore.unix_client.UnixClient",
 		},
 		{
+			"rust", "another type behind the name of an import", "src/types.rs",
+			"use std::collections::HashMap;", "use std::collections::BTreeMap as HashMap;",
+			"types.Metadata.custom required-field std::collections::HashMap<String, String>",
+		},
+		{
+			"typescript", "another type behind the name of an import", "src/clients/rest-client.ts",
+			"  ClientConfig,\n", "  QuicClientConfig as ClientConfig,\n", "RestClient.constructor.1 required-parameter config: package.ClientConfig",
+		},
+		{
 			"python", "changed type of a required field", "objstore/models.py",
 			"    key: str = Field(...", "    key: int = Field(...", "models.ObjectInfo.key required-field str",
 		},
@@ -195,7 +204,7 @@ func TestSDKChanges(t *testing.T) {
 		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
-		{"typescript", "method that becomes optional", "src/types.ts", "  get(", "  get?(", "IObjectStoreClient.get required-method Promise<GetResponse>"},
+		{"typescript", "method that becomes optional", "src/types.ts", "  get(", "  get?(", "IObjectStoreClient.get required-method Promise<package.GetResponse>"},
 		{"typescript", "changed default", "src/errors.ts", "statusCode: number = 500", "statusCode: number = 503", "ServerError.constructor.2 default 500"},
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
 		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
@@ -646,7 +655,7 @@ impl Hidden { pub fn not_listed(&self) {} }
 impl<'a, T: Copy> Drop for A<'a, T> { fn drop(&mut self) {} }
 #[cfg(test)]
 mod tests { pub fn t() {} }
-`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E implements From<Hidden>; E implements From<io::Error>; F struct; F implements From<G<u8>>; E.Four required-variant {source: io::Error}; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
+`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), crate::E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E implements From<crate::Hidden>; E implements From<io::Error>; F struct; F implements From<G<u8>>; E.Four required-variant {source: io::Error}; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (crate::Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
 		{"typescript", `
 import x from 'y';
 export abstract class A extends Error {
@@ -1203,6 +1212,73 @@ func TestTypeScriptImportedExports(t *testing.T) {
 	}
 }
 
+// TestTypeScriptImports changes what a name in a public type stands for, while
+// the name itself stays.
+func TestTypeScriptImports(t *testing.T) {
+	t.Parallel()
+	const (
+		config = "import { C } from './b';\n"
+		other  = "import { D as C } from './b';\n"
+		class  = "export class A { constructor(c: C) {} }\n"
+		same   = "" // the change is none for a caller
+	)
+	read := func(t *testing.T, source string) ([]string, error) {
+		t.Helper()
+		return typescriptLines("export { C } from './b';\nexport * from './a';\n", map[string]string{
+			"src/a.ts": source,
+			"src/b.ts": "export interface C { a: string }\nexport interface D { a: string; b: string }\nexport type { C as E } from './c';\nexport * from './d';\n",
+			"src/c.ts": "import { C } from './b';\nexport { C };\n",
+			"src/d.ts": "export * from './b';\nexport interface F { a: string }\n",
+		})
+	}
+	for _, tc := range []struct{ name, old, current, want string }{
+		{"parameter of a constructor", config + class, other + class, "A.constructor.1 required-parameter c: package.C"},
+		{"declaration instead of an import", config + class, "interface C { a: string; b: string }\n" + class, "A.constructor.1 required-parameter c: package.C"},
+		{"import instead of a declaration", "interface C { a: string }\n" + class, config + class, "A.constructor.1 required-parameter c: ./src/a.C"},
+		{"import instead of a built-in type", "export let x: C;", "import { C } from 'm';\nexport let x: C;", "x constant C"},
+		{"another package", "import { X } from 'm';\nexport let x: X[];", "import { X } from 'n';\nexport let x: X[];", "x constant m.X[]"},
+		{"whole package", "import * as m from 'm';\nexport let x: m.X;", "import * as m from 'n';\nexport let x: m.X;", "x constant m.X"},
+		{"default of a package", "import X, { Y } from 'm';\nexport let x: X | Y;", "import X, { Y } from 'n';\nexport let x: X | Y;", "x constant m.default | m.Y"},
+		{"result", config + "export function f(): Promise<C> {}", other + "export function f(): Promise<C> {}", "f function Promise<package.C>"},
+		{"field of an interface", config + "export interface I { c?: C }", other + "export interface I { c?: C }", "I.c field optional package.C"},
+		{"index", config + "export interface I { [k: string]: C; }", other + "export interface I { [k: string]: C; }", "I.[] index [k: string]: package.C"},
+		{"type", config + "export type T = { C: C; D(C: C): void };", other + "export type T = { C: C; D(C: C): void };", "T type = {C: package.C; D(C: package.C): void}"},
+		{"conditional type", config + "export type T<X> = X extends string ? C : X;", other + "export type T<X> = X extends string ? C : X;", "T type <X> = X extends string? package.C: X"},
+		{"bound of a parameter", config + "export function f<X extends C>(x: X): void {}", other + "export function f<X extends C>(x: X): void {}", "f function <X extends package.C> void"},
+		{"module as a whole", config + "export let x: C;", "import * as b from './b';\nexport let x: b.C;", same},
+		{"another name for the import", config + "export let x: C;", "import { C as X } from './b';\nexport let x: X;", same},
+		{"import through another module", config + "export let x: C;", "import { E as C } from './b';\nexport let x: C;", same},
+		{"another file for the declaration", "import { F } from './b';\nexport let x: F;\nexport { F };", "interface F { a: string }\nexport let x: F;\nexport { F };", same},
+		{"type of a private field", config + "export class A { private c: C; #d: C; }", other + "export class A { private c: C; #d: C; }", same},
+		{"module that only runs", config + "export let x: C;", "import './b';\n" + config + "export let x: C;", same},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := read(t, tc.old+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := read(t, tc.current+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			diff := CompareLines(old, current)
+			if tc.want == same && !diff.Empty() || tc.want != same && !slices.Contains(slices.Concat(diff.Removed, diff.Changed), tc.want) {
+				t.Errorf("the change must refuse %q:\n%s\n%s", tc.want, diff, strings.Join(old, "\n"))
+			}
+		})
+	}
+	for _, tc := range []struct{ source, want string }{
+		{"import { X } from './b';\nexport let x: X;", `"X" is imported from src/b.ts, which does not export it`},
+		{"import * as b from './b';\nexport let x: b.X;", `src/b.ts does not export "X"`},
+		{"import { X } from './e';\nexport let x: X;", "src/e.ts: file does not exist"},
+		{"import x = require('m');", "an import"},
+	} {
+		_, err := read(t, tc.source+"\n")
+		wantErr(t, err, tc.want)
+	}
+}
+
 // TestTypeScriptEntryPoints changes only the package.json of the SDK.
 func TestTypeScriptEntryPoints(t *testing.T) {
 	const (
@@ -1565,7 +1641,8 @@ func TestTypeScriptRuntimeClasses(t *testing.T) {
 		{"removed value of an enum", "export enum E { X = 'x', Y = 'y' }\n", "export enum E { X = 'x' }\n", "E.Y value"},
 		{"function with another parameter", "export function f(x: string): void {}\n", "export function f(x: number): void {}\n", "f.1 required-parameter x: string"},
 		{"removed method of the base", based, "export class B {}\nexport class A extends B {}\n", "B.go method"},
-		{"base that is not exported", based, "class B {}\nexport class A extends B {}\n", "A has the base B"},
+		{"another base", based, "class B {}\nexport class A extends B {}\n", "A class extends package.B"},
+		{"base that is not exported", based, "export { A } from './index';\n", "A has the base B"},
 		{"base exported as a type", based, "class B {}\nexport class A extends B {}\nexport type { B };\n", "B.go method"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

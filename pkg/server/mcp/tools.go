@@ -393,7 +393,7 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 		return e.executeListReplicationPolicies(ctx, args)
 	case "objstore_get_replication_policy":
 		return e.executeGetReplicationPolicy(ctx, args)
-	case "objstore_trigger_replication":
+	case toolTriggerReplication:
 		return e.executeTriggerReplication(ctx, args)
 	case "objstore_get_replication_status":
 		return e.executeGetReplicationStatus(ctx, args)

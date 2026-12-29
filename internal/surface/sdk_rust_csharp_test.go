@@ -101,6 +101,74 @@ func TestRustPrivateModules(t *testing.T) {
 	}
 }
 
+// TestRustImports changes what a name in a public type stands for, while the
+// name itself stays.
+func TestRustImports(t *testing.T) {
+	t.Parallel()
+	const (
+		std   = "use std::fmt::Result as R;\n"
+		io    = "use std::io::Result as R;\n"
+		mods  = "pub mod a { pub struct X; pub struct Y; pub(crate) struct Z; struct W; }\npub mod b { pub use crate::a::X; pub(crate) use super::a::Y as V; pub struct Y; }\n"
+		field = "pub struct S { pub x: X }\n"
+		same  = "" // the change is none for a caller
+	)
+	for _, tc := range []struct{ name, old, current, want string }{
+		{"field", std + "pub struct S { pub x: R }", io + "pub struct S { pub x: R }", "S.x required-field std::fmt::Result"},
+		{"field of a tuple", std + "pub struct S(pub R);", io + "pub struct S(pub R);", "S.0 required-field std::fmt::Result"},
+		{"variant", std + "pub enum E { A(R), B { r: R } }", io + "pub enum E { A(R), B { r: R } }", "E.B required-variant {r: std::fmt::Result}"},
+		{"result", std + "pub fn f() -> Option<R> {}", io + "pub fn f() -> Option<R> {}", "f function () -> Option<std::fmt::Result>"},
+		{"parameter", std + "pub fn f(r: &R) {}", io + "pub fn f(r: &R) {}", "f.1 required-parameter r: &std::fmt::Result"},
+		{"receiver", "use std::rc::Rc as P;\npub trait T { fn f(self: P<Self>); }", "use std::sync::Arc as P;\npub trait T { fn f(self: P<Self>); }", "T.f required-method (self: std::rc::Rc<Self>)"},
+		{"bound", std + "pub fn f<A: Into<R>>(a: A) {}", io + "pub fn f<A: Into<R>>(a: A) {}", "f function <A: Into<std::fmt::Result>>()"},
+		{"bound of a trait", "use m::B;\npub trait T: B {}", "use n::B;\npub trait T: B {}", "T trait : m::B"},
+		{"type", std + "pub type A<R2> = (R, R2);", io + "pub type A<R2> = (R, R2);", "A type <R2> = (std::fmt::Result, R2)"},
+		{"constant", std + "pub const A: R = B;", io + "pub const A: R = B;", "A const std::fmt::Result"},
+		{"constant of a type", std + "pub struct S;\nimpl S { pub const A: R = B; }", io + "pub struct S;\nimpl S { pub const A: R = B; }", "S.A const std::fmt::Result"},
+		{"length of an array", "use m::N;\npub type A = [u8; N];", "use n::N;\npub type A = [u8; N];", "A type = [u8; m::N]"},
+		{"trait", "use m::B;\npub struct S;\nimpl B for S {}", "use n::B;\npub struct S;\nimpl B for S {}", "S implements m::B"},
+		{"derive", "use m::Error;\n#[derive(Error)]\npub enum Error { }", "use n::Error;\n#[derive(Error)]\npub enum Error { }", "Error derives m::Error"},
+		{"conversion", std + "pub enum E { A(#[from] R) }", io + "pub enum E { A(#[from] R) }", "E implements From<std::fmt::Result>"},
+		{"name in a list", "use std::{fmt::{self, Result as R}, io};\npub type A = (R, fmt::Error);", "use std::{fmt::{self}, io::{self as fmt, Result as R}};\npub type A = (R, fmt::Error);", "A type = (std::fmt::Result, std::fmt::Error)"},
+		{"associated type", std + "pub fn f() -> impl Iterator<Item = R> {}", io + "pub fn f() -> impl Iterator<Item = R> {}", "f function () -> impl Iterator<Item = std::fmt::Result>"},
+		{"import instead of a built-in name", "pub type A = String;", "use m::String;\npub type A = String;", "A type = String"},
+		{"declaration instead of an import", "use m::B;\npub type A = B;", "struct B;\npub type A = B;", "A type = m::B"},
+		{"everything of another crate", "use m::*;\npub type A = B;", "use n::*;\npub type A = B;", "A type = B or m::B"},
+		{"everything of another crate through a module", "mod c { pub(crate) use m::*; }\nuse c::*;\npub type A = B;", "mod c { pub(crate) use n::*; }\nuse c::*;\npub type A = B;", "A type = B or m::B"},
+		{"everything of another module", mods + "use a::*;\npub type A = Y;", mods + "use b::*;\npub type A = Y;", "A type = crate::a::Y"},
+		{"import in a module of the file", "pub mod c { use m::B; pub type A = B; }", "use m::B;\npub mod c { use n::B; pub type A = B; }", "c.A type = m::B"},
+		{"crate with the name of the import", "use foo::foo;\npub type A = foo;", "use bar::foo;\npub type A = foo;", "A type = foo::foo"},
+		{"name that an attribute and a type share", "use m::B;\nuse n::B;\npub type A = B;", "use m::B;\nuse o::B;\npub type A = B;", "A type = m::B or n::B"},
+		{"path that starts at the crates", "mod m { pub struct B; }\npub type A = ::m::B;", "mod m { pub struct B; }\npub type A = m::B;", "A type = m::B"},
+		{"path in full", mods + "use a::X;\n" + field, mods + "pub struct S { pub x: crate::a::X }", same},
+		{"path through another module", mods + "use a::X;\n" + field, mods + "use self::b::X;\n" + field, same},
+		{"another name for the import", mods + "use a::Y as X;\n" + field, mods + "use b::V;\npub struct S { pub x: V }", same},
+		{"everything of the module instead of a name", mods + "use a::X;\n" + field, mods + "use a::*;\n" + field, same},
+		{"name that only the crate sees", mods + "use a::Z;\npub type A = Z;", mods + "use a::*;\npub type A = Z;", same},
+		{"import only in tests", std + "pub type A = R;", std + "pub type A = R;\n#[cfg(test)]\nuse std::io::R;", same},
+		{"module with the name of a primitive type", "pub type A = (str, str::Chars);\nuse std::str;", "pub type A = (str, std::str::Chars);", same},
+		{"type parameter with the name of an import", "use m::T;\npub fn f<T>(t: T) -> T::B {}", "use n::T;\npub fn f<T>(t: T) -> T::B {}", same},
+		{"name of a parameter", "pub fn f(r: u8) {}", "use m::r;\npub fn f(r: u8) {}", same},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := func(text string) []string {
+				lines, err := SDKAPI(fstest.MapFS{"src/lib.rs": {Data: []byte(text + "\n")}}, "rust")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.DeleteFunc(lines, func(l string) bool { return tc.want == same && strings.Contains(l, " use ") })
+			}
+			old, current := read(tc.old), read(tc.current)
+			diff := CompareLines(old, current)
+			if tc.want == same && !diff.Empty() || tc.want != same && !slices.Contains(slices.Concat(diff.Removed, diff.Changed), tc.want) {
+				t.Errorf("the change must refuse %q:\n%s\n%s", tc.want, diff, strings.Join(old, "\n"))
+			}
+		})
+	}
+	source := fstest.MapFS{"src/lib.rs": {Data: []byte("mod a { struct W; }\npub type A = crate::a::V;\n")}}
+	wantRead(t, source, "rust", "the crate has no crate::a::V", "")
+}
+
 // TestRustCrateRenamed renames the crate under the freeze. Neither the check nor
 // the update of the baseline accepts that.
 func TestRustCrateRenamed(t *testing.T) {
