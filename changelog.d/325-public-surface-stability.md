@@ -14,6 +14,7 @@
 - surfaces: the guard also compares the type stub of the Python SDK, checks that the Ruby gem holds every file it loads, and allows a further value in the enum of a request (#325)
 - surfaces: the guard of the TypeScript SDK refuses a build that writes ES modules for `require` or CommonJS for `import`, and a build whose files Node.js would load in the other format (#325)
 - surfaces: the guard of the C# SDK records the number that each value of an enum has, also when the source leaves it to the value before (#325)
+- surfaces: the baselines of the Python and Ruby SDKs record the name that each message field has in JSON (#325)
 
 ### Changed
 
