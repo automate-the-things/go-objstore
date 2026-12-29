@@ -909,6 +909,7 @@ func TestMCPClient_ReplicationFieldMissing(t *testing.T) {
 		{"objstore_list_replication_policies", `{"success":true,"policies":[],"count":0}`, ""},
 		{"objstore_trigger_replication", `{"success":true,"message":"triggered"}`, "without a sync result"},
 		{"objstore_trigger_replication", `{"success":true,"result":null}`, "without a sync result"},
+		{"objstore_trigger_replication", `{"success":true,"result":{"policy_id":"p","synced":3,"deleted":0,"failed":0,"bytes_total":9,"duration":"1s","errors":null}}`, ""},
 	} {
 		t.Run(tc.tool+" "+tc.result, func(t *testing.T) {
 			srv := httptest.NewServer(mcpTestHandler(t, tc.tool, tc.result, ""))
