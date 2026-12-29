@@ -328,6 +328,61 @@ func TestRecordChangeAfterMissingNewline(t *testing.T) {
 	assert.NoFileExists(t, path+".partial")
 }
 
+// The repair of the last line is on disk before the log becomes a segment, which
+// nothing syncs again.
+func TestRotationSyncsRepairedLastLine(t *testing.T) {
+	for name, content := range map[string]string{
+		"cut-off line":    lineA + "\n" + cutLine,
+		"missing newline": lineA,
+	} {
+		t.Run(name, func(t *testing.T) {
+			previousSync, previousRename := syncLog, renameLog
+			t.Cleanup(func() { syncLog, renameLog = previousSync, previousRename })
+			durable := content
+			syncLog = func(file *os.File) error {
+				data, err := os.ReadFile(file.Name())
+				if err != nil {
+					return err
+				}
+				durable = string(data)
+				return file.Sync()
+			}
+			moved := ""
+			renameLog = func(from, to string) error {
+				moved = durable
+				return os.Rename(from, to)
+			}
+
+			cl, _ := openLogWith(t, content, 1)
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+			assert.Equal(t, lineA+"\n", moved)
+			assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
+		})
+	}
+}
+
+// A full log that cannot be synced stays the active one and takes the event.
+func TestRotationWithoutSyncKeepsLog(t *testing.T) {
+	previous := syncLog
+	t.Cleanup(func() { syncLog = previous })
+	calls := 0
+	syncLog = func(file *os.File) error {
+		if calls++; calls == 1 {
+			return errors.New("input/output error")
+		}
+		return file.Sync()
+	}
+
+	cl, path := openLogWith(t, lineA+"\n"+cutLine, 1)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	segments, err := cl.segments()
+	require.NoError(t, err)
+	assert.Empty(t, segments)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"new"`)
+}
+
 // Only the last line is read when its newline is missing, however large the log
 // is and wherever the line starts.
 func TestRecordChangeMissingNewlineMemory(t *testing.T) {
