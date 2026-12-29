@@ -169,20 +169,29 @@ func TestRecordedDeleteRemovesDirectory(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-// A change log can read the store while it records a change, and a store without
-// a change log does not wait for the record. The delete then leaves the metadata
-// of the object that this store has put.
+// A change log can read the store and change other objects while it records a change.
+// A change of the same object waits for the record, also in a store without a change
+// log. The delete then leaves the metadata of the object that this store has put.
 func TestChangeLogUsesStoreWhileItRecords(t *testing.T) {
 	store, other, changes := newOrderedPair(t)
 	other.SetChangeLog(nil)
 	require.NoError(t, store.Put(orderedKey, strings.NewReader(oldContent)))
+	putAgain := make(chan error, 1)
 	changes.interrupt(opDelete, func() {
 		exists, err := store.Exists(context.Background(), orderedKey)
 		assert.NoError(t, err)
 		assert.False(t, exists)
-		assert.NoError(t, other.Put(orderedKey, strings.NewReader(newContent)))
+		assert.NoError(t, other.Put("reports/other", strings.NewReader(newContent)))
+		go func() { putAgain <- other.Put(orderedKey, strings.NewReader(newContent)) }()
+		select {
+		case err := <-putAgain:
+			t.Error("the put did not wait for the record")
+			putAgain <- err
+		case <-time.After(orderedWait):
+		}
 	})
 	require.NoError(t, store.Delete(orderedKey))
+	require.NoError(t, <-putAgain)
 	requireContent(t, store, orderedKey, newContent)
 	metadata, err := store.GetMetadata(t.Context(), orderedKey)
 	require.NoError(t, err)

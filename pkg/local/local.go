@@ -111,20 +111,23 @@ type Local struct {
 // The locks belong to the process and not to a Local, because several handles
 // can be open on one directory: Buckets.Bucket returns a new one for each call.
 // The root of one handle can also be below the root of another, so a lock
-// belongs to the directory that holds the object and not to the key. Two processes
-// that change one object wait for its lock file, see lockChange. A read takes no lock
-// file, so openObject makes sure that the sidecar belongs to the body it has opened.
-// Keys that share a lock only wait for each other. No lock is held across a caller-supplied io.Reader, an encrypter
-// or a change log, and no call holds two of them.
+// belongs to the directory that holds the object and not to the key. A read takes no
+// lock file, so openObject makes sure that the sidecar belongs to the body it has opened.
+// Keys that share a lock only wait for each other. No lock is held across a
+// caller-supplied io.Reader, an encrypter or a change log, and no call holds two of them.
 //
-// changeLocks put the changes of one object into the change log in the order in
-// which they were made. A put, a multipart completion and a delete of a store
-// with a change log hold one from before the change until it is recorded, and
-// always take it before the lock of the object. Reads and stores without a
-// change log never wait for one, so a change log can use them.
+// A call that changes an object holds the object with lockChange as well. The order is
+// always the same:
+//
+//  1. the turn of the object in this process, see takeTurn,
+//  2. the lock file of the object, which orders the processes,
+//  3. the lock of the object from objectLocks.
+//
+// The first two stay held until the change is in the change log, so the log has the
+// changes of an object in the order in which they were made. The third one does not,
+// so a change log can read the store.
 var (
 	objectLocks    [1024]sync.RWMutex
-	changeLocks    [len(objectLocks)]sync.Mutex
 	objectLockSeed = maphash.MakeSeed()
 )
 
@@ -134,16 +137,18 @@ var (
 // known: objects with the same file name then share a lock.
 type directoryID struct{ volume, file any }
 
-// objectLock returns the index of the locks of the object with the file name
-// base in the directory. Names that a file system can take for one share it: those that differ
-// in letter case, in the Unicode form of a letter, or in an invisible character.
-// The disk is not asked, because the object may not be there yet.
-func objectLock(dir directoryID, base string) uint64 {
-	sum := maphash.Comparable(objectLockSeed, struct {
-		dir  directoryID
-		base string
-	}{dir, foldedName(base)})
-	return sum % uint64(len(objectLocks))
+// objectID identifies an object within the process. Names that a file system can take
+// for one have the same base: those that differ in letter case, in the Unicode form of
+// a letter, or in an invisible character. The disk is not asked, because the object may
+// not be there yet.
+type objectID struct {
+	dir  directoryID
+	base string // the folded file name
+}
+
+// objectLock returns the lock of the object.
+func objectLock(id objectID) *sync.RWMutex {
+	return &objectLocks[maphash.Comparable(objectLockSeed, id)%uint64(len(objectLocks))]
 }
 
 // foldedName returns one spelling for all names that a file system can take for
@@ -165,19 +170,8 @@ type objectDir struct {
 	*os.Root
 	store *os.Root // the root that name is below
 	name  string
+	id    objectID
 	lock  *sync.RWMutex // of the object
-	order *sync.Mutex   // of the changes of the object
-}
-
-// orderChanges makes the call wait until the earlier changes of the object are
-// in the change log, and later ones until the returned function is called. It
-// comes before the lock of the object.
-func (l *Local) orderChanges(dir *objectDir) (release func()) {
-	if l.changeLog == nil {
-		return func() {}
-	}
-	dir.order.Lock()
-	return dir.order.Unlock
 }
 
 // openObjectDir opens the directory of an object. The error is fs.ErrNotExist
@@ -193,8 +187,8 @@ func openObjectDir(root *os.Root, key string) (*objectDir, error) {
 		_ = dir.Close()
 		return nil, err
 	}
-	index := objectLock(id, base)
-	return &objectDir{Root: dir, store: root, name: name, lock: &objectLocks[index], order: &changeLocks[index]}, nil
+	object := objectID{dir: id, base: foldedName(base)}
+	return &objectDir{Root: dir, store: root, name: name, id: object, lock: objectLock(object)}, nil
 }
 
 // errDirectoryReplaced reports that the path of an object leads to another
@@ -620,7 +614,12 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	defer l.orderChanges(dir)()
+	// The staged files keep the directory from being removed.
+	release, err := l.lockChange(dir, key)
+	if err != nil {
+		return err
+	}
+	defer release()
 	recorded, err := l.publishObject(dir, key, body, sidecar)
 	if recorded == "" {
 		return err
@@ -653,15 +652,12 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 //
 // It returns the key for the change log. An error before the commit point comes
 // with an empty key. An error after it leaves the new object in place and comes
-// with the key, because the change has to be recorded.
+// with the key, because the change has to be recorded. The caller holds the object
+// with lockChange.
 func (l *Local) publishObject(dir *objectDir, key string, body, sidecar *stagedFile) (string, error) {
 	root, name := body.root, rootName(key)
-	// The staged files keep the directory from being removed.
-	release, err := l.lockChange(dir, key)
-	if err != nil {
-		return "", err
-	}
-	defer release()
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
 	if err := settleObject(root, key); err != nil {
 		return "", err
 	}
@@ -1174,6 +1170,8 @@ func (l *Local) updateStored(dir *objectDir, key string, metadata *common.Metada
 		return err
 	}
 	defer release()
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
 	info, statErr := root.Stat(rootName(key))
 	// An object that is there keeps its directory from being removed.
 	if err := dir.checked(statErr); err != nil {
@@ -1342,12 +1340,22 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 // directory can be removed by any other delete, and a put then makes a new one,
 // which has other locks: its change could be recorded before this one.
 func (l *Local) removeObject(root *os.Root, key string) (size int64, removed, flushed bool, err error) {
-	dir, err := openObjectDir(root, key)
+	err = retryReplaced(root, key, func(dir *objectDir) error {
+		var err error
+		size, removed, flushed, err = l.removeFrom(dir, key)
+		return err
+	})
+	return size, removed, flushed, err
+}
+
+// removeFrom removes the object from the directory. The error is errDirectoryReplaced
+// when that is not the directory of the object any more.
+func (l *Local) removeFrom(dir *objectDir, key string) (size int64, removed, flushed bool, err error) {
+	release, err := l.lockDelete(dir, key)
 	if err != nil {
 		return 0, false, false, err
 	}
-	defer func() { _ = dir.Close() }()
-	defer l.orderChanges(dir)()
+	defer release()
 	// From here on the names are below the directory that the locks belong to.
 	// Its path can lead to a new directory as soon as the body is gone.
 	name := filepath.Base(rootName(key))
@@ -1375,13 +1383,11 @@ func (l *Local) removeObject(root *os.Root, key string) (size int64, removed, fl
 // the key for the change log, which is empty when it removed nothing, the size of
 // the body, and whether the flush was made. That is also made when the body was
 // gone already: the flush of the delete that removed it can have failed. A key
-// that resolves outside the root is refused here rather than unlinked.
+// that resolves outside the root is refused here rather than unlinked. The caller holds
+// the object with lockDelete.
 func (l *Local) removeBody(dir *objectDir, key string) (recorded string, size int64, flushed bool, err error) {
-	release, err := l.lockDelete(dir, key)
-	if err != nil {
-		return "", 0, false, err
-	}
-	defer release()
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
 	info, err := dir.store.Stat(rootName(key))
 	switch {
 	case err == nil:
@@ -1426,15 +1432,12 @@ func keepDir(dir *os.Root, name string) (release func()) {
 	return func() { _ = dir.Remove(held) }
 }
 
-// removeLeftovers removes what a deleted object leaves beside its body. A store
-// without a change log can have put the object again by now, and then the files
-// belong to that one. Without the lock nobody can tell, so they stay.
+// removeLeftovers removes what a deleted object leaves beside its body. The caller holds
+// the object with lockDelete. That takes no lock file on a full disk, and then another
+// process can have put the object again: the files belong to that one.
 func (l *Local) removeLeftovers(dir *objectDir, name string) {
-	release, err := l.lockChange(dir, name)
-	if err != nil {
-		return
-	}
-	defer release()
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
 	if _, err := dir.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
