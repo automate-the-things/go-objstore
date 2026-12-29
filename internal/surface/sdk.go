@@ -2405,33 +2405,33 @@ func (c *rustCrate) simple(r *sdkReader, prefix, item string, public bool) {
 func (c *rustCrate) module(r *sdkReader, prefix string, public, test bool) {
 	name := r.name("a module")
 	symbol := prefix + name
-	if r.accept(";") {
-		if test {
-			return
-		}
-		if !public {
-			// Its impl blocks still count.
-			hidden := &rustCrate{fsys: c.fsys, types: map[string][]string{}}
-			hidden.items(newReader(c.fsys, "src/"+strings.ReplaceAll(symbol, ".", "/")+".rs", rust), symbol+".")
-			c.members = append(c.members, hidden.members...)
-			return
-		}
-		c.add(symbol, "module", "")
-		c.items(newReader(c.fsys, "src/"+strings.ReplaceAll(symbol, ".", "/")+".rs", rust), symbol+".")
+	var in *sdkReader
+	if !r.accept(";") {
+		in = r.inside(r.group("a module"))
+	}
+	if test {
 		return
 	}
-	in := r.inside(r.group("a module"))
+	if in == nil {
+		in = newReader(c.fsys, "src/"+strings.ReplaceAll(symbol, ".", "/")+".rs", rust)
+	}
+	generated := in.peek() == "include"
+	if generated && typeText(in.tokens) != rustGenerated {
+		in.refuse("a generated module")
+	}
 	switch {
-	case !public:
-	case in.peek() == "include":
-		if typeText(in.tokens) != rustGenerated {
-			in.refuse("a generated module")
-		}
+	case generated && public:
 		c.add(symbol, "generated-module", "")
 		c.out = append(c.out, rustProto(c.fsys, symbol)...)
-	default:
+	case generated: // code for its own types only
+	case public:
 		c.add(symbol, "module", "")
 		c.items(in, symbol+".")
+	default:
+		// Its impl blocks still count: one can be for a public type.
+		hidden := &rustCrate{fsys: c.fsys, types: map[string][]string{}}
+		hidden.items(in, symbol+".")
+		c.members = append(c.members, hidden.members...)
 	}
 }
 

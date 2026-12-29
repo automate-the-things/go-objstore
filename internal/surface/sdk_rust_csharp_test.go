@@ -41,11 +41,14 @@ func TestRustModuleFiles(t *testing.T) {
 		{"raw name", "#[r#path = \"b.rs\"]\npub mod a;\n", "", "path = \"b.rs\"", ""},
 		{"with a condition", "#[cfg_attr(unix, path = \"b.rs\")]\npub mod a;\n", "", "a condition", ""},
 		{"included file", "pub mod pb { include!(\"b.rs\"); }\n", "", "include!(\"b.rs\")", ""},
+		{"included file in a private module", "pub struct B;\nmod pb { include!(\"b.rs\"); }\n", "", "include!(\"b.rs\")", ""},
 		{"code after the included file", "pub mod pb { include!(\"proto/objstore.v1.rs\"); pub struct B; }\n", "", "pub struct B", ""},
 		{"library file", "pub mod a;\n", "[package]\nname = \"a\"\n\n[ lib ] # x\nname = \"a\"\n\"path\" = 'src/b.rs'\n", "Cargo.toml:6", ""},
 		{"library file as a key", "pub mod a;\n", "lib.path = \"src/b.rs\"\n[package]\nname = \"a\"\n", "Cargo.toml:1", ""},
 		{"library as a value", "pub mod a;\n", "lib = { path = \"src/b.rs\" }\n", "Cargo.toml:1", ""},
 
+		{"private inline module", "pub struct B;\nmod c { pub struct D; pub fn e() {} }\n", "", "", "B struct"},
+		{"generated code in a private module", "pub struct B;\nmod pb { include!(\"proto/objstore.v1.rs\"); }\n", "", "", "B struct"},
 		{"module of the tests", "pub mod a;\n#[cfg(test)]\n#[path = \"b.rs\"]\nmod c;\n", "", "", "a module; a.A struct"},
 		{"usual library file", "pub mod a;\n", "[package]\nname = \"a-b\"\n[lib]\npath = \"src/lib.rs\"\n\n[[example]]\nname = \"c\"\npath = \"examples/a.rs\"\n", "", "a module; a.A struct; crate name a_b; crate package a-b"},
 		{"library with its own name", "pub mod a;\n", "lib.name = 'c' # x\n[package]\nname = \"a-b\"\n", "", "a module; a.A struct; crate name c; crate package a-b"},
@@ -69,6 +72,31 @@ func TestRustModuleFiles(t *testing.T) {
 				source["Cargo.toml"] = &fstest.MapFile{Data: []byte(tc.manifest)}
 			}
 			wantRead(t, source, "rust", tc.refused, tc.lines)
+		})
+	}
+}
+
+// TestRustPrivateModules changes the impl blocks of private modules. A caller
+// sees no name of such a module, but every method that it gives a public type.
+func TestRustPrivateModules(t *testing.T) {
+	const method = "pub struct A;\nmod a { use super::A; impl A { pub fn b(&self) {} } }\n"
+	for _, tc := range []struct {
+		name, old, changed string
+		// incompatible holds the line that the guard refuses. Empty means that
+		// the change is an addition.
+		incompatible string
+	}{
+		{"removed method", method, strings.Replace(method, "pub fn b(&self) {}", "", 1), "A.b method (&self)"},
+		{"method that is no longer public", method, strings.Replace(method, "pub fn b", "fn b", 1), "A.b method (&self)"},
+		{"method in a module of the module", strings.Replace(method, "mod a {", "mod a { mod c {", 1) + "}", "pub struct A;", "A.b method (&self)"},
+		{"module only in tests", method, strings.Replace(method, "mod a", "#[cfg(test)]\nmod a", 1), "A.b method (&self)"},
+		{"removed trait", "pub struct A;\nmod a { impl Drop for super::A { } }", "pub struct A;", "A implements Drop"},
+		{"added method", "pub struct A;\nmod a { }", method, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := func(text string) fstest.MapFS { return fstest.MapFS{"src/lib.rs": {Data: []byte(text + "\n")}} }
+			wantChange(t, "rust", source(tc.old), source(tc.changed), tc.incompatible)
 		})
 	}
 }
