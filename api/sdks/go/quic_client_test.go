@@ -147,6 +147,10 @@ func TestQUICClient_TriggerReplication_Answers(t *testing.T) {
 	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
 }
 
+func TestQUICClient_GetReplicationStatus_Answers(t *testing.T) {
+	checkStatusAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
+}
+
 // quicCalls sends one request with each public method of QUICClient.
 var quicCalls = map[string]func(context.Context, *QUICClient) error{
 	"Put": func(ctx context.Context, c *QUICClient) error {
