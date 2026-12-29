@@ -10,7 +10,7 @@ build:
 	@echo "Building go-objstore Rust SDK..."
 	cargo build --release
 
-# Run unit tests in Docker
+# Run unit tests in Docker, after a build of the library with the lowest Rust version
 test:
 	@echo "Running unit tests in Docker..."
 	docker compose up --build --abort-on-container-exit rust-unit-tests; rc=$$?; docker compose down -v; exit $$rc
@@ -124,7 +124,7 @@ help:
 	@echo "Available targets:"
 	@echo "  all              - Run fmt, clippy, build, and test"
 	@echo "  build            - Build the project in release mode"
-	@echo "  test             - Run unit tests in Docker"
+	@echo "  test             - Build with the lowest Rust version and run unit tests in Docker"
 	@echo "  integration-test - Run integration tests in Docker"
 	@echo "  docker-test      - Run both unit and integration tests in Docker"
 	@echo "  docker-coverage  - Generate code coverage report in Docker (recommended)"
