@@ -51,6 +51,32 @@ func TestChangeLogRecordsNameBehindLink(t *testing.T) {
 	})
 }
 
+// A delete removes the directories that it leaves empty, but never a link to one.
+func TestDeleteKeepsLinkToDirectory(t *testing.T) {
+	for _, test := range []struct{ name, key, gone string }{
+		{"object below the link", "alias/x", ""},
+		{"directory below the link", "alias/2026/x", "reports/2026"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, _ := newRecordedStore(t)
+			require.NoError(t, os.Mkdir(filepath.Join(store.path, "reports"), 0o750))
+			linkInto(t, store.path, [2]string{"alias", "reports"})
+			require.NoError(t, store.Put(test.key, strings.NewReader(oldContent)))
+
+			require.NoError(t, store.Delete(test.key))
+			target, err := os.Readlink(filepath.Join(store.path, "alias"))
+			require.NoError(t, err)
+			assert.Equal(t, "reports", target)
+			assert.DirExists(t, filepath.Join(store.path, "reports"))
+			if test.gone != "" {
+				assert.NoDirExists(t, filepath.Join(store.path, filepath.FromSlash(test.gone)))
+			}
+			require.NoError(t, store.Put(test.key, strings.NewReader(newContent)))
+			requireContent(t, store, test.key, newContent)
+		})
+	}
+}
+
 func TestListedKeyBehindLinks(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "reports", "2026"), 0o750))

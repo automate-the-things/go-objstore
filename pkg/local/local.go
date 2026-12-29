@@ -1240,7 +1240,8 @@ func (l *Local) removeObject(root *os.Root, key string) (recorded string, size i
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
 // empty, stopping below the store's own directory. A directory that still holds
-// an object, a sidecar or an upload is kept, since os.Remove refuses it.
+// an object, a sidecar or an upload is kept, since os.Remove refuses it. It stops
+// at a symbolic link too, which os.Remove would unlink whatever it leads to.
 //
 // It holds the write side of pruneMu, so it waits for the writers that are
 // between creating a directory and creating a file in it.
@@ -1252,6 +1253,9 @@ func (l *Local) pruneEmptyDirs(dir string) {
 	l.pruneMu.Lock()
 	defer l.pruneMu.Unlock()
 	for dir = rootName(dir); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		if info, err := root.Lstat(dir); err != nil || !info.IsDir() {
+			return
+		}
 		if err := root.Remove(dir); err != nil {
 			return
 		}
