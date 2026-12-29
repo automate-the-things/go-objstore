@@ -720,7 +720,13 @@ func (h *Handler) handleGetReplicationPolicies(ctx context.Context, req *Request
 func (h *Handler) handleTriggerReplication(ctx context.Context, req *Request) *Response {
 	var params ReplicationPolicyIDParams
 	if req.Params != nil {
-		if err := json.Unmarshal(req.Params, &params); err != nil {
+		// Go reads null as the zero value, and a request without a policy means
+		// all policies, so null is refused here.
+		var fields struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(req.Params, &params) != nil || json.Unmarshal(req.Params, &fields) != nil ||
+			string(req.Params) == "null" || string(fields.ID) == "null" {
 			return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
 		}
 	}
