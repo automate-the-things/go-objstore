@@ -492,8 +492,7 @@ func unusableKey(config *common.EncryptionConfig, factory common.EncrypterFactor
 		}
 		return "", nil
 	}
-	factory = pinKey(factory, config)
-	encrypter, err := factory.GetEncrypter(factory.DefaultKeyID())
+	encrypter, err := pinKey(factory, config).GetEncrypter("")
 	if err != nil {
 		return "its key cannot be resolved", err
 	}
@@ -527,8 +526,8 @@ func (e *encryptionRefusedError) Unwrap() []error {
 	return []error{common.ErrInvalidArgument, e.cause}
 }
 
-// pinnedKeyFactory is a factory whose default key is the key of the policy, so
-// that a sync encrypts with the key the policy reports.
+// pinnedKeyFactory is a factory whose default key does not change, so that a sync
+// encrypts with one key, which is the one the policy reports when it names one.
 type pinnedKeyFactory struct {
 	common.EncrypterFactory
 	keyID string
@@ -539,7 +538,7 @@ func (f *pinnedKeyFactory) DefaultKeyID() string {
 }
 
 // GetEncrypter resolves an empty key ID, which asks for the default key, to
-// the key of the policy.
+// the pinned one, because the wrapped factory would take its default of that moment.
 func (f *pinnedKeyFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
 	if keyID == "" {
 		keyID = f.keyID
@@ -547,13 +546,14 @@ func (f *pinnedKeyFactory) GetEncrypter(keyID string) (common.Encrypter, error) 
 	return f.EncrypterFactory.GetEncrypter(keyID)
 }
 
-// pinKey returns factory with the key of config as its default key. A config
-// that is not enabled or names no key keeps the factory's own default.
-func pinKey(factory common.EncrypterFactory, config *common.EncryptionConfig) common.EncrypterFactory {
-	if config == nil || !config.Enabled || config.DefaultKey == "" {
-		return factory
+// pinKey returns factory with the key of config as its default key, or with the
+// default key it has now when config names none.
+func pinKey(factory common.EncrypterFactory, config *common.EncryptionConfig) *pinnedKeyFactory {
+	keyID := config.DefaultKey
+	if keyID == "" {
+		keyID = factory.DefaultKeyID()
 	}
-	return &pinnedKeyFactory{EncrypterFactory: factory, keyID: config.DefaultKey}
+	return &pinnedKeyFactory{EncrypterFactory: factory, keyID: keyID}
 }
 
 // errKeyLost refuses a write or a read of an enabled layer whose encrypter factory
@@ -564,21 +564,14 @@ var errKeyLost = errors.New("the encrypter factory of an enabled encryption yiel
 // encrypter for a layer that is not encrypted, so each lookup is checked and not only
 // the one before the sync.
 type requiredFactory struct {
-	common.EncrypterFactory
-	keyID string // the key for writing
-}
-
-// DefaultKeyID is the default key when the sync began, so that a factory cannot
-// change it during the sync.
-func (f *requiredFactory) DefaultKeyID() string {
-	return f.keyID
+	*pinnedKeyFactory // its key is the one for writing
 }
 
 // GetEncrypter returns an error instead of no encrypter. For the default key, which
 // is the one for writing, an encrypter that does not encrypt is an error too. An
 // object that was written with another key stays readable.
 func (f *requiredFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
-	encrypter, err := f.EncrypterFactory.GetEncrypter(keyID)
+	encrypter, err := f.pinnedKeyFactory.GetEncrypter(keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -597,8 +590,7 @@ func requireEncrypter(factory common.EncrypterFactory, config *common.Encryption
 	if config == nil || !config.Enabled {
 		return factory
 	}
-	factory = pinKey(factory, config)
-	return &requiredFactory{EncrypterFactory: factory, keyID: factory.DefaultKeyID()}
+	return &requiredFactory{pinKey(factory, config)}
 }
 
 // getOrCreateMetrics returns existing metrics or creates new ones for a policy.
