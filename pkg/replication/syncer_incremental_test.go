@@ -806,17 +806,21 @@ type localChanges struct {
 	missed  []string
 }
 
+// errLogFailed is the error of a localChanges that is failing.
+var errLogFailed = errors.New("disk is full")
+
 func (c *localChanges) RecordChange(event local.ChangeEvent) error {
 	if c.failing {
 		c.missed = append(c.missed, event.Key)
-		return errors.New("disk is full")
+		return errLogFailed
 	}
 	return c.JSONLChangeLog.RecordChange(ChangeEvent{Key: event.Key, Operation: event.Operation})
 }
 
-// The guide describes this: the local backend reports success for a change that it
-// cannot record, and the incremental sync does not see it. A full sync copies an object
-// that the destination lacks. A missed delete is applied when it is recorded again.
+// The guide describes this: the local backend returns the error of the change log for a
+// change that it cannot record, although the object is stored or deleted. The incremental
+// sync does not see that change. A full sync copies an object that the destination lacks.
+// A missed delete is applied when it is recorded again.
 func TestSyncIncrementalAfterMissedRecord(t *testing.T) {
 	cl, _ := openLogWith(t, "", 1<<20)
 	changes := &localChanges{JSONLChangeLog: cl}
@@ -831,14 +835,17 @@ func TestSyncIncrementalAfterMissedRecord(t *testing.T) {
 	assert.Equal(t, 1, sync.run(t, cl).Synced)
 
 	changes.failing = true
-	require.NoError(t, source.Put("new", strings.NewReader("content")))
-	require.NoError(t, source.Delete("old"))
+	require.ErrorIs(t, source.Put("new", strings.NewReader("content")), errLogFailed)
+	require.ErrorIs(t, source.Delete("old"), errLogFailed)
 	assert.Equal(t, []string{"new", "old"}, changes.missed)
+	stored, err := source.List("")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"new"}, stored)
 	result := sync.run(t, cl)
 	assert.Zero(t, result.Synced+result.Deleted+result.Failed)
 	assert.Equal(t, []string{"old"}, keysOf(sync.to))
 
-	result, err := sync.SyncAll(t.Context())
+	result, err = sync.SyncAll(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.Synced)
 	assert.Equal(t, []string{"new", "old"}, keysOf(sync.to))
