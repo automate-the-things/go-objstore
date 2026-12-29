@@ -432,15 +432,8 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		_, werr := io.Copy(w, in)
 		return werr
 	})
-	if err != nil {
-		return err
-	}
-
-	// A directory that cannot be removed is dropped by the expiry cleanup.
-	_ = root.RemoveAll(dir)
-
-	if l.changeLog != nil {
-		_ = l.changeLog.RecordChange(ChangeEvent{
+	if recorded != "" {
+		err = l.recordChange(err, ChangeEvent{
 			Key:       recorded,
 			Operation: "put",
 			Timestamp: time.Now(),
@@ -448,6 +441,13 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 			Size:      md.Size,
 		})
 	}
+	if err != nil {
+		// The upload stays, so that the caller can complete it again.
+		return err
+	}
+
+	// A directory that cannot be removed is dropped by the expiry cleanup.
+	_ = root.RemoveAll(dir)
 	return nil
 }
 
