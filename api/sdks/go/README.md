@@ -419,6 +419,10 @@ Server-side failures map to the same sentinels on every transport:
 Any other failure (5xx and unmapped codes) surfaces as a plain server error
 with no sentinel attached.
 
+The Unix client returns an error answer without a request ID as
+`ErrOperationFailed`, whatever its code is. Such an answer does not say which
+request it is for, so it never reads as `ErrObjectNotFound` for an object.
+
 ## Testing
 
 ### Run Unit Tests
