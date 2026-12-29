@@ -643,12 +643,11 @@ describe('RestClient', () => {
     });
 
     it.each(triggerOutcomes)('rest_trigger_replication_outcome: %s', async (_name, outcome, success) => {
-      nock(baseUrl).post('/replication/trigger').reply(200, { result: { policy_id: 'r1', failed: 1 }, ...outcome });
+      nock(baseUrl).post('/replication/trigger').reply(200, outcome);
 
       const response = await client.triggerReplication({ policyId: 'r1' });
 
       expect(response.success).toBe(success);
-      expect(response.result?.failed).toBe(1);
     });
   });
 

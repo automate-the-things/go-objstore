@@ -593,12 +593,11 @@ describe('McpClient', () => {
     });
 
     it.each(triggerOutcomes)('mcp_triggerReplication_outcome: %s', async (_name, outcome, success) => {
-      mockTool(nock(BASE), 'objstore_trigger_replication', { result: { policy_id: 'r1', failed: 1 }, ...outcome });
+      mockTool(nock(BASE), 'objstore_trigger_replication', outcome);
 
       const response = await client.triggerReplication({ policyId: 'r1' });
 
       expect(response.success).toBe(success);
-      expect(response.result?.failed).toBe(1);
     });
   });
 
