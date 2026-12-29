@@ -9,6 +9,8 @@ package objstore
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -212,11 +214,14 @@ var replicationAnswers = []answerCase{
 	{"GetReplicationPolicies", `{"count":0}`, "without a policy list"},
 	{"GetReplicationPolicies", `{"policies":null,"count":0}`, "without a policy list"},
 	{"GetReplicationPolicies", `{"policies":[],"count":1}`, "0 policies and a count of 1"},
-	{"GetReplicationPolicies", `{"policies":[null],"count":1}`, "without the field id"},
-	{"GetReplicationPolicies", `{"policies":[{"id":"r","source_backend":"local"}],"count":1}`, "without the field destination_backend"},
+	{"GetReplicationPolicies", `{"policies":[null],"count":1}`, "replication policy is null"},
+	{"GetReplicationPolicies", `{"policies":[{"id":"r","source_backend":"local"}],"count":1}`, ""},
 	{"GetReplicationPolicies", `{"policies":[],"count":0}`, ""},
-	{"GetReplicationPolicy", `{}`, "without the field id"},
-	{"GetReplicationPolicy", `{"id":"r"}`, "without the field destination_backend"},
+	{"GetReplicationPolicy", `{}`, ""},
+	{"GetReplicationPolicy", `{"id":"r"}`, ""},
+	{"GetReplicationPolicy", `null`, "replication policy is null"},
+	{"GetReplicationPolicy", `{"id":null}`, "null in the field id"},
+	{"GetReplicationPolicy", `{"id":"r","destination_backend":null}`, "null in the field destination_backend"},
 	{"GetReplicationPolicy", `{"id":"r","source_backend":null,"destination_backend":"s3"}`, "null in the field source_backend"},
 	{"TriggerReplication", `{"success":true}`, "without a sync result"},
 	{"TriggerReplication", `{"success":true,"result":null}`, "without a sync result"},
@@ -280,8 +285,9 @@ func TestRESTClient_TriggerReplication_Answers(t *testing.T) {
 	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
 }
 
-// checkDefaultSource reads policies without a source backend, alone and in a list, on a
-// client of a server that sends them.
+// checkDefaultSource reads policies without a source backend, and one with only the
+// fields id and enabled, alone and in a list, on a client of a server that sends them.
+// A field of the wrong type is an error.
 func checkDefaultSource(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
 	t.Helper()
 	const first, second = `{"id":"r","destination_backend":"s3","enabled":true}`, `{"id":"q","source_backend":"local","destination_backend":"gcs"}`
@@ -292,6 +298,28 @@ func checkDefaultSource(t *testing.T, client func(*testing.T, http.HandlerFunc) 
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	})
+	for name, enabled := range map[string]bool{"disabled": false, "enabled": true} {
+		t.Run("only id and "+name, func(t *testing.T) {
+			short := fmt.Sprintf(`{"id":"r","enabled":%t}`, enabled)
+			want := &ReplicationPolicy{ID: "r", Enabled: enabled}
+			got, err := client(t, answer(short)).GetReplicationPolicy(t.Context(), "r")
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+
+			list, err := client(t, answer(`{"policies":[`+second+`,`+short+`],"count":2}`)).GetReplicationPolicies(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, []*ReplicationPolicy{{ID: "q", SourceBackend: "local", DestinationBackend: "gcs"}, want}, list)
+		})
+	}
+	for _, bad := range []string{`{"id":7}`, `{"id":"r","destination_backend":["s3"]}`, `{"id":"r","enabled":"no"}`} {
+		t.Run("wrong type "+bad, func(t *testing.T) {
+			var wrong *json.UnmarshalTypeError
+			_, err := client(t, answer(bad)).GetReplicationPolicy(t.Context(), "r")
+			require.ErrorAs(t, err, &wrong)
+			_, err = client(t, answer(`{"policies":[`+second+`,`+bad+`],"count":2}`)).GetReplicationPolicies(t.Context())
+			require.ErrorAs(t, err, &wrong)
+		})
+	}
 	t.Run("list", func(t *testing.T) {
 		got, err := client(t, answer(`{"policies":[`+first+`,`+second+`],"count":2}`)).GetReplicationPolicies(t.Context())
 		require.NoError(t, err)

@@ -1180,15 +1180,15 @@ type restReplicationPolicy struct {
 	ReplicationMode      string            `json:"replication_mode"`
 }
 
-// UnmarshalJSON decodes a replication policy and fails when it does not say which
-// policy it is or where it copies to, as a null entry of a list does not. A policy
-// without a source backend uses the default backend, and keeps an empty name for it.
+// UnmarshalJSON decodes a replication policy. The API document requires no field of it,
+// so one that the server leaves out keeps its zero value. A null policy, as an entry of
+// a list can be, and a null ID or backend are errors.
 func (p *restReplicationPolicy) UnmarshalJSON(raw []byte) error {
 	type plain restReplicationPolicy
-	if err := decodeFields(raw, (*plain)(p), "replication policy", "id", "destination_backend"); err != nil {
+	if err := checkOptionalFields(raw, "replication policy", "id", "source_backend", "destination_backend"); err != nil {
 		return err
 	}
-	return checkOptionalFields(raw, "replication policy", "source_backend")
+	return json.Unmarshal(raw, (*plain)(p))
 }
 
 // toModel converts the wire representation into the SDK ReplicationPolicy type.
