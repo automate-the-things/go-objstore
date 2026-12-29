@@ -60,6 +60,9 @@ type Handler struct {
 // With the default NoOpAuthenticator this yields the anonymous principal; custom
 // authenticators that require credentials will deny (since none are present).
 func NewHandler(backend string, logger adapters.Logger, authenticator adapters.Authenticator, authorizer adapters.Authorizer) *Handler {
+	if logger == nil {
+		logger = adapters.NewDefaultLogger()
+	}
 	if authenticator == nil {
 		authenticator = adapters.NewNoOpAuthenticator()
 	}
@@ -506,6 +509,21 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 	return h.successResponse(req.ID, result)
 }
 
+// logActionError logs the error of a lifecycle action on the object at key. The
+// answer to apply_policies has only counts, so the log is the one place that
+// names the object. A delete can have removed it and still return an error. An
+// object that is gone already is no failure: an earlier policy or another caller
+// removed it.
+func (h *Handler) logActionError(ctx context.Context, action, key string, err error) {
+	if errors.Is(err, common.ErrKeyNotFound) {
+		return
+	}
+	h.logger.Error(ctx, "Failed to "+action+" object during policy application",
+		adapters.Field{Key: "key", Value: key},
+		adapters.Field{Key: fieldError, Value: err.Error()},
+	)
+}
+
 // handleApplyPolicies handles the apply_policies method
 func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Response {
 	// Get policies
@@ -554,12 +572,14 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
+					h.logActionError(ctx, policy.Action, obj.Key, err)
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
 					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+						h.logActionError(ctx, policy.Action, obj.Key, err)
 						continue
 					}
 					objectsProcessed++

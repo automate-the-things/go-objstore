@@ -14,9 +14,12 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -635,6 +638,19 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
+// lifecycleActionFailed reports whether err means that a lifecycle action on the
+// object at key failed, and logs it when it does. A delete can have removed the
+// object and still return an error. An object that is gone already is no
+// failure: an earlier policy or another caller removed it.
+func lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
+	if errors.Is(err, common.ErrKeyNotFound) {
+		return false
+	}
+	slog.ErrorContext(ctx, "Failed to "+action+" object during policy application",
+		slog.String("key", key), slog.Any("error", err))
+	return true
+}
+
 // ApplyPolicies handles POST /api/v1/policies/apply - executes all lifecycle policies.
 func (h *Handler) ApplyPolicies(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -657,6 +673,7 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 
 	// Apply policies by listing objects and checking retention
 	objectsProcessed := 0
+	failed := 0
 	opts := &common.ListOptions{
 		Prefix: "",
 	}
@@ -688,12 +705,18 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
+					if lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
 					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+						if lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+							failed++
+						}
 						continue
 					}
 					objectsProcessed++
@@ -702,8 +725,13 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 		}
 	}
 
+	message := "Lifecycle policies applied successfully"
+	if failed > 0 {
+		message = fmt.Sprintf("Lifecycle policies applied with errors, failed actions: %d", failed)
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"message":           "Lifecycle policies applied successfully",
+		"message":           message,
 		"policies_count":    len(policies),
 		"objects_processed": objectsProcessed,
 	})
