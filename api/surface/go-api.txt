@@ -696,6 +696,7 @@ github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.String pointe
 github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Success field bool "protobuf:\"varint,1,opt,name=success,proto3\" json:\"success,omitempty\""
 github.com/jeremyhahn/go-objstore/api/proto.isPutStreamRequest_Payload generated-interface
 github.com/jeremyhahn/go-objstore/api/sdks/go package objstore
+github.com/jeremyhahn/go-objstore/api/sdks/go runtime go >=1.27.4
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult field-order Success, PoliciesCount, ObjectsProcessed, Message
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult struct

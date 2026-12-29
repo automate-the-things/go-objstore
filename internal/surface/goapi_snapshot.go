@@ -144,8 +144,8 @@ func targetAPI(root, version string, t target, files *parsedFiles) ([]string, er
 	return s.sorted(), nil
 }
 
-// GoAPIGuard compares the exported Go API of the repository at root with
-// GoAPIFile.
+// GoAPIGuard compares the exported Go API of the repository at root, and the Go
+// versions that its SDK supports, with GoAPIFile.
 func GoAPIGuard(root string) (Guard, error) {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -155,6 +155,12 @@ func GoAPIGuard(root string) (Guard, error) {
 	if err != nil {
 		return Guard{}, err
 	}
+	runtime, err := goRuntime(root)
+	if err != nil {
+		return Guard{}, err
+	}
+	lines = append(lines, runtime)
+	slices.Sort(lines)
 	g := LineGuard("exported Go API", GoAPIFile, lines)
 	g.Compare = func(committed []byte) (Difference, error) {
 		old, err := parseLines(string(committed))

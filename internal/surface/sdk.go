@@ -776,6 +776,7 @@ var (
 // pythonIdentity returns the line for the name under which a caller installs
 // the distribution. A build reads it from the table project or tool.poetry of
 // pyproject.toml, and an older tool from setup.py, so all of them must agree.
+// The second line holds the supported Python versions.
 func pythonIdentity(fsys fs.FS) []string {
 	if _, err := fs.Stat(fsys, pythonManifest); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -803,7 +804,7 @@ func pythonIdentity(fsys fs.FS) []string {
 			sdkFail(pythonSetup, 0, "the distribution has the name %s, but %s in %s", other, name, pythonManifest)
 		}
 	}
-	return []string{"distribution name " + name}
+	return []string{"distribution name " + name, pythonRuntime(fsys)}
 }
 
 // pythonSetupCalls returns the arguments of each call of setup in setup.py.
@@ -1655,7 +1656,8 @@ const (
 
 // rubyIdentity returns the line for the name under which a caller installs the
 // gem. The specification must set it once, as a string on a line of its own.
-// Any other use of the name can change it.
+// Any other use of the name can change it. The second line holds the supported
+// Ruby versions.
 func rubyIdentity(fsys fs.FS) []string {
 	if _, err := fs.Stat(fsys, rubyGemspec); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -1679,7 +1681,7 @@ func rubyIdentity(fsys fs.FS) []string {
 	if name == "" {
 		sdkFail(rubyGemspec, 0, "the gem has no name")
 	}
-	return []string{"gem name " + name}
+	return []string{"gem name " + name, rubyRuntime(fsys)}
 }
 
 // rubyAPI lists what the gem loads from its entry point on, what the generated
@@ -2109,8 +2111,8 @@ const rustGenerated = `include!("proto/objstore.v1.rs");`
 // rustName is a name of a package or a library in Cargo.toml.
 var rustName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
-// rustIdentity returns the lines for the name that a caller writes in a path and
-// for the one in its Cargo.toml. It refuses a Cargo.toml that builds the library
+// rustIdentity returns the lines for the name that a caller writes in a path, for
+// the one in its Cargo.toml and for the supported Rust versions. It refuses a Cargo.toml that builds the library
 // from another file than src/lib.rs, or runs another build script. Without a path, Cargo takes that file, and
 // without a name of the library that of the package, with _ for each -.
 func rustIdentity(fsys fs.FS) []string {
@@ -2139,6 +2141,7 @@ func rustIdentity(fsys fs.FS) []string {
 	return []string{
 		"crate name " + cmp.Or(names["lib.name"], strings.ReplaceAll(name, "-", "_")),
 		"crate package " + name,
+		rustRuntime(fsys),
 	}
 }
 
@@ -3441,7 +3444,7 @@ func typescriptAPI(fsys fs.FS) []string {
 	if format == typescriptModule {
 		typescriptResolves(fsys)
 	}
-	return append(out, "package name "+packageName, "package types-format "+format)
+	return append(out, "package name "+packageName, "package types-format "+format, typescriptRuntime(fsys))
 }
 
 // typescriptModule is the directory of the build for import. A compiler takes

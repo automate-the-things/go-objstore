@@ -84,12 +84,12 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 
 | Surface | Baseline in `api/surface` | Test |
 |---|---|---|
-| Exported Go API, with the generated code in `api/proto` | `go-api.txt` | `TestGoAPI` in `internal/surface` |
+| Exported Go API, with the generated code in `api/proto` and the Go version of the Go SDK | `go-api.txt` | `TestGoAPI` in `internal/surface` |
 | gRPC contract | `objstore.protoset` | `TestProto` in `internal/surface` |
 | Source of the gRPC contract, `api/proto/objstore.proto` | `objstore.proto.sha256` | `TestProto` in `internal/surface` |
 | MCP tools: names, arguments, types, allowed values, and the fields of their results with their types | `mcp-tools.txt` | `TestMCPTools` in `internal/surface` |
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
-| Client SDKs for Python, Ruby, Rust, TypeScript and C#: public types, functions, methods, fields, parameters | `sdk-<name>.txt` | `TestSDKs` in `internal/surface` |
+| Client SDKs for Python, Ruby, Rust, TypeScript and C#: public types, functions, methods, fields, parameters, supported runtime versions | `sdk-<name>.txt` | `TestSDKs` in `internal/surface` |
 | `objstore` command: commands, arguments and how many each command accepts, flags, defaults, flag groups | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
 | REST: the method and path of every served operation, with the kind of each path parameter | `rest-routes.txt` | `TestRESTSurface` in `pkg/server/rest` |
 | QUIC: fixed requests, what the server reads from them and its responses | `quic.txt` | `TestWireSurface` in `pkg/server/quic` |
@@ -163,6 +163,15 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 - The `distribution` line of the Python file holds the name under which a caller installs the SDK. It comes from the table `project` or `tool.poetry` in `pyproject.toml`. The test refuses a file without the name, and a `setup.py` or a second table that gives another one. It also refuses a setting of the build that can leave a module out of the wheel, because the guard lists the modules from the source.
 - The `gem` line of the Ruby file holds the name of the gem. The test refuses an `objstore.gemspec` that does not set `name` exactly once, as a string. It also refuses one whose `files` and `require_paths` leave out a file that `lib/objstore.rb` loads, or are written in a form that the test does not know.
 - The `package` line of the TypeScript file holds the name of the package, which a caller installs and imports. The test refuses a `package.json` without a name, or with `private` set, because npm does not publish it. The line `package types-format` holds the module format of the published types.
+- A `runtime` line holds the versions of the language or its runtime that an SDK supports, as its package files set them, for example `gem runtime ruby >=2.7`. The same versions written in another way give the same line. A range that leaves out a version of the old one is incompatible, because the SDK can no longer be installed or built there. A range that holds all of them and more is an addition. These settings decide the line:
+  - Ruby: `required_ruby_version` in `objstore.gemspec`.
+  - Python: `requires-python` or the `python` entry of Poetry in `pyproject.toml`, and `python_requires` in `setup.py`. The line has the versions that all of them allow.
+  - TypeScript: `node` in the `engines` of `package.json`. The test refuses any other engine.
+  - Rust: `rust-version` in `Cargo.toml`, and the first Rust version that knows the `edition`.
+  - Go: the `go` line in `api/sdks/go/go.mod`. The `runtime` line is in `go-api.txt`.
+  - C#: the target frameworks have `assembly` lines, as above.
+
+  The test refuses a range in a form that it does not know, such as `!=`, with the file and the line.
 - The public methods and the traits that a private Rust module gives to a public type have lines like those in a public module, whether the module is a file or inline.
 - The `crate` lines of the Rust file hold the name of the library, which a caller writes in each path, and the name of the package. Without a `name` in `[lib]` the library has the name of the package, with `_` for each `-`.
 - The line of each variant of a Rust enum without fields holds its value, such as `= 1`, because a caller can cast the variant to an integer. Another order of the variants is therefore an incompatible change.

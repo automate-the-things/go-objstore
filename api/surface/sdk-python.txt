@@ -234,6 +234,7 @@ client.Protocol.REST value "rest"
 client.Protocol.UNIX value "unix"
 client.T constant
 distribution name go-objstore-sdk
+distribution runtime python >=3.9 <4
 exceptions.AlreadyExistsError class
 exceptions.AlreadyExistsError extends ObjectStoreError
 exceptions.AlreadyExistsError.__init__ method

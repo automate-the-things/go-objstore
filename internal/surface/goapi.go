@@ -81,7 +81,8 @@ func (d LineDiff) String() string {
 }
 
 // CompareLines compares two lists, each a set of lines. A flag or an argument
-// that is no longer required is a compatible change. The fields of a struct
+// that is no longer required is a compatible change, and so is a range of
+// runtime versions that holds every version of the old one. The fields of a struct
 // with only exported fields are one line, so any change to their number or
 // order is incompatible: a literal without field names would stop compiling.
 func CompareLines(old, current []string) LineDiff {
@@ -92,7 +93,7 @@ func CompareLines(old, current []string) LineDiff {
 	for _, line := range old {
 		symbol := symbolOf(line)
 		parents[symbol] = true
-		if currentLines[line] || currentLines[optional(line)] {
+		if currentLines[line] || currentLines[optional(line)] || widerRuntime(line, current) {
 			continue
 		}
 		d.Removed = append(d.Removed, line)
