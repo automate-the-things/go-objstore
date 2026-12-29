@@ -483,7 +483,7 @@
 /replication/policies.post.request.application/json media
 /replication/policies.post.request.application/json.schema ref ReplicationPolicyRequest
 /replication/policies.post.request.application/json.schema schema object
-/replication/policies.post.request.application/json.schema.check_interval_seconds required-property integer:int64 minimum=1
+/replication/policies.post.request.application/json.schema.check_interval_seconds required-property integer:int64 maximum=9223372036 minimum=1
 /replication/policies.post.request.application/json.schema.destination_backend required-property string
 /replication/policies.post.request.application/json.schema.destination_settings property object additionalProperties=schema
 /replication/policies.post.request.application/json.schema.destination_settings.{} values string
