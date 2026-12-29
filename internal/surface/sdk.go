@@ -3910,16 +3910,19 @@ const (
 	propertyFrameworks = "TargetFrameworks"
 )
 
+// propertyUsings makes the compiler add csharpImplicit to every file.
+const propertyUsings = "ImplicitUsings"
+
 // csharpProperties and csharpItems hold what a project can set without a change
 // of the files that it compiles. Any other property or item is refused.
 var (
 	csharpProperties = []string{
-		propertyAssembly, "Authors", "Company", "Copyright", "Description", "GenerateDocumentationFile", "ImplicitUsings",
+		propertyAssembly, "Authors", "Company", "Copyright", "Description", "GenerateDocumentationFile", propertyUsings,
 		"LangVersion", "Nullable", "PackageIcon", propertyPackage, "PackageLicenseExpression", "PackageProjectUrl",
 		"PackageReadmeFile", "PackageReleaseNotes", "PackageTags", "Product", "RepositoryType", "RepositoryUrl",
 		"RootNamespace", propertyFramework, propertyFrameworks, "Version", "VersionPrefix", "VersionSuffix",
 	}
-	csharpIdentifying = []string{propertyAssembly, propertyPackage, propertyFramework, propertyFrameworks}
+	csharpIdentifying = []string{propertyAssembly, propertyPackage, propertyFramework, propertyFrameworks, propertyUsings}
 	csharpItems       = []string{"Content", "EmbeddedResource", "None", "PackageReference", "Protobuf"}
 )
 
@@ -3935,9 +3938,10 @@ func csharpImported(fsys fs.FS, dir string) error {
 	return nil
 }
 
-// csharpFiles returns the source files that the project compiles, and the lines
-// that identify the library it builds and the types it generates.
-func csharpFiles(fsys fs.FS) (files, identity []string) {
+// csharpFiles returns the source files that the project compiles, the lines
+// that identify the library it builds and the types it generates, and the
+// namespaces that the project imports in every file.
+func csharpFiles(fsys fs.FS) (files, identity, used []string) {
 	skip := []string{"bin", "obj", csharpTests}
 	if err := csharpImported(fsys, "."); err != nil {
 		panic(sdkFailure{err})
@@ -3954,12 +3958,15 @@ func csharpFiles(fsys fs.FS) (files, identity []string) {
 			skip = skip[:2]
 		}
 		identity = slices.Concat(csharpIdentity(project, properties), csharpGenerated(fsys, project))
+		if setting := properties[propertyUsings]; setting == "enable" || setting == "true" {
+			used = csharpImplicit
+		}
 	}
 	files = slices.DeleteFunc(sdkFiles(fsys, ".", ".cs", skip...), func(file string) bool {
 		// The build leaves out each directory whose name starts with a dot.
 		return strings.HasPrefix(file, ".") && strings.Contains(file, "/") || strings.Contains(path.Dir(file), "/.")
 	})
-	return files, identity
+	return files, identity, used
 }
 
 // csharpIdentity lists the name of the assembly, that of the package and the
@@ -4162,9 +4169,16 @@ func csharpProject(fsys fs.FS, file string) (tests bool, properties map[string]s
 // of its parameters in its symbol.
 func csharpAPI(fsys fs.FS) []string {
 	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}, open: map[string]string{}, closed: map[string]bool{}}
-	files, identity := csharpFiles(fsys)
-	for _, file := range files {
-		c.namespace(newReader(fsys, file, csharp), "")
+	files, identity, used := csharpFiles(fsys)
+	c.types, c.global = map[string]bool{}, csharpScope{used: used, aliases: map[string]*sdkReader{}}
+	readers := make([]*sdkReader, len(files))
+	for i, file := range files {
+		readers[i] = newReader(fsys, file, csharp)
+		c.declared(readers[i].inside(readers[i].tokens), "")
+	}
+	for _, r := range readers {
+		c.scope = &csharpScope{used: slices.Clone(c.global.used), aliases: maps.Clone(c.global.aliases)}
+		c.namespace(r, "")
 	}
 	for name, kind := range c.implicit {
 		c.add(!c.constructed[name], name+".new()", kind, "")
@@ -4199,6 +4213,15 @@ type csharpReader struct {
 	closed map[string]bool
 	// named holds each default that is the name of a value.
 	named []*sdkReader
+	// types holds the full name of every type in the source, public or not.
+	types map[string]bool
+	// global has what the project and each "global using" import in every file,
+	// and scope what the current place in a file imports.
+	global csharpScope
+	scope  *csharpScope
+	// at is the namespace or the type around the current declaration, followed
+	// by the type parameters of the declaration.
+	at string
 }
 
 const kindConstructor = "constructor"
@@ -4228,41 +4251,375 @@ func csharpHead(r *sdkReader) (map[string]bool, []csharpAttribute) {
 	return modifiers, attributes
 }
 
-// csharpAttribute is an attribute without its target and its namespace.
-type csharpAttribute struct{ name, arguments string }
+// csharpAttribute is an attribute without its target.
+type csharpAttribute struct {
+	name string
+	// space is the namespace, when the source writes it.
+	space     string
+	arguments *sdkReader
+	line      int
+}
 
 func readCSharpAttribute(in *sdkReader) csharpAttribute {
 	if len(in.tokens) > 1 && in.tokens[1].text == ":" { // the target, as in [property: A]
 		in.tokens = in.tokens[2:]
 	}
+	line := 0
+	if !in.done() {
+		line = in.tokens[0].line
+	}
 	name := typeText(in.until(false, "("))
-	name = name[strings.LastIndexAny(name, ".:")+1:]
-	return csharpAttribute{strings.TrimSuffix(name, "Attribute"), typeText(in.tokens)}
+	at := strings.LastIndexAny(name, ".:") + 1
+	space := strings.TrimRight(strings.TrimPrefix(name[:at], "global::"), ".:")
+	return csharpAttribute{strings.TrimSuffix(name[at:], csharpAttributeSuffix), space, in, line}
 }
 
 // json lists the attributes that decide what a type or a member is in JSON, as
 // JsonPropertyName does. A member that is not public can have one, too.
 func (c *csharpReader) json(symbol string, attributes []csharpAttribute) {
 	for _, a := range attributes {
+		c.attribute(a)
 		if strings.HasPrefix(a.name, "Json") {
-			c.add(true, symbol+".json", requiredPrefix+a.name, a.arguments)
+			c.add(true, symbol+".json", requiredPrefix+a.name, typeText(c.typeofs(a.arguments)))
 		}
+	}
+}
+
+const (
+	csharpAttributeSuffix = "Attribute"
+	csharpJSON            = "System.Text.Json.Serialization"
+	csharpSystem          = "System"
+	csharpGeneric         = "System.Collections.Generic"
+	csharpInjection       = "Microsoft.Extensions.DependencyInjection"
+)
+
+// csharpImplicit holds the namespaces of propertyUsings for Microsoft.NET.Sdk.
+var csharpImplicit = []string{
+	csharpSystem, csharpGeneric, "System.IO", "System.Linq", "System.Net.Http", "System.Threading", "System.Threading.Tasks",
+}
+
+// csharpKnown holds the namespace of each type of another library that the
+// public API of the SDK names. The source does not say which of the imported
+// namespaces has a type, so a name that is not here is refused.
+var csharpKnown = map[string]string{
+	"Action":                csharpSystem,
+	"DateTime":              csharpSystem,
+	"Exception":             csharpSystem,
+	"IDisposable":           csharpSystem,
+	"TimeSpan":              csharpSystem,
+	"Type":                  csharpSystem,
+	"Dictionary":            csharpGeneric,
+	"IDictionary":           csharpGeneric,
+	"List":                  csharpGeneric,
+	"Stream":                "System.IO",
+	"HttpClient":            "System.Net.Http",
+	"CancellationToken":     "System.Threading",
+	"Task":                  "System.Threading.Tasks",
+	"JsonSerializerOptions": "System.Text.Json",
+	"Utf8JsonReader":        "System.Text.Json",
+	"Utf8JsonWriter":        "System.Text.Json",
+	"JsonConverter":         csharpJSON,
+	"GrpcChannel":           "Grpc.Net.Client",
+	"IConfiguration":        "Microsoft.Extensions.Configuration",
+	"IHttpClientBuilder":    csharpInjection,
+	"IServiceCollection":    csharpInjection,
+	"ILogger":               "Microsoft.Extensions.Logging",
+	"IOptions":              "Microsoft.Extensions.Options",
+
+	"JsonConstructorAttribute":   csharpJSON,
+	"JsonConverterAttribute":     csharpJSON,
+	"JsonDerivedTypeAttribute":   csharpJSON,
+	"JsonExtensionDataAttribute": csharpJSON,
+	"JsonIgnoreAttribute":        csharpJSON,
+	"JsonIncludeAttribute":       csharpJSON,
+	"JsonPolymorphicAttribute":   csharpJSON,
+	"JsonPropertyNameAttribute":  csharpJSON,
+	"JsonPropertyOrderAttribute": csharpJSON,
+	"JsonRequiredAttribute":      csharpJSON,
+}
+
+// csharpBuiltin holds the types that the language itself names, and
+// csharpAround the other words that it puts around a type.
+var (
+	csharpBuiltin = strings.Fields(`bool byte char decimal double dynamic float int long nint nuint object sbyte short string uint ulong
+		ushort var void`)
+	csharpAround = strings.Fields("class default enum global in new notnull out params readonly ref scoped struct this unmanaged where")
+)
+
+// csharpScope holds what the using directives of a file, or of a namespace in
+// it, import there. The scope of the file has the empty namespace.
+type csharpScope struct {
+	outer     *csharpScope
+	namespace string
+	// used holds namespaces, and types whose nested types are imported.
+	used    []string
+	aliases map[string]*sdkReader
+}
+
+// using reads a using directive.
+func (s *csharpScope) using(r *sdkReader) {
+	const what = "a using"
+	r.expect("using", what)
+	r.accept(keywordStatic)
+	in := r.inside(r.until(false, ";"))
+	r.expect(";", what)
+	if len(in.tokens) > 1 && in.tokens[1].text == "=" {
+		name := in.name(what)
+		in.next()
+		if s.aliases != nil {
+			s.aliases[name] = in
+		}
+		return
+	}
+	s.used = append(s.used, strings.TrimPrefix(typeText(in.tokens), "global::"))
+}
+
+// csharpInside returns the name of a member of a namespace or a type.
+func csharpInside(owner, name string) string { return strings.TrimPrefix(owner+"."+name, ".") }
+
+// csharpOuter returns the namespace or the type around another one.
+func csharpOuter(name string) string { return name[:max(strings.LastIndex(name, "."), 0)] }
+
+// declared notes the name of each type in r, and each "global using", because a
+// file can use what a later one declares.
+func (c *csharpReader) declared(r *sdkReader, owner string) {
+	const what = "a declaration"
+	for !r.done() {
+		switch word := r.peek(); {
+		case closers[word] != "" && word != "<":
+			r.group(what)
+		case word == "global" && len(r.tokens) > 1 && r.tokens[1].text == "using":
+			r.next()
+			c.global.using(r)
+		case word == "namespace":
+			r.next()
+			name := csharpInside(owner, typeText(r.until(false, ";", "{")))
+			if r.accept(";") {
+				owner = name
+			} else {
+				c.declared(r.inside(r.group(what)), name)
+			}
+		case word == "delegate":
+			r.next()
+			head := r.until(true, "(", ";")
+			for i := len(head) - 1; i >= 0; i-- { // after the name are only type parameters
+				if head[i].word() && (i+1 == len(head) || head[i+1].text == "<") {
+					c.types[csharpInside(owner, head[i].text)] = true
+					break
+				}
+			}
+		case slices.Contains([]string{keywordClass, keywordStruct, keywordInterface, keywordEnum, "record"}, word):
+			r.next()
+			if word == "record" && !r.accept(keywordClass) {
+				r.accept(keywordStruct)
+			}
+			if r.done() || !r.tokens[0].word() || r.peek() == "where" { // a constraint
+				continue
+			}
+			name := csharpInside(owner, r.next())
+			c.types[name] = true
+			r.until(true, "{", ";")
+			if r.peek() == "{" {
+				c.declared(r.inside(r.group(what)), name)
+			}
+		default:
+			r.next()
+		}
+	}
+}
+
+// csharpParameters matches a list of type parameters in a symbol.
+var csharpParameters = regexp.MustCompile(`<[^<>]*>`)
+
+// lookup returns what a name without a namespace before it stands for: a type
+// of the SDK, of csharpKnown or of an alias, or the namespace of an alias. As
+// the compiler does, it goes from the type around the name out to the file.
+func (c *csharpReader) lookup(r *sdkReader, line int, name string) string {
+	scope := c.scope
+	for at := csharpParameters.ReplaceAllString(c.at, ""); ; at = csharpOuter(at) {
+		if full := csharpInside(at, name); c.types[full] {
+			return full
+		}
+		if scope.namespace == at {
+			if target := scope.aliases[name]; target != nil {
+				// The other directives beside it do not count for an alias.
+				alias := *c
+				alias.at, alias.scope = at, &csharpScope{outer: scope.outer, namespace: at}
+				return alias.typeText(target, target.tokens)
+			}
+			var found []string
+			for _, used := range scope.used {
+				for from := at; ; from = csharpOuter(from) { // the source can leave out the start
+					full := csharpInside(csharpInside(from, used), name)
+					if c.types[full] || from == "" && csharpKnown[name] == used {
+						if !slices.Contains(found, full) {
+							found = append(found, full)
+						}
+						break
+					}
+					if from == "" {
+						break
+					}
+				}
+			}
+			if len(found) > 1 {
+				sdkFail(r.file, line, "%q can be %s", name, strings.Join(found, " or "))
+			}
+			if len(found) == 1 {
+				return found[0]
+			}
+			if scope.outer != nil {
+				scope = scope.outer
+			}
+		}
+		if at == "" {
+			return ""
+		}
+	}
+}
+
+// fullName returns the full name of a type that r writes as names, with dots
+// between them. It refuses one that can come from any imported namespace.
+func (c *csharpReader) fullName(r *sdkReader, line int, names []string) string {
+	whole := strings.Join(names, ".")
+	if full := c.lookup(r, line, names[0]); full != "" {
+		return full + strings.TrimPrefix(whole, names[0])
+	}
+	if len(names) > 1 { // the start of a namespace can be left out
+		for at := csharpParameters.ReplaceAllString(c.at, ""); at != ""; at = csharpOuter(at) {
+			for i := 2; i <= len(names); i++ {
+				if c.types[csharpInside(at, strings.Join(names[:i], "."))] {
+					return csharpInside(at, whole)
+				}
+			}
+		}
+	}
+	imported := false
+	for scope := c.scope; scope != nil; scope = scope.outer {
+		imported = imported || len(scope.used) > 0
+		for _, used := range scope.used {
+			if root, _, _ := strings.Cut(used, "."); len(names) > 1 && root == names[0] {
+				return whole
+			}
+		}
+	}
+	if imported {
+		sdkFail(r.file, line, "the guard cannot tell the namespace of %q: write it in full, or add the type to csharpKnown", whole)
+	}
+	return whole
+}
+
+// resolved returns the tokens of a type with the full name of each type in it.
+func (c *csharpReader) resolved(r *sdkReader, tokens []sdkToken) []sdkToken {
+	parameters := strings.FieldsFunc(strings.Join(csharpParameters.FindAllString(c.at, -1), ","), func(l rune) bool {
+		return strings.ContainsRune("<>, ", l)
+	})
+	var out []sdkToken
+	after := false // a type, so that a word is the name of an element of a tuple
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if t.quoted || !t.word() {
+			after = slices.Contains([]string{">", "]", "?", ")"}, t.text)
+			out = append(out, t)
+			continue
+		}
+		start := i
+		alias := i+2 < len(tokens) && tokens[i+1].text == "::"
+		if alias {
+			i += 2
+		}
+		names := []string{tokens[i].text}
+		for i+2 < len(tokens) && tokens[i+1].text == "." && tokens[i+2].word() {
+			i += 2
+			names = append(names, tokens[i].text)
+		}
+		switch {
+		case alias && t.text == "global":
+			t.text = strings.Join(names, ".")
+		case alias:
+			t.text = c.fullName(r, t.line, append([]string{t.text}, names...))
+		case slices.Contains(csharpAround, t.text):
+			after = false
+			out = append(out, tokens[start:i+1]...)
+			continue
+		case after, slices.Contains(csharpBuiltin, t.text), len(names) == 1 && slices.Contains(parameters, t.text):
+			t.text = strings.Join(names, ".")
+		default:
+			t.text = c.fullName(r, t.line, names)
+		}
+		after = true
+		out = append(out, t)
+	}
+	return out
+}
+
+// typeText writes a type of r with full names.
+func (c *csharpReader) typeText(r *sdkReader, tokens []sdkToken) string {
+	return typeText(c.resolved(r, tokens))
+}
+
+// typeofs returns the arguments of an attribute with the full name of each type
+// in a typeof.
+func (c *csharpReader) typeofs(r *sdkReader) []sdkToken {
+	in := r.inside(r.tokens)
+	var out []sdkToken
+	for !in.done() {
+		t := in.tokens[0]
+		in.next()
+		out = append(out, t)
+		if t.text != "typeof" || in.peek() != "(" {
+			continue
+		}
+		end := in.match(0, false)
+		out = append(out, in.tokens[0])
+		out = append(out, c.resolved(r, in.tokens[1:end])...)
+		in.tokens = in.tokens[end:]
+	}
+	return out
+}
+
+// attribute refuses an attribute whose name stands for another one, and one for
+// JSON that is not from csharpJSON: the name in the baseline would not say it.
+func (c *csharpReader) attribute(a csharpAttribute) {
+	const what = "the guard cannot tell which attribute [%s] is"
+	for scope := c.scope; scope != nil; scope = scope.outer {
+		for _, name := range []string{a.name, a.name + csharpAttributeSuffix} {
+			if a.space == "" && scope.aliases[name] != nil {
+				sdkFail(a.arguments.file, a.line, what, a.name)
+			}
+		}
+	}
+	if !strings.HasPrefix(a.name, "Json") {
+		return
+	}
+	full := csharpInside(a.space, a.name)
+	if a.space == "" {
+		full = c.fullName(a.arguments, a.line, []string{a.name + csharpAttributeSuffix})
+	}
+	if space := csharpOuter(full); space != "" && space != csharpJSON {
+		sdkFail(a.arguments.file, a.line, what, full)
 	}
 }
 
 func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 	for !r.done() {
-		if r.accept("global") || r.peek() == "using" {
-			r.until(false, ";")
-			r.expect(";", "a using")
+		if r.accept("global") { // declared has read it
+			new(csharpScope).using(r)
+			continue
+		}
+		if r.peek() == "using" {
+			c.scope.using(r)
 			continue
 		}
 		if r.accept("namespace") {
-			name := typeText(r.until(false, ";", "{")) + "."
+			name := prefix + typeText(r.until(false, ";", "{"))
+			outer := c.scope
+			c.scope = &csharpScope{outer: outer, namespace: name, aliases: map[string]*sdkReader{}}
 			if r.accept(";") {
-				prefix = name
+				prefix = name + "."
 			} else {
-				c.namespace(r.inside(r.group("a namespace")), prefix+name)
+				c.namespace(r.inside(r.group("a namespace")), name+".")
+				c.scope = outer
 			}
 			continue
 		}
@@ -4298,9 +4655,12 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	declared := kind
 	simple := r.name("a type")
 	name := prefix + simple
+	generics := ""
 	if r.peek() == "<" {
-		name += "<" + strings.ReplaceAll(typeText(r.group("a type")), " ", "") + ">"
+		generics = "<" + strings.ReplaceAll(typeText(r.group("a type")), " ", "") + ">"
+		name += generics
 	}
+	c.at = strings.TrimSuffix(prefix, ".") + generics
 	for _, m := range []string{"sealed", keywordAbstract, keywordStatic} {
 		if modifiers[m] {
 			kind = m + "-" + kind
@@ -4310,11 +4670,11 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	c.json(name, attributes)
 	if r.accept(":") {
 		for _, base := range r.split(r.until(true, "{", "where"), ",") {
-			c.add(true, name, "extends", typeText(base.tokens))
+			c.add(true, name, "extends", c.typeText(base, base.tokens))
 		}
 	}
 	if r.peek() == "where" {
-		c.add(true, name, "constraint", typeText(r.until(true, "{")))
+		c.add(true, name, "constraint", c.typeText(r, r.until(true, "{")))
 	}
 	if r.peek() != "{" { // a constructor in the head of the type
 		r.fail("a type")
@@ -4419,7 +4779,11 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 		r.fail("a member")
 	}
 	name := head[len(head)-1].text
+	c.at = owner + generics
 	typ := typeText(head[:len(head)-1])
+	if public {
+		typ = c.typeText(r, head[:len(head)-1])
+	}
 	symbol := owner + "." + name
 	switch {
 	case r.peek() == "(":
@@ -4509,6 +4873,9 @@ func (c *csharpReader) initial(public bool, symbol string, r *sdkReader) {
 		name = name && !t.quoted && (i%2 == 1 && t.text == "." || i%2 == 0 && (first == '_' || unicode.IsLetter(first)))
 	}
 	if name {
+		if len(r.tokens) > 1 {
+			r.tokens = c.resolved(r, r.tokens)
+		}
 		c.named = append(c.named, r)
 	}
 	c.add(true, symbol, kindDefault, typeText(r.tokens))
@@ -4547,6 +4914,7 @@ func (c *csharpReader) constant(r *sdkReader) string {
 				r.refuse(what)
 			}
 		}
+		r.tokens = c.resolved(r, r.tokens)
 		c.named = append(c.named, r)
 	}
 	return typeText(r.tokens)
@@ -4559,7 +4927,9 @@ func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result st
 		for param.peek() == "[" {
 			for _, attribute := range param.split(param.group("an attribute"), ",") {
 				whole := *attribute
-				if a := readCSharpAttribute(attribute); a.name == "Optional" || a.name == "DefaultParameterValue" {
+				a := readCSharpAttribute(attribute)
+				c.attribute(a)
+				if a.name == "Optional" || a.name == "DefaultParameterValue" {
 					whole.refuse("a default")
 				}
 			}
@@ -4568,15 +4938,20 @@ func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result st
 		if len(tokens) < 2 {
 			param.fail("a parameter")
 		}
-		types = append(types, strings.ReplaceAll(typeText(tokens[:len(tokens)-1]), " ", "_"))
+		typ := typeText(tokens[:len(tokens)-1])
+		if public {
+			typ = c.typeText(param, tokens[:len(tokens)-1])
+		}
+		types = append(types, strings.ReplaceAll(typ, " ", "_"))
 		lines = append(lines, fmt.Sprintf(".%d %s %s", i+1, requiredIf(param.done(), "parameter"), tokens[len(tokens)-1].text))
 		if public && param.accept("=") {
 			lines = append(lines, fmt.Sprintf(".%d default %s", i+1, c.constant(param)))
 		}
 	}
-	constraint := typeText(r.until(true, "{", ";", "=>"))
-	if strings.HasPrefix(constraint, ":") { // the call of another constructor
-		constraint = ""
+	constraint := ""
+	// Without a "where" it is the call of another constructor.
+	if tokens := r.until(true, "{", ";", "=>"); public && len(tokens) > 0 && tokens[0].text != ":" {
+		constraint = c.typeText(r, tokens)
 	}
 	body := !r.accept(";")
 	if body {

@@ -526,6 +526,119 @@ func TestCSharpCompiledFiles(t *testing.T) {
 	}
 }
 
+// TestCSharpImports changes what a file imports. Each type keeps the name that
+// the API writes, but code compiled against another one no longer finds it.
+func TestCSharpImports(t *testing.T) {
+	const (
+		types   = "namespace N.M { public class A { } }\nnamespace N.O { public class A { } }\n"
+		field   = types + "namespace N { using N.M; public class C { public A F; } }"
+		alias   = "using B = N.M.A;\n" + types + "namespace N.P { public interface C { B F(B b); } }"
+		generic = "using B = System.Collections.Generic.List<N.M.A>;\n" + types + "public class C { public B F; }"
+		names   = "using System.Text.Json.Serialization;\npublic class C { [JsonPropertyName(\"f\")] public int F; }"
+		code    = "using System.Text.Json.Serialization;\n" + types + "namespace N { using N.M; public class C { [JsonConverter(typeof(A))] public int F; } }"
+		kinds   = "namespace N.M { public enum K { X } }\nnamespace N.O { public enum K { X } }\n"
+		first   = kinds + "namespace N { using V = N.M.K; public class C { public void F(int k = V.X) { } } }"
+		logger  = "using Microsoft.Extensions.Logging;\npublic class C { public ILogger F; }"
+	)
+	source := func(text string) fstest.MapFS { return fstest.MapFS{"A.cs": {Data: []byte(text + "\n")}} }
+	other := func(text string) string {
+		text = strings.Replace(text, "using N.M;", "using N.O;", 1)
+		return strings.Replace(strings.Replace(text, "= N.M.", "= N.O.", 1), "<N.M.", "<N.O.", 1)
+	}
+	for _, tc := range []struct {
+		name, old, changed string
+		// incompatible holds the line that the guard refuses. Empty means that
+		// both are the same API.
+		incompatible string
+	}{
+		{"other namespace", field, other(field), "N.C.F field N.M.A"},
+		{"other target of an alias", alias, other(alias), "N.P.C.F(N:M:A) required-method N.M.A"},
+		{"other type in the target of an alias", generic, other(generic), "C.F field System.Collections.Generic.List<N.M.A>"},
+		{"other base", strings.Replace(field, "C {", "C : A {", 1), strings.Replace(other(field), "C {", "C : A {", 1), "N.C extends N.M.A"},
+		{"other constraint", strings.Replace(field, "C {", "C<T> where T : A {", 1), strings.Replace(other(field), "C {", "C<T> where T : A {", 1), "N.C<T> constraint where T: N.M.A"},
+		{"other type in an attribute", code, other(code), "N.C.F.json required-JsonConverter (typeof(N.M.A))"},
+		{"other type of a default", first, other(first), "N.C.F(int).1 default N.M.K.X"},
+		{"nearer type", field, strings.Replace(field, "public class C {", "public class A { } public class C {", 1), "N.C.F field N.M.A"},
+		{"nested type", field, strings.Replace(field, "F;", "F; public class A { }", 1), "N.C.F field N.M.A"},
+
+		{"name in full", field, strings.Replace(field, "A F", "N.M.A F", 1), ""},
+		{"start of the namespace left out", field, strings.Replace(field, "A F", "M.A F", 1), ""},
+		{"name from the root", field, strings.Replace(field, "A F", "global::N.M.A F", 1), ""},
+		{"alias in place of the namespace", field, "using X = N.M;\n" + strings.Replace(field, "A F", "X::A F", 1), ""},
+		{"alias in place of the type", field, "using X = N.M.A;\n" + strings.Replace(field, "A F", "X F", 1), ""},
+		{"import for the file", field, "using N.M;\n" + strings.Replace(field, "using N.M; ", "", 1), ""},
+		{"namespace for the file", field, "using N.M;\nnamespace N;\npublic class C { public A F; }", ""},
+		{"import in one more namespace", logger, "using System;\n" + logger, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			changed := source(tc.changed)
+			if tc.name == "namespace for the file" { // it takes a file of its own
+				changed["B.cs"] = &fstest.MapFile{Data: []byte(types)}
+			}
+			if tc.incompatible != "" {
+				old, err := SDKAPI(source(tc.old), "csharp")
+				if err != nil || !slices.Contains(old, tc.incompatible) {
+					t.Fatalf("the API is %q, %v, without %q", old, err, tc.incompatible)
+				}
+				now, err := SDKAPI(changed, "csharp")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d := CompareLines(old, now); !slices.Contains(d.Removed, tc.incompatible) {
+					t.Errorf("the change is %+v, want %q refused", d, tc.incompatible)
+				}
+				return
+			}
+			old, err := SDKAPI(source(tc.old), "csharp")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now, err := SDKAPI(changed, "csharp")
+			if err != nil || !slices.Equal(old, now) {
+				t.Errorf("the API is\n%s\n%v\nwant\n%s", strings.Join(now, "\n"), err, strings.Join(old, "\n"))
+			}
+		})
+	}
+
+	for _, tc := range []struct{ name, source, refused string }{
+		{"type of an unknown namespace", "using X.Y;\npublic class C { public Z F; }", `the namespace of "Z"`},
+		{"other namespace for a known type", strings.Replace(logger, "Microsoft.Extensions.Logging", "X.Y", 1), `the namespace of "ILogger"`},
+		{"two namespaces with the type", types + "namespace N { using N.M; using N.O; public class C { public A F; } }", "N.M.A or N.O.A"},
+		{"type in an unknown one", "using X.Y;\npublic class C { public Z.W F; }", `the namespace of "Z.W"`},
+		{"alias for an attribute", "using P = System.ObsoleteAttribute;\npublic class C { [P] public int F; }", "[P]"},
+		{"attribute of another library", strings.Replace(names, "[Json", "[X.Json", 1), "[X.JsonPropertyName]"},
+		{"attribute of an unknown namespace", strings.Replace(names, "System.Text.Json.Serialization", "X.Y", 1), "JsonPropertyNameAttribute"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantRead(t, source(tc.source), "csharp", tc.refused, "")
+		})
+	}
+	t.Run("not public", func(t *testing.T) {
+		t.Parallel()
+		wantRead(t, source("using X.Y;\npublic static class C { internal static Z F(Z z) { } private Z g; }"), "csharp", "", "C static-class")
+	})
+	t.Run("imports for every file", func(t *testing.T) {
+		t.Parallel()
+		files := func(target string) fstest.MapFS {
+			return fstest.MapFS{
+				"A.cs": {Data: []byte("public class C { public B F; }\n")},
+				"B.cs": {Data: []byte("global using B = " + target + ";\n" + types)},
+			}
+		}
+		wantChange(t, "csharp", files("N.M.A"), files("N.O.A"), "C.F field N.M.A")
+	})
+	t.Run("imports of the project", func(t *testing.T) {
+		t.Parallel()
+		files := csharpSource("A.csproj", "<ImplicitUsings>enable</ImplicitUsings>")
+		files["A.cs"].Data = []byte("public class A { public Task F; }\n")
+		wantRead(t, files, "csharp", "", "A class; A.F field System.Threading.Tasks.Task; A.new() constructor; assembly name A; assembly package A")
+		files["A.cs"].Data = []byte("public class A { public Z F; }\n")
+		wantRead(t, files, "csharp", `the namespace of "Z"`, "")
+	})
+}
+
 // TestCSharpImportedAbove puts a file that the build imports in each directory
 // above the SDK.
 func TestCSharpImportedAbove(t *testing.T) {
