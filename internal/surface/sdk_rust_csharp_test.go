@@ -339,7 +339,7 @@ func TestRustGeneratedChanges(t *testing.T) {
 			after := proto.CloneOf(before)
 			file := after.GetFile()[len(after.GetFile())-1]
 			tc.change(t, file)
-			d := CompareLines(rustProto(fstest.MapFS{}, "grpc_client.pb"), rustProtoLines(file, "grpc_client.pb"))
+			d := CompareLines(rustProtoLines(before.GetFile()[len(before.GetFile())-1], "grpc_client.pb"), rustProtoLines(file, "grpc_client.pb"))
 			if tc.refused != "" {
 				if !d.Incompatible() || !slices.Contains(d.Removed, tc.refused) {
 					t.Errorf("the Rust types: %+v\nwant %q refused", d, tc.refused)
@@ -364,9 +364,29 @@ func TestRustGeneratedChanges(t *testing.T) {
 			t.Errorf("the API of the SDK has no line %q", want)
 		}
 	})
-	t.Run("other options of the build", func(t *testing.T) {
-		_, err := SDKAPI(sdkWith(t, "rust", rustBuildFile, ".build_server(false)", ".build_server(true)"), "rust")
+	for _, tc := range []struct{ name, file, old, text, refused string }{
+		{"other options of the build", rustBuildFile, ".build_server(false)", ".build_server(true)", `"true"`},
+		{"other contract", rustBuildFile, `("../../proto/objstore.proto",`, `("../../proto/old/objstore.proto",`, "old/objstore.proto"},
+		{"other contract before the build", rustBuildFile, "    // Configure tonic", "    let proto_file = \"old.proto\";\n    // Configure tonic", `"let"`},
+		{"build without its end", rustBuildFile, "    Ok(())\n}\n", "", `"Ok"`},
+		{"other script", rustManifest, "[package]\n", "[package]\nbuild = \"generate.rs\"\n", "generate.rs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := SDKAPI(sdkWith(t, "rust", tc.file, tc.old, tc.text), "rust")
+			wantErr(t, err, tc.file)
+			wantErr(t, err, tc.refused)
+		})
+	}
+	t.Run("no script", func(t *testing.T) {
+		source := sdkWith(t, "rust", rustBuildFile, "", "")
+		delete(source, rustBuildFile)
+		_, err := SDKAPI(source, "rust")
 		wantErr(t, err, rustBuildFile)
+	})
+	t.Run("another comment", func(t *testing.T) {
+		if _, err := SDKAPI(sdkWith(t, "rust", rustBuildFile, "// Configure tonic", "// Tell tonic"), "rust"); err != nil {
+			t.Error(err)
+		}
 	})
 }
 
