@@ -42,6 +42,8 @@ services:
     build:
       context: ../../..
       dockerfile: api/sdks/rust/Dockerfile
+      # Also builds the library with the lowest Rust version of Cargo.toml.
+      target: unit-tests
     volumes:
       - cargo-cache:/usr/local/cargo/registry
     command: cargo test --lib --test unit_tests
@@ -54,6 +56,7 @@ services:
     build:
       context: ../../..
       dockerfile: api/sdks/rust/Dockerfile
+      target: sdk
     depends_on:
       objstore-server:
         condition: service_healthy
