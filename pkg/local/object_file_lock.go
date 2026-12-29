@@ -20,6 +20,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +36,9 @@ const settingSingleProcess = "singleProcess"
 // lockObjectFile takes the lock on an open lock file. Tests replace it.
 var lockObjectFile = filelock.Lock
 
+// holdDir takes the hold on a directory. Tests replace it.
+var holdDir = filelock.HoldDir
+
 // openLockFile opens the lock file of an object and creates it when it is missing. Tests
 // replace it.
 var openLockFile = func(dir *os.Root, name string) (*os.File, error) {
@@ -44,16 +49,24 @@ var openLockFile = func(dir *os.Root, name string) (*os.File, error) {
 // lock itself has not been tried.
 var errNoLockFile = errors.New("the lock file of the object cannot be opened")
 
+// errHoldUnknown reports that a directory cannot be asked for its hold, so somebody can
+// have it.
+var errHoldUnknown = errors.New("it is not known whether a change holds the directory")
+
 // turn is the place of an object in this process that one change at a time has.
 type turn struct {
 	held  chan struct{} // holds one element while a call has the turn
 	base  string        // the file name that the first call has used
 	users int           // the calls that have the turn or wait for it
+
+	// recordedIn is the root of the store that has the turn, when that store has a
+	// change log. turns guards it.
+	recordedIn os.FileInfo
 }
 
 // turns has the turn of each object that a call changes now, below the folded name of
-// the object. An object has one of its own, so a change log can change other objects
-// while it records. Two names have one turn only when the directory takes them for one
+// the object. An object has one of its own, so the changes of different objects do not wait
+// for each other. Two names have one turn only when the directory takes them for one
 // file, and then they have one lock file too.
 var turns = struct {
 	sync.Mutex
@@ -97,10 +110,86 @@ func takeTurn(ctx context.Context, dir *objectDir, base string) (release func(),
 		leave()
 		return nil, ctx.Err()
 	}
+	follow := func(root os.FileInfo) {
+		turns.Lock()
+		defer turns.Unlock()
+		mine.recordedIn = root
+	}
+	follow(dir.recordedIn)
 	return func() {
+		follow(nil)
 		<-mine.held
 		leave()
 	}, nil
+}
+
+// errChangeInRecord reports a change that a change log has made while it records one.
+var errChangeInRecord = errors.New("RecordChange must not change an object in the directory of a store with a change log")
+
+// refuseInRecord returns errChangeInRecord when a change log makes this change in
+// RecordChange, and a store with a change log changes an object below the same root now.
+// The store that calls RecordChange is always such a one. It keeps the turn and the lock
+// file of its object until RecordChange returns, so two change logs that each change the
+// object of the other would never end.
+//
+// A call does not say who makes it, so the stack of the goroutine is asked. A change that
+// RecordChange has another goroutine make is not seen.
+func (l *Local) refuseInRecord(dir *objectDir) error {
+	var recording []os.FileInfo
+	turns.Lock()
+	for _, all := range turns.of {
+		for _, other := range all {
+			if other.recordedIn != nil {
+				recording = append(recording, other.recordedIn)
+			}
+		}
+	}
+	turns.Unlock()
+	if len(recording) == 0 || !isInRecord() {
+		return nil
+	}
+	name, err := filepath.EvalSymlinks(filepath.Join(l.path, dir.name))
+	if err == nil {
+		name, err = filepath.Abs(name)
+	}
+	for err == nil {
+		var info os.FileInfo
+		if info, err = os.Stat(name); err != nil {
+			break
+		}
+		if slices.ContainsFunc(recording, func(root os.FileInfo) bool { return os.SameFile(root, info) }) {
+			return errChangeInRecord
+		}
+		parent := filepath.Dir(name)
+		if parent == name {
+			return nil
+		}
+		name = parent
+	}
+	return dir.checked(fmt.Errorf("failed to find the stores of the directory: %w", err))
+}
+
+// recordChangeName is the name of recordChange on a stack.
+var recordChangeName = runtime.FuncForPC(reflect.ValueOf((*Local).recordChange).Pointer()).Name()
+
+// isInRecord reports whether this goroutine runs RecordChange for a store.
+func isInRecord() bool {
+	callers := make([]uintptr, 64)
+	n := runtime.Callers(1, callers)
+	for n == len(callers) {
+		callers = make([]uintptr, 2*len(callers))
+		n = runtime.Callers(1, callers)
+	}
+	frames := runtime.CallersFrames(callers[:n])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == recordChangeName {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // isOneName reports whether the directory takes two file names for one. The objects may
@@ -149,10 +238,18 @@ func (l *Local) lockDelete(ctx context.Context, dir *objectDir, key string) (rel
 }
 
 // lockObject takes the turn of the object and then, with hold, the lock that the other
-// processes see.
+// processes see. It refuses a change that a change log must not make.
 func (l *Local) lockObject(ctx context.Context, dir *objectDir, key string,
 	hold func(ctx context.Context, dir *objectDir, name string) (func(), error),
 ) (release func(), err error) {
+	if err := l.refuseInRecord(dir); err != nil {
+		return nil, err
+	}
+	if l.changeLog != nil {
+		if dir.recordedIn, err = dir.store.Stat("."); err != nil {
+			return nil, err
+		}
+	}
 	base := filepath.Base(rootName(key))
 	leave, err := takeTurn(ctx, dir, base)
 	if err != nil {
@@ -178,8 +275,8 @@ func (l *Local) lockObject(ctx context.Context, dir *objectDir, key string,
 // holdObject takes the lock file of an object, and then waits until no other process
 // holds the directory. The order matters: holdWithoutRoom takes the directory first and
 // looks for the lock file then. So of two calls for one object at least one sees the
-// other. The directory is only looked at and not held, so a change log can change
-// another object in it.
+// other. The directory is only looked at and not held, so another
+// object in it can be changed at the same time.
 func holdObject(ctx context.Context, dir *objectDir, name string) (release func(), err error) {
 	release, err = holdLockFile(ctx, dir.Root, name)
 	if err != nil {
@@ -233,7 +330,7 @@ type heldDirectory struct {
 
 // heldDirectories has the directories that this process holds. The deletes of different
 // objects share a hold, and no call waits for the hold of its own process: the calls for
-// one object take turns, and a change log can change another object during a delete.
+// one object take turns, and those for different objects do not wait for each other.
 var heldDirectories = struct {
 	sync.Mutex
 	of map[directoryID]*heldDirectory
@@ -249,7 +346,7 @@ func holdDirectory(ctx context.Context, dir *objectDir) (release func(), err err
 		defer heldDirectories.Unlock()
 		mine = heldDirectories.of[id]
 		if mine == nil {
-			release, err := filelock.HoldDir(dir.Root, ".")
+			release, err := holdDir(dir.Root, ".")
 			if err != nil {
 				return err
 			}
@@ -292,14 +389,19 @@ func waitForDirectory(ctx context.Context, dir *objectDir) error {
 
 // removeEmptyDir removes a directory below root when it is empty and nobody holds it. The
 // error is filelock.ErrLocked when somebody does: a delete that is not in the change log
-// yet, and a put in a new directory would not wait for it.
+// yet, and a put in a new directory would not wait for it. When the hold cannot be
+// taken for another reason, the directory stays too, and the error is errHoldUnknown.
+// Only where directories have no hold at all, nobody can have it.
 func removeEmptyDir(root *os.Root, name string) error {
-	release, err := filelock.HoldDir(root, name)
-	if errors.Is(err, filelock.ErrLocked) {
-		return err
-	}
-	if err == nil {
+	release, err := holdDir(root, name)
+	switch {
+	case err == nil:
 		defer release()
+	case errors.Is(err, errors.ErrUnsupported):
+	case errors.Is(err, filelock.ErrLocked), errors.Is(err, fs.ErrNotExist):
+		return err
+	default:
+		return fmt.Errorf("%w: %w", errHoldUnknown, err)
 	}
 	return root.Remove(name)
 }

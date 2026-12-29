@@ -422,7 +422,7 @@ func TestRotationWithoutRemovedPolicy(t *testing.T) {
 	assert.Empty(t, backupsOf(t, path))
 
 	require.NoError(t, cl.SetPolicies([]string{"p"}))
-	require.NoError(t, cl.acknowledge(event, "old"))
+	require.NoError(t, cl.acknowledge(t.Context(), event, "old"))
 	assertContent(t, path+".policy", `["p"]`+"\n")
 	assert.Empty(t, backupsOf(t, path), "old has not processed b")
 	require.NoError(t, cl.MarkProcessed("b", "p"))

@@ -16,6 +16,7 @@
 package local
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -87,8 +88,8 @@ func TestFullDiskOtherProcess(t *testing.T) {
 
 // A delete has no room for its lock file. Another process has room and puts the object
 // again before the delete is recorded: it waits, so the change log has the delete first.
-// It also leaves the empty directory, which has the lock. A change log can change other
-// objects of the directory during the delete.
+// It also leaves the empty directory, which has the lock. Another caller can
+// change other objects of the directory during the delete.
 func TestDeleteOnFullDiskIsRecordedFirst(t *testing.T) {
 	for name, hasSidecar := range map[string]bool{"with sidecar": true, "without sidecar": false} {
 		t.Run(name, func(t *testing.T) {
@@ -110,7 +111,7 @@ func TestDeleteOnFullDiskIsRecordedFirst(t *testing.T) {
 			changes.during = func() {
 				if hasSidecar { // the other object would keep the directory
 					other := sharedStore(t, store.path, "parent")
-					assert.NoError(t, other.Put("dir/other", strings.NewReader("other")))
+					meanwhile(func() { assert.NoError(t, other.Put("dir/other", strings.NewReader("other"))) })
 				}
 				if !assert.NoError(t, child.Start()) {
 					return
@@ -172,7 +173,7 @@ func TestDeletesShareHeldDirectory(t *testing.T) {
 	require.NoError(t, store.Put("dir/a", strings.NewReader(oldContent)))
 	require.NoError(t, store.Put("dir/b", strings.NewReader(oldContent)))
 	setOpenLockFile(t, syscall.ENOSPC)
-	changes.interrupt(opDelete, func() { assert.NoError(t, other.Delete("dir/b")) })
+	changes.interrupt(opDelete, func() { meanwhile(func() { assert.NoError(t, other.Delete("dir/b")) }) })
 	require.NoError(t, store.Delete("dir/a"))
 	require.Equal(t, []string{opPut, opDelete}, changes.recorded("dir/a"))
 	require.Equal(t, []string{opPut, opDelete}, changes.recorded("dir/b"))
@@ -194,6 +195,63 @@ func TestDeleteBucketWithHeldDirectory(t *testing.T) {
 			require.DirExists(t, filepath.Join(dir, held))
 			release()
 			require.NoError(t, buckets.DeleteBucket(t.Context(), "bkt"))
+		})
+	}
+}
+
+// setHoldDir makes the hold of each directory end with an error during a test.
+func setHoldDir(t *testing.T, err error) {
+	t.Helper()
+	original := holdDir
+	t.Cleanup(func() { holdDir = original })
+	holdDir = func(*os.Root, string) (func(), error) { return nil, err }
+}
+
+// A directory stays when it cannot be asked whether somebody holds it. The delete of its
+// last object is complete all the same. Where directories have no hold, nobody has it.
+func TestEmptyDirectoryNeedsKnownHold(t *testing.T) {
+	for name, test := range map[string]struct {
+		err   error
+		stays bool
+	}{
+		"input or output error": {syscall.EIO, true},
+		"no permission":         {fs.ErrPermission, true},
+		"no locks left":         {syscall.ENOLCK, true},
+		"no hold here":          {errors.ErrUnsupported, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := sharedStore(t, t.TempDir(), "parent")
+			require.NoError(t, store.Put(sharedKey, strings.NewReader("parent")))
+			setHoldDir(t, test.err)
+			require.NoError(t, store.Delete(sharedKey))
+			exists, err := store.Exists(t.Context(), sharedKey)
+			require.NoError(t, err)
+			require.False(t, exists)
+
+			dir := filepath.Join(store.path, "dir")
+			if !test.stays {
+				require.NoDirExists(t, dir)
+				return
+			}
+			require.DirExists(t, dir)
+			require.ErrorIs(t, removeEmptyDir(openTestRoot(t, store.path), "dir"), test.err)
+			require.DirExists(t, dir)
+		})
+	}
+}
+
+// A bucket stays when its directories cannot be asked whether somebody holds them, and
+// the error says why.
+func TestDeleteBucketNeedsKnownHold(t *testing.T) {
+	for _, dirs := range []string{"bkt", "bkt/dir"} {
+		t.Run(dirs, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, dirs), 0700))
+			buckets, err := NewBuckets(map[string]string{settingBucketRoot: dir})
+			require.NoError(t, err)
+			setHoldDir(t, syscall.EIO)
+			require.ErrorIs(t, buckets.DeleteBucket(t.Context(), "bkt"), syscall.EIO)
+			require.DirExists(t, filepath.Join(dir, dirs))
 		})
 	}
 }

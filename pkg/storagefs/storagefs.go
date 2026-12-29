@@ -239,27 +239,21 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	if err := fs.copyRenamed(oldKey, newKey); err != nil {
 		return err
 	}
-	oldStays, deleteErr := fs.deleteRenamed(oldKey)
 
-	// The metadata moves only when the old object is gone. As long as the old name
-	// holds an object, its metadata stays there and nothing is written under the
-	// new name: another writer can have replaced the copy, and the metadata under
-	// that name is then the one of its object. The same rename can be made again.
-	if oldStays {
-		return fmt.Errorf("the old name may still hold the object, and the new name may hold the copy without its metadata: %w", deleteErr)
+	// The metadata moves only when the storage has confirmed the delete. A storage
+	// can return an error for a delete that it has made, for example when the change
+	// was not recorded. Until then another writer can have replaced the copy or
+	// created the old name again, and a lookup cannot tell: the metadata under each
+	// name can be the one of its object. So both stay as they are. The copy stays
+	// too, because it can be the only one.
+	if err := fs.storage.Delete(oldKey); err != nil {
+		return fmt.Errorf("the old name may still hold the object, the new name may hold it without its metadata, and the metadata of the old name stays: %w", err)
 	}
-	stored, putErr := fs.putMovedMetadata(newpath, meta)
-
-	// After an unclear delete, another writer can create the old name again at any
-	// time, also right after the lookup. The metadata there can then be the one of
-	// its object, so it stays.
-	if deleteErr != nil {
-		return fmt.Errorf("the new name holds the object, and the metadata of the old name may be left: %w", errors.Join(deleteErr, putErr))
-	}
+	stored, err := fs.putMovedMetadata(newpath, meta)
 	if !stored {
-		return putErr
+		return err
 	}
-	return errors.Join(putErr, fs.deleteMetadata(oldpath))
+	return errors.Join(err, fs.deleteMetadata(oldpath))
 }
 
 // copyRenamed copies the object of oldKey to newKey. A storage can return an
@@ -278,21 +272,6 @@ func (fs *StorageFS) copyRenamed(oldKey, newKey string) error {
 		return fmt.Errorf("the new name may hold the copy: %w", err)
 	}
 	return nil
-}
-
-// deleteRenamed deletes oldKey after its content was copied to its new name,
-// and reports whether oldKey can still hold an object. A storage can return an
-// error for a delete that it has made, for example when the change was not
-// recorded, and another writer can create oldKey again at once. An object that
-// is found there is then not the one that was copied. So the copy is never
-// removed: it can be the only one.
-func (fs *StorageFS) deleteRenamed(oldKey string) (bool, error) {
-	err := fs.storage.Delete(oldKey)
-	if err == nil {
-		return false, nil
-	}
-	exists, checkErr := fs.storage.Exists(context.Background(), oldKey)
-	return exists || checkErr != nil, errors.Join(err, checkErr)
 }
 
 // putMovedMetadata writes meta under newpath and reports whether it is there. A

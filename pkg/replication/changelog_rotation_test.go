@@ -339,14 +339,14 @@ func TestSegmentsKeepLogBounded(t *testing.T) {
 func TestAcknowledgeAfterMoveToSegment(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", 1)
 	recordKeys(t, cl, "a") // moves lineA to the first segment
-	events, err := cl.pending("p")
+	events, err := cl.pending(t.Context(), "p")
 	require.NoError(t, err)
 	require.Len(t, events, 2)
 	other := openLog(t, path, 1)
 	recordKeys(t, other, "a", "b")
 	assert.FileExists(t, cl.segmentPath(2))
 
-	require.NoError(t, cl.acknowledge(events[1], "p"))
+	require.NoError(t, cl.acknowledge(t.Context(), events[1], "p"))
 	assert.Equal(t, []string{"a", "b"}, pendingKeys(t, cl, "p"))
 	assert.Equal(t, []string{"a", "b"}, pendingKeys(t, other, "p"))
 	assert.Equal(t, []string{"a", "a", "a", "b"}, pendingKeys(t, other, "q"))
@@ -355,7 +355,7 @@ func TestAcknowledgeAfterMoveToSegment(t *testing.T) {
 	assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "p"))
 
 	require.NoError(t, cl.Rotate())
-	require.ErrorIs(t, cl.acknowledge(events[0], "p"), errChangeEventRotated)
+	require.ErrorIs(t, cl.acknowledge(t.Context(), events[0], "p"), errChangeEventRotated)
 	assertNoTempFile(t, path)
 }
 
@@ -366,14 +366,14 @@ func TestSegmentsAfterUpgrade(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n"+lineB+"\n", 1)
 	require.NoError(t, os.WriteFile(path+".1700000000", []byte(strings.Replace(lineA, "put", "delete", 1)+"\n"), 0o600))
 	require.NoError(t, os.WriteFile(path+".seg1", []byte("another file"), 0o600))
-	events, err := cl.pending("p")
+	events, err := cl.pending(t.Context(), "p")
 	require.NoError(t, err)
 	recordKeys(t, cl, "c")
 	assertContent(t, cl.segmentPath(1), lineA+"\n"+lineB+"\n")
 
 	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
 	for _, event := range events {
-		require.NoError(t, cl.acknowledge(event, "p"))
+		require.NoError(t, cl.acknowledge(t.Context(), event, "p"))
 	}
 	assert.Equal(t, []string{"c"}, pendingKeys(t, cl, "p"))
 	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "q"))

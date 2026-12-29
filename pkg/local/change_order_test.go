@@ -115,6 +115,17 @@ func startDuring(changes *orderLog, operation string, change func() error) (wait
 	}
 }
 
+// meanwhile runs change in a goroutine of its own, as another caller does, and waits
+// until it ends.
+func meanwhile(change func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		change()
+	}()
+	<-done
+}
+
 // An object that is created again while its delete is recorded comes after the
 // delete in the change log. Otherwise a replica would lose the new object. That
 // holds also when another handle removes the empty directory in between, and for
@@ -169,8 +180,8 @@ func TestRecordedDeleteRemovesDirectory(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-// A change log can read the store and change other objects while it records a change.
-// A change of the same object waits for the record, also in a store without a change
+// A change log can read the store while it records a change, and another caller can change
+// other objects then. A change of the same object waits for the record, also in a store without a change
 // log. The delete then leaves the metadata of the object that this store has put.
 func TestChangeLogUsesStoreWhileItRecords(t *testing.T) {
 	store, other, changes := newOrderedPair(t)
@@ -181,7 +192,7 @@ func TestChangeLogUsesStoreWhileItRecords(t *testing.T) {
 		exists, err := store.Exists(context.Background(), orderedKey)
 		assert.NoError(t, err)
 		assert.False(t, exists)
-		assert.NoError(t, other.Put("reports/other", strings.NewReader(newContent)))
+		meanwhile(func() { assert.NoError(t, other.Put("reports/other", strings.NewReader(newContent))) })
 		go func() { putAgain <- other.Put(orderedKey, strings.NewReader(newContent)) }()
 		select {
 		case err := <-putAgain:
