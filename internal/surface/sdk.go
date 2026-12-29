@@ -3035,6 +3035,7 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 		Exports                         json.RawMessage
 		Scripts                         map[string]string
 		Typings, TypesVersions, Browser json.RawMessage
+		Type                            string
 	}
 	if err := json.Unmarshal([]byte(sdkRead(fsys, typescriptManifest)), &manifest); err != nil {
 		fail("%v", err)
@@ -3056,12 +3057,17 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 	if err := decoder.Decode(&exports); err != nil {
 		fail("the field exports: %v", err)
 	}
-	builds := typescriptBuilds(manifest.Scripts)
+	// Node.js loads a file in the format that the nearest package.json names.
+	scope := cmp.Or(manifest.Type, formatCommonJS)
+	if scope != formatCommonJS && scope != formatModule {
+		fail("the guard does not know the type %q of the package", scope)
+	}
+	builds, marked := typescriptBuilds(manifest.Scripts)
 	entries = map[string]string{}
-	for _, e := range []struct{ name, file, oldName, old, dir, ext string }{
-		{"types", exports.Root.Types, "types", manifest.Types, "", ".d.ts"},
-		{"import", exports.Root.Import, "module", manifest.Module, "esm", ".js"},
-		{"require", exports.Root.Require, "main", manifest.Main, "cjs", ".js"},
+	for _, e := range []struct{ name, file, oldName, old, dir, ext, format string }{
+		{"types", exports.Root.Types, "types", manifest.Types, "", ".d.ts", ""},
+		{"import", exports.Root.Import, "module", manifest.Module, typescriptModule, ".js", formatModule},
+		{"require", exports.Root.Require, "main", manifest.Main, "cjs", ".js", formatCommonJS},
 	} {
 		module := func(file string) string {
 			m := typescriptBuilt.FindStringSubmatch(file)
@@ -3073,11 +3079,25 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 				fail("the entry point %s is %q, which the field files leaves out", e.name, file)
 			}
 			source := "src/" + m[2] + ".ts"
-			written := func(settings string) bool {
-				return slices.Contains(typescriptWrites(fsys, settings, source), path.Clean(file))
+			// A later compiler run replaces what an earlier one wrote.
+			var last string
+			for _, settings := range builds {
+				if slices.Contains(typescriptWrites(fsys, settings, source), path.Clean(file)) {
+					last = settings
+				}
 			}
-			if !slices.ContainsFunc(builds, written) {
+			if last == "" {
 				fail("the entry point %s is %q, which no compiler settings of the build write: %s", e.name, file, strings.Join(builds, ", "))
+			}
+			if e.format == "" {
+				return source
+			}
+			if format := typescriptFormat(fsys, last, scope); format != e.format {
+				fail("the entry point %s is %q, which %s writes in the format %s and not %s", e.name, file, last, format, e.format)
+			}
+			// The script fix-esm.cjs names the right format in both directories.
+			if !marked && scope != e.format {
+				fail("the entry point %s is %q, which Node.js loads in the format %s and not %s", e.name, file, scope, e.format)
 			}
 			return source
 		}
@@ -3091,24 +3111,56 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 
 // typescriptBuilds returns the settings files of the compiler runs in the
 // script build. A command that the guard does not know could remove or replace
-// what the compiler wrote, so it is an error.
-func typescriptBuilds(scripts map[string]string) []string {
+// what the compiler wrote, so it is an error. marked says that the build ends
+// with the script that writes a package.json with the module format into the
+// directory of each build. That script also completes the paths of the imports,
+// so no compiler run can follow it.
+func typescriptBuilds(scripts map[string]string) (builds []string, marked bool) {
 	fail := func(format string, args ...any) { sdkFail(typescriptManifest, 0, format, args...) }
 	if scripts["postbuild"] != "" {
 		fail("the script postbuild can change the files of the build")
 	}
-	var builds []string
 	for command := range strings.SplitSeq(scripts["build"], "&&") {
 		words := strings.Fields(command)
 		switch command = strings.Join(words, " "); {
-		case len(words) == 3 && strings.HasPrefix(command, "tsc -p "):
+		case len(words) == 3 && strings.HasPrefix(command, "tsc -p ") && !marked:
 			builds = append(builds, words[2])
-		case command == "npm run clean:dist" && builds == nil, command == "node scripts/fix-esm.cjs":
+		case command == "npm run clean:dist" && builds == nil && !marked:
+		case command == "node scripts/fix-esm.cjs":
+			marked = true
 		default:
 			fail("the guard does not know the command %q at its place in the script build", command)
 		}
 	}
-	return builds
+	return builds, marked
+}
+
+// The module formats of a JavaScript file, by their names in the field type of
+// a package.json.
+const (
+	formatCommonJS = "commonjs"
+	formatModule   = "module"
+)
+
+// typescriptFormat returns the module format in which the compiler writes the
+// JavaScript files with the settings in file. scope is the format that the
+// package.json names, which some values of the option module follow.
+func typescriptFormat(fsys fs.FS, file, scope string) string {
+	var module string
+	readTypescriptSettings(fsys, file).read(file, optionModule, &module)
+	switch strings.ToLower(module) {
+	case formatCommonJS:
+		return formatCommonJS
+	case "es6", "es2015", "es2020", "es2022", "esnext":
+		return formatModule
+	case "node16", "node18", "node20", "nodenext":
+		return scope
+	case "":
+		sdkFail(file, 0, "the compiler option %s is missing", optionModule)
+	default:
+		sdkFail(file, 0, "the guard does not know the value %q of the compiler option %s", module, optionModule)
+	}
+	return ""
 }
 
 // typescriptSettings is what a settings file of the compiler says together
@@ -3122,16 +3174,17 @@ type typescriptSettings struct {
 // paths in it start at the root of the package.
 var typescriptSettingsFile = regexp.MustCompile(`^(?:\./)?[\w.-]+\.json$`)
 
-// typescriptNeutral holds the options that do not decide which files the
-// compiler writes.
+// typescriptNeutral holds the options that decide neither which files the
+// compiler writes nor their module format.
 var typescriptNeutral = []string{
-	"target", "module", "lib", "declarationMap", "sourceMap", "strict", "noImplicitAny", "strictNullChecks",
+	"target", "lib", "declarationMap", "sourceMap", "strict", "noImplicitAny", "strictNullChecks",
 	"strictFunctionTypes", "strictBindCallApply", "strictPropertyInitialization", "noImplicitThis", "alwaysStrict",
 	"noUnusedLocals", "noUnusedParameters", "noImplicitReturns", "noFallthroughCasesInSwitch", "esModuleInterop",
 	"skipLibCheck", "forceConsistentCasingInFileNames", "resolveJsonModule", "moduleResolution",
 }
 
-// The options that decide which files the compiler writes.
+// The options that decide which files the compiler writes, and in which module
+// format.
 const (
 	optionDeclaration     = "declaration"
 	optionDeclarationOnly = "emitDeclarationOnly"
@@ -3139,10 +3192,12 @@ const (
 	optionDeclarationDir  = "declarationDir"
 	optionOutDir          = "outDir"
 	optionRootDir         = "rootDir"
+	optionModule          = formatModule
 )
 
 var typescriptOutput = []string{
 	optionDeclaration, optionDeclarationOnly, optionNoEmit, optionDeclarationDir, optionOutDir, optionRootDir,
+	optionModule,
 }
 
 // readTypescriptSettings reads a settings file. An option replaces the same
