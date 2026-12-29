@@ -22,6 +22,7 @@
 - Python SDK: `make surface-check` records what an imported name in a public annotation, base class or default value stands for, so another import behind the same name counts as a change of the API (#325)
 - Rust SDK: `make surface-check` records the methods and traits that a private inline module gives to a public type (#325)
 - Rust SDK: `make surface-check` records the constructors and settings of the generated gRPC client, and the versions of the crates that generate it (#325)
+api: the test of the C# SDK writes each type with its namespace and follows `using` lines and aliases. Another type behind the same short name is refused as an incompatible change (#325)
 - TypeScript SDK: a unit test builds the package and loads it with `import` and with `require` (#325)
 
 ### Changed
