@@ -129,6 +129,16 @@ func TestQUICClient_List_Page(t *testing.T) {
 	}
 }
 
+func TestQUICClient_FieldMissing(t *testing.T) {
+	answers := append([]answerCase{
+		{"Health", `{"status":"healthy"}`, "without the field protocol"},
+		{"Health", `{"status":"healthy","protocol":"h3"}`, ""},
+		{"List", `{"objects":[null],"truncated":false}`, "has no key"},
+		{"List", `{"objects":[{"metadata":{"size":1}}],"truncated":false}`, "has no key"},
+	}, fieldAnswers...)
+	checkAnswers(t, fieldCalls, answers, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
+}
+
 func TestQUICClient_ReplicationFieldMissing(t *testing.T) {
 	checkAnswers(t, replicationCalls, replicationAnswers, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
 }

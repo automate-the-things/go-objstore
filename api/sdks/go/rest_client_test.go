@@ -152,6 +152,39 @@ type answerCase struct{ call, body, want string }
 
 // replicationAnswers has answers with and without the fields that a REST or QUIC
 // server always sends for the calls of replicationCalls.
+// fieldCalls are the other calls that return an answer with fields.
+var fieldCalls = map[string]func(context.Context, Client) error{
+	"Health": func(ctx context.Context, c Client) error {
+		_, err := c.Health(ctx)
+		return err
+	},
+	"ApplyPolicies": func(ctx context.Context, c Client) error {
+		_, err := c.ApplyPolicies(ctx)
+		return err
+	},
+	"GetReplicationStatus": func(ctx context.Context, c Client) error {
+		_, err := c.GetReplicationStatus(ctx, "r")
+		return err
+	},
+	"List": func(ctx context.Context, c Client) error {
+		_, err := c.List(ctx, nil)
+		return err
+	},
+}
+
+var fieldAnswers = []answerCase{
+	{"Health", `{}`, "without the field status"},
+	{"Health", `{"status":null}`, "without the field status"},
+	{"ApplyPolicies", `{}`, "without the field policies_count"},
+	{"ApplyPolicies", `{"policies_count":1}`, "without the field objects_processed"},
+	{"ApplyPolicies", `{"policies_count":0,"objects_processed":0}`, ""},
+	{"GetReplicationStatus", `{}`, "without the field policy_id"},
+	{"GetReplicationStatus", `{"policy_id":"r","source_backend":"local","destination_backend":"s3","average_sync_duration":"0s"}`, "without the field total_objects_synced"},
+	{"GetReplicationStatus", `{"policy_id":"r","source_backend":"local","destination_backend":"s3","total_objects_synced":0,"average_sync_duration":"0s"}`, ""},
+	{"List", `{"objects":[],"truncated":false}`, ""},
+	{"List", `{"objects":[{"key":"k","size":0}],"truncated":false}`, ""},
+}
+
 var replicationAnswers = []answerCase{
 	{"GetReplicationPolicies", `{"count":0}`, "without a policy list"},
 	{"GetReplicationPolicies", `{"policies":null,"count":0}`, "without a policy list"},
@@ -182,6 +215,16 @@ func checkAnswers(t *testing.T, calls map[string]func(context.Context, Client) e
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestRESTClient_FieldMissing(t *testing.T) {
+	answers := append([]answerCase{
+		{"Health", `{"status":"healthy"}`, ""},
+		{"List", `{"objects":[null],"truncated":false}`, "without the field key"},
+		{"List", `{"objects":[{"size":1}],"truncated":false}`, "without the field key"},
+		{"List", `{"objects":[{"key":"k"}],"truncated":false}`, "without the field size"},
+	}, fieldAnswers...)
+	checkAnswers(t, fieldCalls, answers, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
 }
 
 func TestRESTClient_ReplicationFieldMissing(t *testing.T) {

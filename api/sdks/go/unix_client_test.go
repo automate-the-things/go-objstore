@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -796,6 +797,7 @@ func TestUnixClient_GetReplicationPolicies(t *testing.T) {
 		return []map[string]any{
 			{
 				"id":               "rp1",
+				"source_prefix":    "",
 				"destination_type": "s3",
 				"enabled":          true,
 				"replication_mode": "transparent",
@@ -819,6 +821,7 @@ func TestUnixClient_GetReplicationPolicy(t *testing.T) {
 		assert.Equal(t, "get_replication_policy", method)
 		return map[string]any{
 			"id":               "rp1",
+			"source_prefix":    "",
 			"destination_type": "s3",
 			"enabled":          true,
 			"replication_mode": "opaque",
@@ -832,6 +835,113 @@ func TestUnixClient_GetReplicationPolicy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "rp1", policy.ID)
 	assert.Equal(t, ReplicationModeOpaque, policy.ReplicationMode)
+}
+
+func TestUnixClient_FieldMissing(t *testing.T) {
+	policy := map[string]any{"id": "p", "source_prefix": "", "destination_type": "s3", "enabled": false}
+	inPolicies := func(v map[string]any) any { return []any{v} }
+	for name, tc := range map[string]struct {
+		full map[string]any
+		wrap func(map[string]any) any
+		call func(context.Context, *UnixClient) error
+	}{
+		"Get": {
+			full: map[string]any{"data": ""},
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.Get(ctx, "k"); return err },
+		},
+		"Health": {
+			full: map[string]any{"status": "healthy", "version": ""},
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.Health(ctx); return err },
+		},
+		"List": {
+			full: map[string]any{"key": "k", "size": 0, "last_modified": ""},
+			wrap: func(v map[string]any) any { return map[string]any{"objects": []any{v}, "is_truncated": false} },
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.List(ctx, nil); return err },
+		},
+		"ApplyPolicies": {
+			full: map[string]any{"policies_count": 0, "objects_processed": 0},
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.ApplyPolicies(ctx); return err },
+		},
+		"GetPolicies": {
+			full: map[string]any{"after_days": 0},
+			wrap: func(v map[string]any) any {
+				v = maps.Clone(v)
+				v["id"], v["action"] = "p", "delete"
+				return []any{v}
+			},
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.GetPolicies(ctx, ""); return err },
+		},
+		"GetReplicationPolicies": {
+			full: policy,
+			wrap: inPolicies,
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.GetReplicationPolicies(ctx); return err },
+		},
+		"GetReplicationPolicy": {
+			full: policy,
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.GetReplicationPolicy(ctx, "p"); return err },
+		},
+		"TriggerReplication": {
+			full: map[string]any{"objects_synced": 0, "objects_failed": 0, "bytes_transferred": 0},
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.TriggerReplication(ctx, nil); return err },
+		},
+		"GetReplicationStatus": {
+			full: map[string]any{"policy_id": "p", "objects_synced": 0, "objects_failed": 0},
+			call: func(ctx context.Context, c *UnixClient) error { _, err := c.GetReplicationStatus(ctx, "p"); return err },
+		},
+	} {
+		check := func(t *testing.T, value map[string]any) error {
+			t.Helper()
+			var result any = value
+			if tc.wrap != nil {
+				result = tc.wrap(value)
+			}
+			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) { return result, nil })
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+			return tc.call(t.Context(), client)
+		}
+
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, check(t, tc.full))
+			for field := range tc.full {
+				value := maps.Clone(tc.full)
+				value[field] = nil
+				err := check(t, value)
+				require.ErrorIs(t, err, ErrOperationFailed, "null %s", field)
+				require.ErrorContains(t, err, "without the field "+field)
+
+				delete(value, field)
+				err = check(t, value)
+				require.ErrorIs(t, err, ErrOperationFailed, "no %s", field)
+				require.ErrorContains(t, err, "without the field "+field)
+			}
+		})
+	}
+}
+
+func TestUnixClient_EmptyAnswers(t *testing.T) {
+	_, sockPath := newUnixTestServer(t, func(method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case "get":
+			return map[string]any{"data": "", "metadata": nil}, nil
+		case "list":
+			return map[string]any{"objects": []any{}, "is_truncated": false}, nil
+		default:
+			return []any{}, nil
+		}
+	})
+	client := newUnixClientForTest(t, sockPath)
+	defer client.Close()
+
+	got, err := client.Get(t.Context(), "empty")
+	require.NoError(t, err)
+	assert.Empty(t, got.Data)
+	list, err := client.List(t.Context(), nil)
+	require.NoError(t, err)
+	assert.Empty(t, list.Objects)
+	policies, err := client.GetReplicationPolicies(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, policies)
 }
 
 // TestUnixClient_TriggerReplication exercises trigger_replication and pins the
@@ -1120,7 +1230,7 @@ func newStalledUnixServer(t *testing.T) (sockPath string, entered <-chan struct{
 		case "get_policies":
 			return []any{}, nil
 		default:
-			return map[string]any{"status": "healthy"}, nil
+			return map[string]any{"status": "healthy", "version": "1.0.0"}, nil
 		}
 	})
 	return sockPath, arrived, release
@@ -1290,7 +1400,7 @@ func TestUnixClient_EndedContextSendsNothing(t *testing.T) {
 	var requests atomic.Int64
 	_, sockPath := newUnixTestServer(t, func(_ string, _ json.RawMessage) (any, error) {
 		requests.Add(1)
-		return map[string]any{"status": "healthy"}, nil
+		return map[string]any{"status": "healthy", "version": "1.0.0"}, nil
 	})
 	client := newUnixClientForTest(t, sockPath)
 	defer client.Close()
@@ -1366,7 +1476,7 @@ func TestUnixClient_CloseEndsDial(t *testing.T) {
 			var requests atomic.Int64
 			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) {
 				requests.Add(1)
-				return map[string]any{"status": "healthy"}, nil
+				return map[string]any{"status": "healthy", "version": "1.0.0"}, nil
 			})
 			client := newUnixClientForTest(t, sockPath)
 			client.dropConn()

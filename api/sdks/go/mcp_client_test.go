@@ -875,6 +875,21 @@ func TestMCPClient_FieldMissing(t *testing.T) {
 	}
 }
 
+func TestMCPClient_List_EntryWithoutKey(t *testing.T) {
+	for _, keys := range []string{`[""]`, `[null]`} {
+		t.Run(keys, func(t *testing.T) {
+			srv := httptest.NewServer(mcpTestHandler(t, "objstore_list", `{"keys":`+keys+`,"count":1,"truncated":false}`, ""))
+			defer srv.Close()
+			client := newMCPClientForTest(t, srv.URL)
+			defer client.Close()
+
+			_, err := client.List(t.Context(), nil)
+			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, "entry 0 of the object list has no key")
+		})
+	}
+}
+
 // TestMCPClient_Get_EmptyObject reads an object of size 0.
 func TestMCPClient_Get_EmptyObject(t *testing.T) {
 	srv := httptest.NewServer(mcpTestHandler(t, "objstore_get", `{"success":true,"key":"k","size":0,"data":""}`, ""))

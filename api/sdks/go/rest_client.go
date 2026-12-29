@@ -266,10 +266,10 @@ func (c *RESTClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	}
 
 	var result struct {
-		Objects        []restObjectInfo `json:"objects"`
-		CommonPrefixes []string         `json:"common_prefixes,omitempty"`
-		NextToken      string           `json:"next_token,omitempty"`
-		Truncated      *bool            `json:"truncated"`
+		Objects        []restListEntry `json:"objects"`
+		CommonPrefixes []string        `json:"common_prefixes,omitempty"`
+		NextToken      string          `json:"next_token,omitempty"`
+		Truncated      *bool           `json:"truncated"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -425,7 +425,7 @@ func (c *RESTClient) Health(ctx context.Context) (*HealthStatus, error) {
 		Version string `json:"version,omitempty"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeBodyFields(resp.Body, &result, "health answer", "status"); err != nil {
 		return nil, err
 	}
 
@@ -519,6 +519,24 @@ func decodeFields(raw []byte, dest any, what string, names ...string) error {
 		}
 	}
 	return json.Unmarshal(raw, dest)
+}
+
+// decodeBodyFields is decodeFields for the body of an HTTP answer.
+func decodeBodyFields(body io.Reader, dest any, what string, names ...string) error {
+	var raw json.RawMessage
+	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		return err
+	}
+	return decodeFields(raw, dest, what, names...)
+}
+
+// checkListKey reports an error for entry i of an object list when it has no key, as
+// a null entry has none.
+func checkListKey(i int, key string) error {
+	if key == "" {
+		return fmt.Errorf("%w: entry %d of the object list has no key", ErrOperationFailed, i)
+	}
+	return nil
 }
 
 // syncAnswer is the answer to a replication trigger over REST, QUIC or MCP.
@@ -669,7 +687,7 @@ func (c *RESTClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		ObjectsProcessed int32  `json:"objects_processed"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeBodyFields(resp.Body, &result, "apply policies answer", "policies_count", "objects_processed"); err != nil {
 		return nil, err
 	}
 
@@ -834,7 +852,8 @@ func (c *RESTClient) GetReplicationStatus(ctx context.Context, policyID string) 
 		SyncCount           int64  `json:"sync_count"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeBodyFields(resp.Body, &result, "replication status answer",
+		"policy_id", "total_objects_synced", "average_sync_duration"); err != nil {
 		return nil, err
 	}
 
@@ -986,6 +1005,14 @@ type restObjectInfo struct {
 	Modified string            `json:"modified,omitempty"`
 	ETag     string            `json:"etag,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// restListEntry is an object in a list answer.
+type restListEntry restObjectInfo
+
+// UnmarshalJSON decodes a list entry and fails when it has no key or no size.
+func (e *restListEntry) UnmarshalJSON(raw []byte) error {
+	return decodeFields(raw, (*restObjectInfo)(e), "list entry", "key", "size")
 }
 
 // restReplicationPolicy matches the REST API's ReplicationPolicyResponse schema.
