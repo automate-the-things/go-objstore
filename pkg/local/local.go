@@ -434,6 +434,12 @@ func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (c
 		var err error
 		file, err = lfs.root.OpenFile(name, flag, perm)
 		release()
+		if err == nil && flag&os.O_CREATE != 0 {
+			if err := flushNames(lfs.root, filepath.Dir(name)); err != nil {
+				_ = file.Close()
+				return nil, err
+			}
+		}
 		if err == nil {
 			break
 		}
@@ -1929,7 +1935,8 @@ func mkdirTemp(root *os.Root, dir string) (string, error) {
 }
 
 // createObjectTemp creates the temp file for a write to dir and returns it
-// with its name. With makeDirs it also creates dir. mu is held from the mkdir
+// with its name. With makeDirs it also creates dir, and the names of dir and of the
+// directories above it are durable when it returns. mu is held from the mkdir
 // until the temp file exists, and a file in dir keeps a remove from pruning
 // it, so within one store no prune can land in that window.
 //
@@ -1949,6 +1956,13 @@ func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool
 		}
 		tmp, name, err := createTemp(root, dir)
 		release()
+		if err == nil && makeDirs {
+			if err := flushNames(root, dir); err != nil {
+				_ = tmp.Close()
+				_ = root.Remove(name)
+				return nil, "", err
+			}
+		}
 		if err == nil || !makeDirs || !errors.Is(err, fs.ErrNotExist) || attempt == pruneRetryAttempts {
 			return tmp, name, err
 		}
@@ -1973,6 +1987,7 @@ const pruneRetryAttempts = 100
 // It flushes the parent of each directory that it creates, so that the new
 // names are durable. No other call in the process sees a directory before that: it
 // waits, and when the flush fails, the directory is gone and it makes its own.
+// Another process does not wait, so a writer calls flushNames when its file is there.
 func mkdirAllPruneSafe(root *os.Root, dir string) error {
 	if dir == "." || dir == "" {
 		return nil
@@ -2000,8 +2015,8 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 }
 
 // dirsInCreation is held for writing while directories are created and their names
-// are flushed, so a directory that is found under the read side is durable. Like
-// the object locks it belongs to the process, because two roots can overlap.
+// are flushed, so a directory that is found under the read side is durable, unless
+// another process creates it. Like the object locks it belongs to the process, because two roots can overlap.
 var dirsInCreation sync.RWMutex
 
 // flushParent flushes the directory that holds a new directory. Tests replace it.
@@ -2028,7 +2043,7 @@ func createDir(root *os.Root, dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := flushParent(root, parent); err != nil {
+	if err := flushName(root, dir, true); err != nil {
 		_ = root.Remove(dir)
 		return err
 	}
