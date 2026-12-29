@@ -385,7 +385,9 @@ func (s *Syncer) Close() error {
 // A delete of an object that the destination does not have counts as applied.
 // Only the changes under the source prefix of the policy are applied. Any other one
 // is marked as processed by the policy, so that it does not hold up the rotation of
-// the change log, and no counter of the result includes it.
+// the change log, and no counter of the result includes it. A source prefix that the
+// local backend refuses to list fails the sync, as it fails SyncAll, and every change
+// stays pending.
 // Syncs of one policy on the same JSONLChangeLog file take turns, also those of other
 // processes, because a change that is applied after a later one would undo it. A sync
 // waits for its turn until the context ends. Writers do not wait for a sync. With any
@@ -398,6 +400,12 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	startTime := time.Now()
 	result := &common.SyncResult{
 		PolicyID: s.policy.ID,
+	}
+
+	// A prefix that the source refuses covers no change, so nothing is read or
+	// acknowledged under it
+	if err := s.validateSourcePrefix(ctx); err != nil {
+		return nil, fmt.Errorf("change detection failed: %w", err)
 	}
 
 	// One sync of the policy at a time, from here to the last acknowledgement
@@ -512,6 +520,27 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		adapters.Field{Key: "duration", Value: result.Duration.String()})
 
 	return result, nil
+}
+
+// validateSourcePrefix returns the error with which a local source refuses to list the
+// source prefix of the policy. Without this check every change would be outside such a
+// prefix and would be acknowledged.
+func (s *Syncer) validateSourcePrefix(ctx context.Context) error {
+	prefix := s.policy.SourcePrefix
+	if s.policy.SourceBackend != backendLocal || prefix == "" {
+		return nil
+	}
+	if err := common.ValidateKey(prefix); err != nil {
+		return err
+	}
+	// The store refuses further names, such as the file of its lifecycle policies. It
+	// checks a key as it checks a prefix, and Exists does not walk the store.
+	_, err := s.source.Exists(ctx, prefix)
+	var refused *common.ValidationError
+	if errors.As(err, &refused) {
+		return err
+	}
+	return nil
 }
 
 // validateRecordedKey returns an error for a key in the change log that the source cannot
