@@ -265,6 +265,10 @@ func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc)
 		"synced of null":       {`{"message":"queued","data":{"synced":null,"duration":1.5}}`, &SyncResult{PolicyID: "r"}},
 		"synced, bad count":    {`{"message":"replication triggered","data":{"synced":3,"failed":"1"}}`, nil},
 		"synced out of range":  {`{"message":"replication triggered","data":{"synced":3000000000}}`, nil},
+		"synced over 64 bits":  {`{"message":"replication triggered","data":{"synced":9223372036854775808}}`, nil},
+		"synced under 64 bits": {`{"message":"replication triggered","data":{"synced":-9223372036854775809}}`, nil},
+		"synced of a fraction": {`{"message":"queued","data":{"synced":3.5,"duration":1.5}}`, &SyncResult{PolicyID: "r"}},
+		"synced, an exponent":  {`{"message":"queued","data":{"synced":3e2,"duration":1.5}}`, &SyncResult{PolicyID: "r"}},
 		"result with a string": {`{"message":"replication triggered","result":{"policy_id":"r","synced":"3","duration":"2s"}}`, nil},
 		"data of a string":     {`{"message":"replication triggered","data":"3"}`, nil},
 	} {
