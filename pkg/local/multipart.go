@@ -442,19 +442,10 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	}
 
 	md := multipart.CloneMetadata(rec.Metadata)
-	recorded, err := l.replaceObject(root, key, md, enc, func(w io.Writer) error {
+	err = l.replaceObject(root, key, md, enc, func(w io.Writer) error {
 		_, werr := io.Copy(w, in)
 		return werr
 	})
-	if recorded != "" {
-		err = l.recordChange(err, ChangeEvent{
-			Key:       recorded,
-			Operation: "put",
-			Timestamp: time.Now(),
-			ETag:      md.ETag,
-			Size:      md.Size,
-		})
-	}
 	if err != nil {
 		// The upload stays, so that the caller can complete it again.
 		return err
