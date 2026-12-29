@@ -19,12 +19,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -194,4 +196,156 @@ func TestListedKeyOfHardLink(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, key, got)
 	}
+}
+
+// normalizingDisk presents the files of a directory as a disk that respects case
+// and takes the Unicode forms of a name for one name. It lists the stored form, or
+// the decomposed one when decomposes is set.
+type normalizingDisk struct {
+	fs.FS
+	decomposes bool
+}
+
+type decomposedEntry struct{ fs.DirEntry }
+
+func (e decomposedEntry) Name() string { return norm.NFD.String(e.DirEntry.Name()) }
+
+// stored returns the name that the test disk has for a name in any Unicode form.
+func (d normalizingDisk) stored(name string) (string, error) {
+	found := "."
+	if name == found {
+		return found, nil
+	}
+	for base := range strings.SplitSeq(name, "/") {
+		entries, err := fs.ReadDir(d.FS, found)
+		if err != nil {
+			return "", err
+		}
+		i := slices.IndexFunc(entries, func(entry fs.DirEntry) bool {
+			return norm.NFD.String(entry.Name()) == norm.NFD.String(base)
+		})
+		if i < 0 {
+			return "", fs.ErrNotExist
+		}
+		found = path.Join(found, entries[i].Name())
+	}
+	return found, nil
+}
+
+func (d normalizingDisk) Lstat(name string) (fs.FileInfo, error) {
+	stored, err := d.stored(name)
+	if err != nil {
+		return nil, err
+	}
+	return fs.Lstat(d.FS, stored)
+}
+
+func (d normalizingDisk) ReadLink(name string) (string, error) {
+	stored, err := d.stored(name)
+	if err != nil {
+		return "", err
+	}
+	return fs.ReadLink(d.FS, stored)
+}
+
+func (d normalizingDisk) ReadDir(name string) ([]fs.DirEntry, error) {
+	stored, err := d.stored(name)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(d.FS, stored)
+	if d.decomposes {
+		for i, entry := range entries {
+			entries[i] = decomposedEntry{entry}
+		}
+	}
+	return entries, err
+}
+
+const (
+	hangul           = "\uac00"       // composed
+	hangulDecomposed = "\u1100\u1161" // the same syllable
+	ideograph        = "\u8c48"
+	ideographAlias   = "\uf900" // the compatibility form of ideograph
+	accented         = "\u00e9"
+	accentedParts    = "e\u0301"
+	accentedUpper    = "E\u0301"
+)
+
+// The change log has the name of the disk for a key in another Unicode form, also
+// when the name has no letter with two cases.
+func TestChangeLogRecordsListedUnicodeForm(t *testing.T) {
+	store, changes := newFoldingStore(t, nil)
+	store.names = func(root *os.Root) fs.FS { return normalizingDisk{FS: root.FS(), decomposes: true} }
+
+	require.NoError(t, store.Put(hangul+"/1", strings.NewReader("put")))
+	require.NoError(t, store.Delete(hangul+"/1"))
+
+	var recorded []string
+	for _, event := range changes.getEvents() {
+		recorded = append(recorded, event.Operation+" "+event.Key)
+	}
+	assert.Equal(t, []string{"put " + hangulDecomposed + "/1", "delete " + hangulDecomposed + "/1"}, recorded)
+}
+
+// storeFiles creates empty files below a new directory and returns the directory.
+func storeFiles(t *testing.T, names ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range names {
+		target := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o750))
+		require.NoError(t, os.WriteFile(target, nil, 0o600))
+	}
+	return dir
+}
+
+func TestListedKeyInUnicodeForms(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		stored, key, want string
+	}{
+		{"a composed key", hangulDecomposed + "/1", hangul + "/1", hangulDecomposed + "/1"},
+		{"a decomposed key", hangul + "/1", hangulDecomposed + "/1", hangul + "/1"},
+		{"a letter with two cases", accentedParts, accented, accentedParts},
+		{"a mixed name", hangul + hangulDecomposed, hangul + hangul, hangul + hangulDecomposed},
+		{"a letter with two encodings", ideographAlias, ideograph, ideographAlias},
+		{"the listed name", hangul, hangul, hangul},
+		{"another case is another name", accentedParts, "\u00c9", "\u00c9"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			disk := normalizingDisk{FS: openTestRoot(t, storeFiles(t, test.stored)).FS()}
+			got, err := listedKey(disk, test.key)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+// Of two links to one file, the one that differs only in its Unicode form is the
+// listed name.
+func TestListedKeyPrefersUnicodeForm(t *testing.T) {
+	dir := storeFiles(t, accentedUpper)
+	if err := os.Link(filepath.Join(dir, accentedUpper), filepath.Join(dir, accentedParts)); err != nil {
+		t.Skipf("no second link: %v", err)
+	}
+	got, err := listedKey(normalizingDisk{FS: openTestRoot(t, dir).FS()}, accented)
+	require.NoError(t, err)
+	assert.Equal(t, accentedParts, got)
+}
+
+// A disk that keeps the Unicode forms apart is not read, and a name that is too
+// long in another form keeps its spelling.
+func TestListedKeyKeepsUnicodeForm(t *testing.T) {
+	disk := respectingDisk{fstest.MapFS{hangul + "/1": {}, hangulDecomposed + "/1": {}, ideograph + "/1": {}}}
+	for _, key := range []string{hangul + "/1", hangulDecomposed + "/1", ideograph + "/1"} {
+		got, err := listedKey(disk, key)
+		require.NoError(t, err)
+		assert.Equal(t, key, got)
+	}
+
+	long := strings.Repeat(hangul, 80)
+	got, err := listedKey(openTestRoot(t, storeFiles(t, long)).FS(), long)
+	require.NoError(t, err)
+	assert.Equal(t, long, got)
 }
