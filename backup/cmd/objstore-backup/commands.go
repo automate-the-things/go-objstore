@@ -13,9 +13,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/prune"
@@ -614,31 +611,21 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 	return exitOK
 }
 
-// openPruner opens the repository under prefix to prune it. It fails when a
-// lifecycle policy of the server covers the repository. The policies are read
-// before the open, because one can have removed the config or the keys: the error
-// of an open that fails then holds the one of the policies too. When the server did
-// not answer the check in time, openPruner fails without the open: ctx can have no
-// deadline, and the reads of the open would wait for the same server.
+// openPruner opens the repository under prefix to prune it. It first reads the
+// lifecycle policies of the server, and when one covers the repository, or they
+// cannot be read, it fails with that error and does not open the repository: ctx can
+// have no deadline, and the reads of the open could wait for ever. A policy that
+// covers the repository can have removed the config or the keys, which only the open
+// would show, so the error says that it can.
 func openPruner(ctx context.Context, st store.PruneStore, prefix string, p *keyseam.PassphraseProvider) (*prune.Pruner, error) {
-	perr := prune.CheckServerPolicies(ctx, st, prefix)
-	if timedOut(perr) {
-		return nil, perr
+	err := prune.CheckServerPolicies(ctx, st, prefix)
+	if errors.Is(err, prune.ErrServerPolicy) {
+		return nil, fmt.Errorf("%w; such a policy can already have removed the config or the keys of the repository", err)
 	}
-	pr, err := prune.Open(ctx, st, prefix, p)
 	if err != nil {
-		return nil, errors.Join(err, perr)
+		return nil, err
 	}
-	if perr != nil {
-		return nil, errors.Join(perr, pr.Close())
-	}
-	return pr, nil
-}
-
-// timedOut reports whether err is that of a request that ended at its deadline. Over
-// gRPC the client returns a status, which does not match context.DeadlineExceeded.
-func timedOut(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded
+	return prune.Open(ctx, st, prefix, p)
 }
 
 func checkPolicy(pol prune.Policy, grace time.Duration) error {
