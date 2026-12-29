@@ -239,7 +239,7 @@ func (e *env) pruneOnce(ctx context.Context, cfg *serviceConfig, log *slog.Logge
 	if err != nil {
 		return err
 	}
-	pr, err := prune.Open(ctx, st, cfg.repo.repo, s.provider)
+	pr, err := openPruner(ctx, st, cfg.repo.repo, s.provider)
 	if err != nil {
 		return errors.Join(err, s.close())
 	}
