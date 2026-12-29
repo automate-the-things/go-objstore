@@ -435,9 +435,9 @@ func syncFactories(
 
 	backend, source, dest = factories.orNoop()
 	if policy.Encryption != nil {
-		backend = requireEncrypter(backend, policy.Encryption.Backend)
-		source = requireEncrypter(source, policy.Encryption.Source)
-		dest = requireEncrypter(dest, policy.Encryption.Destination)
+		backend = requireEncrypter(backend, policy.Encryption.Backend, policy.ID, sideBackend)
+		source = requireEncrypter(source, policy.Encryption.Source, policy.ID, string(SourceSide))
+		dest = requireEncrypter(dest, policy.Encryption.Destination, policy.ID, string(DestinationSide))
 	}
 	return backend, source, dest, nil
 }
@@ -466,7 +466,7 @@ func checkPolicyEncryption(policy *common.ReplicationPolicy, factories policyFac
 		factory common.EncrypterFactory
 		unused  string
 	}{
-		{"backend", policy.Encryption.Backend, factories.backend, backendUnused},
+		{sideBackend, policy.Encryption.Backend, factories.backend, backendUnused},
 		{string(SourceSide), policy.Encryption.Source, factories.source, dekUnused},
 		{string(DestinationSide), policy.Encryption.Destination, factories.dest, dekUnused},
 	} {
@@ -498,10 +498,10 @@ func unusableKey(config *common.EncryptionConfig, factory common.EncrypterFactor
 	}
 	encrypter, err := pinKey(factory, config).GetEncrypter("")
 	if err != nil {
-		return "its key cannot be resolved", err
+		return reasonKeyUnresolved, err
 	}
 	if encrypter == nil {
-		return "its key cannot be resolved", nil
+		return reasonKeyUnresolved, nil
 	}
 	if encrypter.Algorithm() == algorithmNone {
 		return "its encrypter does not encrypt", nil
@@ -509,8 +509,14 @@ func unusableKey(config *common.EncryptionConfig, factory common.EncrypterFactor
 	return "", nil
 }
 
+// sideBackend names the at-rest layer in an error, next to SourceSide and DestinationSide.
+const sideBackend = "backend"
+
+// reasonKeyUnresolved is the reason for a lookup that yields no encrypter.
+const reasonKeyUnresolved = "its key cannot be resolved"
+
 // encryptionRefusedError reports a policy whose enabled encryption would not
-// be done. The text leaves out the error of the encrypter factory, which is
+// be done, before a sync or for one of its objects. The text leaves out the error of the encrypter factory, which is
 // application code and could name key material; errors.Is still finds it.
 type encryptionRefusedError struct {
 	policyID string
@@ -578,15 +584,18 @@ var errKeyLost = errors.New("the encrypter factory of an enabled encryption yiel
 // the one before the sync.
 type requiredFactory struct {
 	*pinnedKeyFactory // its key is the one for writing
+	policyID, side    string
 }
 
-// GetEncrypter returns an error instead of no encrypter. For the default key, which
+// GetEncrypter returns an error instead of no encrypter. The text of an error leaves out
+// the one of the wrapped factory, as the check before the sync does, because it reaches
+// the result and the logs of the sync. For the default key, which
 // is the one for writing, an encrypter that does not encrypt is an error too. An
 // object that was written with another key stays readable.
 func (f *requiredFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
 	encrypter, err := f.pinnedKeyFactory.GetEncrypter(keyID)
 	if err != nil {
-		return nil, err
+		return nil, &encryptionRefusedError{policyID: f.policyID, side: f.side, reason: reasonKeyUnresolved, cause: err}
 	}
 	if encrypter == nil {
 		return nil, errKeyLost
@@ -598,12 +607,15 @@ func (f *requiredFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
 }
 
 // requireEncrypter returns factory with the key of config as its default key. When
-// config is enabled, each lookup of the factory has to yield an encrypter.
-func requireEncrypter(factory common.EncrypterFactory, config *common.EncryptionConfig) common.EncrypterFactory {
+// config is enabled, each lookup of the factory has to yield an encrypter. An error of a
+// lookup names the policy and the side.
+func requireEncrypter(
+	factory common.EncrypterFactory, config *common.EncryptionConfig, policyID, side string,
+) common.EncrypterFactory {
 	if config == nil || !config.Enabled {
 		return factory
 	}
-	return &requiredFactory{pinKey(factory, config)}
+	return &requiredFactory{pinnedKeyFactory: pinKey(factory, config), policyID: policyID, side: side}
 }
 
 // getOrCreateMetrics returns existing metrics or creates new ones for a policy.
