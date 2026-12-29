@@ -430,9 +430,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // RemovePolicy removes a lifecycle policy by updating GCS bucket lifecycle rules.
 // GCS lifecycle rules carry no identifiers, so the id must follow the
 // "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
-// identified rule is removed. When it is one that AddPolicy writes, each further
-// such rule for the same prefix and age is removed with it. An id that does not
-// resolve to an existing rule yields an error wrapping common.ErrPolicyNotFound.
+// identified rule is removed and every other rule stays, also one with the same
+// prefix and age. An id that does not resolve to an existing rule yields an error
+// wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
@@ -458,21 +458,9 @@ func (g *GCS) RemovePolicy(id string) error {
 		return fmt.Errorf("%w: %s", common.ErrPolicyNotFound, id)
 	}
 
-	// Remove the resolved rule. AddPolicy replaces the rules that it wrote for
-	// one prefix and age together, so they are removed together as well. No other
-	// rule has a duplicate: one with the same condition is managed separately.
-	selected := &attrs.Lifecycle.Rules[index]
-	condition := policyCondition(selected.Condition.AgeInDays, rulePrefix(selected))
-	written := condition.AgeInDays > 0 && isPolicyRule(selected, &condition)
-
-	rules := make([]storage.LifecycleRule, 0, len(attrs.Lifecycle.Rules))
-	for i := range attrs.Lifecycle.Rules {
-		rule := &attrs.Lifecycle.Rules[i]
-		if i == index || (written && isPolicyRule(rule, &condition)) {
-			continue
-		}
-		rules = append(rules, *rule)
-	}
+	// Only the resolved rule goes. GetPolicies gives every other rule an ID of its
+	// own, also one with the same condition.
+	rules := slices.Delete(slices.Clone(attrs.Lifecycle.Rules), index, index+1)
 
 	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
 		Lifecycle: &storage.Lifecycle{

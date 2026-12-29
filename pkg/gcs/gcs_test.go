@@ -466,23 +466,24 @@ func TestGCS_RemovePolicy_KeepsRuleWithSameCondition(t *testing.T) {
 	}
 }
 
-// Two rules that AddPolicy writes for one prefix and age are one policy, and
-// the removal of either removes both.
-func TestGCS_RemovePolicy_RemovesDuplicateOfPolicy(t *testing.T) {
+// Two rules for one prefix and age can have different actions. GetPolicies
+// gives each its own ID, and the removal of one keeps the other.
+func TestGCS_RemovePolicy_KeepsRuleWithOtherAction(t *testing.T) {
 	condition := storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}}
-	for _, id := range []string{"rule-0", "rule-1"} {
+	rules := []storage.LifecycleRule{
+		{Action: storage.LifecycleAction{Type: storage.DeleteAction}, Condition: condition},
+		{Action: storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}, Condition: condition},
+	}
+	for id, kept := range map[string]storage.LifecycleRule{"rule-0": rules[1], "rule-1": rules[0]} {
 		mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
-			Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{
-				{Action: storage.LifecycleAction{Type: storage.DeleteAction}, Condition: condition},
-				{Action: storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}, Condition: condition},
-			}},
+			Lifecycle: storage.Lifecycle{Rules: slices.Clone(rules)},
 		}}
 		g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
 		if err := g.RemovePolicy(id); err != nil {
 			t.Fatal(err)
 		}
-		if rules := mockBucket.bucketAttrs.Lifecycle.Rules; len(rules) != 0 {
-			t.Errorf("rules after the removal of %s = %+v, want none", id, rules)
+		if left := mockBucket.bucketAttrs.Lifecycle.Rules; !reflect.DeepEqual(left, []storage.LifecycleRule{kept}) {
+			t.Errorf("rules after the removal of %s = %+v, want only %+v", id, left, kept)
 		}
 	}
 }
