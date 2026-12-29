@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -235,11 +236,7 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 		// For directories, move the marker
 		oldKey, newKey = path.Join(oldpath, dirMarker), path.Join(newpath, dirMarker)
 	}
-	if copied, err := fs.copyRenamed(oldKey, newKey); err != nil {
-		if copied {
-			// This rename stored the new object, so both names have their metadata.
-			err = errors.Join(err, fs.putMetadataInternal(newpath, meta))
-		}
+	if err := fs.copyRenamed(oldKey, newKey); err != nil {
 		return err
 	}
 	oldStays, deleteErr := fs.deleteRenamed(oldKey)
@@ -252,46 +249,22 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	return errors.Join(deleteErr, fs.moveMetadata(oldpath, newpath, meta))
 }
 
-// copyRenamed copies the object of oldKey to newKey, and reports whether this
-// call stored the copy. A storage can return an error for a write that it has
-// made, for example when the change was not recorded. Such a write counts as made
-// only when storedAs finds it. The content of newKey and a new version of it say
-// nothing about that: another writer can have stored the same bytes.
-func (fs *StorageFS) copyRenamed(oldKey, newKey string) (bool, error) {
+// copyRenamed copies the object of oldKey to newKey. A storage can return an
+// error for a write that it has made, for example when the change was not
+// recorded, so the error says that newKey may hold the copy. The caller must not
+// write the metadata of the new name after an error: another writer can replace
+// the object at any time, also right after a check that found the copy there.
+func (fs *StorageFS) copyRenamed(oldKey, newKey string) error {
 	data, err := fs.storage.Get(oldKey)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() { _ = data.Close() }()
 
-	written := &common.Metadata{}
-	putErr := fs.storage.PutWithMetadata(context.Background(), newKey, data, written)
-	if putErr == nil {
-		return true, nil
+	if err := fs.storage.Put(newKey, data); err != nil {
+		return fmt.Errorf("the new name may hold the copy: %w", err)
 	}
-	stored, err := fs.storedAs(newKey, written)
-	return stored, errors.Join(putErr, err)
-}
-
-// storedAs reports whether the object of key is the one that a put stored.
-// written is the metadata that was handed to that put. A storage that sets the
-// time of a write itself puts it in there before it stores the object, and
-// returns the same time with the object, so the time names that one write. A
-// storage that leaves written without a time cannot tell its writes apart, and
-// then the answer is no.
-func (fs *StorageFS) storedAs(key string, written *common.Metadata) (bool, error) {
-	if written.LastModified.IsZero() {
-		return false, nil
-	}
-	stored, err := fs.storage.GetMetadata(context.Background(), key)
-	if errors.Is(err, common.ErrKeyNotFound) || errors.Is(err, common.ErrMetadataNotFound) {
-		return false, nil
-	}
-	if err != nil || stored == nil {
-		return false, err
-	}
-	return stored.LastModified.Equal(written.LastModified) &&
-		stored.ETag == written.ETag && stored.Size == written.Size, nil
+	return nil
 }
 
 // deleteRenamed deletes oldKey after its content was copied to its new name,
