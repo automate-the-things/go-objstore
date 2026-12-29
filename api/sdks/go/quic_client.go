@@ -310,7 +310,8 @@ func (c *QUICClient) Exists(ctx context.Context, key string) (bool, error) {
 	return result.exists()
 }
 
-// GetMetadata retrieves object metadata via HEAD /objects/{key}, reading headers.
+// GetMetadata retrieves object metadata via HEAD /objects/{key}, reading headers. An
+// answer that does not say the size of the object is an error.
 func (c *QUICClient) GetMetadata(ctx context.Context, key string) (*Metadata, error) {
 	reqURL := fmt.Sprintf("%s/objects/%s", c.baseURL, url.PathEscape(key))
 
@@ -327,6 +328,9 @@ func (c *QUICClient) GetMetadata(ctx context.Context, key string) (*Metadata, er
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, httpStatusError("GET metadata", resp.StatusCode)
+	}
+	if _, err := strconv.ParseUint(resp.Header.Get("Content-Length"), 10, 63); err != nil {
+		return nil, fmt.Errorf("%w: metadata answer without a valid Content-Length: %w", ErrOperationFailed, err)
 	}
 
 	return metadataFromHeaders(resp.Header), nil

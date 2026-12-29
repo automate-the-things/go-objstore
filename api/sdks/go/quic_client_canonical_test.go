@@ -107,6 +107,7 @@ func TestQUICClientCanonical(t *testing.T) {
 	t.Run("quic_get_metadata_success", func(t *testing.T) {
 		c := quicServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "4")
 			w.Header().Set("X-Meta-author", "alice")
 			w.WriteHeader(http.StatusOK)
 		})
@@ -388,6 +389,7 @@ func TestQUICClientCanonical(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", captured.Get("Content-Type"))
 			w.Header().Set("Content-Encoding", captured.Get("Content-Encoding"))
+			w.Header().Set("Content-Length", "4")
 			w.Header().Set("X-Meta-author", captured.Get("X-Meta-author"))
 			w.WriteHeader(http.StatusOK)
 			if r.Method == http.MethodGet {
