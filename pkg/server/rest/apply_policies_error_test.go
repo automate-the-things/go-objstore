@@ -46,6 +46,10 @@ type expiredStorage struct {
 	common.Storage
 	action string
 	gone   map[string]bool
+	// refused makes the destination refuse each copy with ErrKeyNotFound.
+	refused bool
+	// lookup is the error of Exists.
+	lookup error
 }
 
 func (s *expiredStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
@@ -74,7 +78,14 @@ func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error 
 	return nil
 }
 
+func (s *expiredStorage) Exists(_ context.Context, key string) (bool, error) {
+	return !s.gone[key], s.lookup
+}
+
 func (s *expiredStorage) Archive(key string, _ common.Archiver) error {
+	if s.refused {
+		return fmt.Errorf("destination: %w", common.ErrKeyNotFound)
+	}
 	return s.DeleteWithContext(context.Background(), key)
 }
 
@@ -127,6 +138,83 @@ func TestApplyPoliciesReportsFailedObject(t *testing.T) {
 			if got := logged.String(); strings.Count(got, "level=ERROR") != 1 ||
 				!strings.Contains(got, "key="+expiredLateKey) || !strings.Contains(got, errNotRecorded.Error()) {
 				t.Errorf("logged %q, want one line for %s", got, expiredLateKey)
+			}
+		})
+	}
+}
+
+// An archive that the destination refused is a failure, also when its error wraps
+// ErrKeyNotFound: the object still exists, or nobody can tell.
+func TestApplyPoliciesReportsRefusedArchive(t *testing.T) {
+	for name, storage := range map[string]*expiredStorage{
+		"source exists":  {action: "archive", refused: true},
+		"source unknown": {action: "archive", refused: true, lookup: errNotRecorded, gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			router := gin.New()
+			router.POST("/apply", newTestHandler(t, storage).ApplyPolicies)
+			logged := captureErrorLog(t)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/apply", http.NoBody))
+			// Two policies take each of the two objects.
+			if !strings.Contains(w.Body.String(), "failed actions: 4") {
+				t.Errorf("answer = %s, want 4 failed actions", w.Body)
+			}
+			if got := strings.Count(logged.String(), "level=ERROR"); got != 4 {
+				t.Errorf("logged %d errors, want 4", got)
+			}
+		})
+	}
+}
+
+// noPolicyStorage holds no lifecycle policy.
+type noPolicyStorage struct{ expiredStorage }
+
+func (*noPolicyStorage) GetPolicies() ([]common.LifecyclePolicy, error) { return nil, nil }
+
+// The answer has the outcome in fields of their own next to the fields it always had.
+func TestApplyPoliciesAnswerFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		storage common.Storage
+		want    string
+	}{
+		"failed action": {
+			&expiredStorage{action: "delete", gone: map[string]bool{}},
+			`"failed_actions":1,"objects_processed":1,"policies_count":2,"success":false`,
+		},
+		"objects gone": {
+			&expiredStorage{action: "delete", gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+			`"failed_actions":0,"objects_processed":0,"policies_count":2,"success":true`,
+		},
+		"no policies": {
+			&noPolicyStorage{},
+			`"failed_actions":0,"objects_processed":0,"policies_count":0,"success":true`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			router := gin.New()
+			router.POST("/apply", newTestHandler(t, tc.storage).ApplyPolicies)
+			captureErrorLog(t)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/apply", http.NoBody))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+			}
+			body := w.Body.Bytes()
+			var fields map[string]any
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			if message, ok := fields["message"].(string); !ok || message == "" {
+				t.Errorf("answer = %s, want a message", body)
+			}
+			delete(fields, "message")
+			got, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if want := "{" + tc.want + "}"; string(got) != want {
+				t.Errorf("answer = %s, want %s", got, want)
 			}
 		})
 	}

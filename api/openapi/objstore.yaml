@@ -1105,6 +1105,14 @@ components:
           type: integer
           description: Number of objects affected
           example: 5
+        success:
+          type: boolean
+          description: False when at least one action failed. An answer without this field comes from a server that does not report the outcome.
+          example: true
+        failed_actions:
+          type: integer
+          description: Number of actions that failed. The server logs each of them.
+          example: 0
 
     ReplicationPolicyRequest:
       type: object
@@ -1144,6 +1152,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 9223372036
           description: >-
             Interval of the policy in seconds. It is stored and returned, but it sets no
             schedule: all enabled policies run together, on the interval of the server.

@@ -393,7 +393,7 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 		return e.executeListReplicationPolicies(ctx, args)
 	case "objstore_get_replication_policy":
 		return e.executeGetReplicationPolicy(ctx, args)
-	case "objstore_trigger_replication":
+	case toolTriggerReplication:
 		return e.executeTriggerReplication(ctx, args)
 	case "objstore_get_replication_status":
 		return e.executeGetReplicationStatus(ctx, args)
@@ -877,13 +877,20 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 // object at key failed, and logs it when it does. A delete can have removed the
 // object and still return an error. An object that is gone already is no
 // failure: an earlier policy or another caller removed it.
-func lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
-	if errors.Is(err, common.ErrKeyNotFound) {
+func (e *ToolExecutor) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
+	if errors.Is(err, common.ErrKeyNotFound) && (action != "archive" || e.sourceGone(ctx, key)) {
 		return false
 	}
 	slog.ErrorContext(ctx, "[MCP] Failed to "+action+" object during policy application",
 		slog.String(fieldKey, key), slog.Any("error", err))
 	return true
+}
+
+// sourceGone reports whether an object no longer exists. An archive also returns the
+// errors of its destination, so an error that wraps ErrKeyNotFound does not prove it.
+func (e *ToolExecutor) sourceGone(ctx context.Context, key string) bool {
+	exists, err := objstore.Exists(ctx, e.keyRef(key))
+	return err == nil && !exists
 }
 
 func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string]any) (string, error) {
@@ -938,7 +945,7 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, e.keyRef(obj.Key)); err != nil {
-					if lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+					if e.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
 						failed++
 					}
 					continue
@@ -947,7 +954,7 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 			case "archive":
 				if policy.Destination != nil {
 					if err := objstore.Archive(e.keyRef(obj.Key), policy.Destination); err != nil {
-						if lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						if e.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
 							failed++
 						}
 						continue
