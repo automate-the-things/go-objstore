@@ -13,7 +13,7 @@
 
 //go:build windows
 
-package replication
+package filelock
 
 import (
 	"errors"
@@ -22,16 +22,16 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// lockFile takes the exclusive lock on the file. Without wait it returns
-// errFileLocked when another open file has the lock.
-func lockFile(file *os.File, wait bool) error {
+// Lock takes the exclusive lock on the file. Without wait it returns
+// ErrLocked when another open file has the lock.
+func Lock(file *os.File, wait bool) error {
 	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
 	if !wait {
 		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
 	}
 	err := windows.LockFileEx(windows.Handle(file.Fd()), flags, 0, 1, 0, new(windows.Overlapped))
 	if !wait && errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-		return errFileLocked
+		return ErrLocked
 	}
 	return err
 }

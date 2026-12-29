@@ -59,12 +59,13 @@ type uploadRecord struct {
 // partRecord is the content of a part's record file. File names the file that
 // holds the part's bytes; Size is the size of the plaintext part. KeyID names
 // the at-rest key of an encrypted part; a record without one means the default
-// key.
+// key. Algorithm names the cipher; the records of earlier versions have none.
 type partRecord struct {
 	ETag      string `json:"etag"`
 	Size      int64  `json:"size"`
 	Encrypted bool   `json:"encrypted"`
 	KeyID     string `json:"key_id,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
 	File      string `json:"file"`
 }
 
@@ -105,14 +106,19 @@ func (l *Local) encrypterFor(keyID string) (common.Encrypter, error) {
 	return enc, nil
 }
 
-// decrypterFor returns the encrypter for data that is stored encrypted with the
-// key ID. Without one the data cannot be read, so that is an error.
-func (l *Local) decrypterFor(keyID string) (common.Encrypter, error) {
-	enc, err := l.encrypterFor(keyID)
-	if err == nil && enc == nil {
-		err = fmt.Errorf("%w %q", errNoKey, keyID)
+// decrypterFor returns the encrypter for data that is stored encrypted as the
+// record says. Without one the data cannot be read, so that is an error. One that
+// does not decrypt would return the ciphertext, so it is an error too, unless the
+// data was stored through such a one.
+func (l *Local) decrypterFor(stored atRestRecord) (common.Encrypter, error) {
+	enc, err := l.encrypterFor(stored.keyID)
+	if err != nil {
+		return nil, err
 	}
-	return enc, err
+	if enc == nil || (enc.Algorithm() == noAlgorithm && stored.encrypted() && stored.algorithm != noAlgorithm) {
+		return nil, fmt.Errorf("%w %q", errNoKey, stored.keyID)
+	}
+	return enc, nil
 }
 
 func notFound(uploadID string) error {
@@ -283,7 +289,7 @@ func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber
 	previous, hadPrevious := loadPart(root, dir, partNumber)
 	rec := partRecord{ETag: etag, Size: size, Encrypted: enc != nil, File: file}
 	if enc != nil {
-		rec.KeyID = enc.KeyID()
+		rec.KeyID, rec.Algorithm = enc.KeyID(), enc.Algorithm()
 	}
 	if err := ctx.Err(); err != nil {
 		_ = root.Remove(filepath.Join(dir, file))
@@ -326,7 +332,7 @@ type partStream struct {
 	root    *os.Root
 	dir     string
 	parts   []partRecord
-	enc     func(keyID string) (common.Encrypter, error)
+	enc     func(stored atRestRecord) (common.Encrypter, error)
 	next    int
 	cur     io.Reader
 	closers []io.Closer
@@ -340,7 +346,7 @@ func (s *partStream) open(pr partRecord) error {
 	s.closers = append(s.closers, f)
 	s.cur = f
 	if pr.Encrypted {
-		enc, err := s.enc(pr.KeyID)
+		enc, err := s.enc(atRestRecord{algorithm: pr.Algorithm, keyID: pr.KeyID})
 		if err != nil {
 			return err
 		}
