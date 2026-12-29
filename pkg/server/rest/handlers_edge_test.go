@@ -136,13 +136,13 @@ func TestGetObjectMetadataError(t *testing.T) {
 
 // TestGetObjectErrorStatus checks that a client can tell a failed read from a
 // missing object, whichever of the two backend calls fails. The object is
-// stored in every case, so metadata that is not found is a backend fault.
+// stored in every case, so a key or metadata that is not found is a backend fault.
 func TestGetObjectErrorStatus(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want int
 	}{
-		{common.ErrKeyNotFound, http.StatusNotFound},
+		{common.ErrKeyNotFound, http.StatusInternalServerError},
 		{common.ErrMetadataNotFound, http.StatusInternalServerError},
 		{common.ErrPermissionDenied, http.StatusForbidden},
 		{common.ErrUnavailable, http.StatusServiceUnavailable},

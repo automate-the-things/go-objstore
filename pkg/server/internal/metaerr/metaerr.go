@@ -39,13 +39,14 @@ func NonNil(metadata *common.Metadata, err error) (*common.Metadata, error) {
 
 // MetadataError returns the error a transport reports when reading the
 // metadata of an object failed with err. A backend can hold the data of an
-// object without its metadata, for example after an interrupted write, so
-// common.ErrMetadataNotFound alone does not say that the object is absent.
-// MetadataError then calls exists: it returns ErrObjectMetadataMissing for an
-// object that exists, err for one that does not, and the error of exists when
-// that fails. Any other err is returned as it is, without a call to exists.
+// object without its metadata, for example after an interrupted write, and
+// answer the read with common.ErrMetadataNotFound or common.ErrKeyNotFound, so
+// neither says on its own that the object is absent. MetadataError then calls
+// exists: it returns ErrObjectMetadataMissing for an object that exists, err for
+// one that does not, and the error of exists when that fails. Any other err is
+// returned as it is, without a call to exists.
 func MetadataError(err error, exists func() (bool, error)) error {
-	if !errors.Is(err, common.ErrMetadataNotFound) {
+	if !errors.Is(err, common.ErrMetadataNotFound) && !errors.Is(err, common.ErrKeyNotFound) {
 		return err
 	}
 	found, existsErr := exists()

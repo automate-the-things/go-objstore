@@ -25,6 +25,7 @@ import (
 // that the backend is asked about the object only when its metadata is absent.
 func TestMetadataError(t *testing.T) {
 	notFound := fmt.Errorf("%w: k", common.ErrMetadataNotFound)
+	keyNotFound := fmt.Errorf("%w: k", common.ErrKeyNotFound)
 	errQuestion := errors.New("question failed")
 	errOther := errors.New("read failed")
 
@@ -39,6 +40,9 @@ func TestMetadataError(t *testing.T) {
 		{"the object exists", notFound, true, nil, ErrObjectMetadataMissing, true},
 		{"the object is absent", notFound, false, nil, notFound, true},
 		{"the question fails", notFound, false, errQuestion, errQuestion, true},
+		{"the key is not found, the object exists", keyNotFound, true, nil, ErrObjectMetadataMissing, true},
+		{"the key is not found, the object is absent", keyNotFound, false, nil, keyNotFound, true},
+		{"the key is not found, the question fails", keyNotFound, false, errQuestion, errQuestion, true},
 		{"another error", errOther, true, nil, errOther, false},
 		{"no error", nil, true, nil, nil, false},
 	}
