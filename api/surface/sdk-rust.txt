@@ -192,6 +192,10 @@ grpc_client.GrpcClient.update_metadata method async (&self) -> Result<()>
 grpc_client.GrpcClient.update_metadata.1 required-parameter key: String
 grpc_client.GrpcClient.update_metadata.2 required-parameter metadata: Metadata
 grpc_client.pb generated-module
+grpc_client.pb generated-with prost 0.12
+grpc_client.pb generated-with prost-types 0.12
+grpc_client.pb generated-with tonic 0.11
+grpc_client.pb generated-with tonic-build 0.11
 grpc_client.pb.AddPolicyRequest exhaustive
 grpc_client.pb.AddPolicyRequest struct
 grpc_client.pb.AddPolicyRequest.policy field Option<LifecyclePolicy>
@@ -545,7 +549,11 @@ grpc_client.pb.health_response.Status exhaustive
 grpc_client.pb.health_response.Status.NotServing required-variant = 2
 grpc_client.pb.health_response.Status.Serving required-variant = 1
 grpc_client.pb.health_response.Status.Unknown required-variant = 0
+grpc_client.pb.object_store_client.ObjectStoreClient derives Clone
+grpc_client.pb.object_store_client.ObjectStoreClient derives Debug
 grpc_client.pb.object_store_client.ObjectStoreClient struct <T>
+grpc_client.pb.object_store_client.ObjectStoreClient.accept_compressed method (mut self) -> Self
+grpc_client.pb.object_store_client.ObjectStoreClient.accept_compressed.1 required-parameter encoding: CompressionEncoding
 grpc_client.pb.object_store_client.ObjectStoreClient.add_policy method async (&mut self) -> Result<Response<AddPolicyResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.add_policy.1 required-parameter request: impl IntoRequest<AddPolicyRequest>
 grpc_client.pb.object_store_client.ObjectStoreClient.add_replication_policy method async (&mut self) -> Result<Response<AddReplicationPolicyResponse>, Status>
@@ -554,6 +562,8 @@ grpc_client.pb.object_store_client.ObjectStoreClient.apply_policies method async
 grpc_client.pb.object_store_client.ObjectStoreClient.apply_policies.1 required-parameter request: impl IntoRequest<ApplyPoliciesRequest>
 grpc_client.pb.object_store_client.ObjectStoreClient.archive method async (&mut self) -> Result<Response<ArchiveResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.archive.1 required-parameter request: impl IntoRequest<ArchiveRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.connect method async <D>() -> Result<Self, transport::Error> where D: TryInto<Endpoint>, D::Error: Into<StdError>
+grpc_client.pb.object_store_client.ObjectStoreClient.connect.1 required-parameter dst: D
 grpc_client.pb.object_store_client.ObjectStoreClient.delete method async (&mut self) -> Result<Response<DeleteResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.delete.1 required-parameter request: impl IntoRequest<DeleteRequest>
 grpc_client.pb.object_store_client.ObjectStoreClient.exists method async (&mut self) -> Result<Response<ExistsResponse>, Status>
@@ -574,6 +584,12 @@ grpc_client.pb.object_store_client.ObjectStoreClient.health method async (&mut s
 grpc_client.pb.object_store_client.ObjectStoreClient.health.1 required-parameter request: impl IntoRequest<HealthRequest>
 grpc_client.pb.object_store_client.ObjectStoreClient.list method async (&mut self) -> Result<Response<ListResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.list.1 required-parameter request: impl IntoRequest<ListRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.max_decoding_message_size method (mut self) -> Self
+grpc_client.pb.object_store_client.ObjectStoreClient.max_decoding_message_size.1 required-parameter limit: usize
+grpc_client.pb.object_store_client.ObjectStoreClient.max_encoding_message_size method (mut self) -> Self
+grpc_client.pb.object_store_client.ObjectStoreClient.max_encoding_message_size.1 required-parameter limit: usize
+grpc_client.pb.object_store_client.ObjectStoreClient.new method () -> Self
+grpc_client.pb.object_store_client.ObjectStoreClient.new.1 required-parameter inner: T
 grpc_client.pb.object_store_client.ObjectStoreClient.put method async (&mut self) -> Result<Response<PutResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.put.1 required-parameter request: impl IntoRequest<PutRequest>
 grpc_client.pb.object_store_client.ObjectStoreClient.put_stream method async (&mut self) -> Result<Response<PutResponse>, Status>
@@ -582,10 +598,18 @@ grpc_client.pb.object_store_client.ObjectStoreClient.remove_policy method async 
 grpc_client.pb.object_store_client.ObjectStoreClient.remove_policy.1 required-parameter request: impl IntoRequest<RemovePolicyRequest>
 grpc_client.pb.object_store_client.ObjectStoreClient.remove_replication_policy method async (&mut self) -> Result<Response<RemoveReplicationPolicyResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.remove_replication_policy.1 required-parameter request: impl IntoRequest<RemoveReplicationPolicyRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.send_compressed method (mut self) -> Self
+grpc_client.pb.object_store_client.ObjectStoreClient.send_compressed.1 required-parameter encoding: CompressionEncoding
 grpc_client.pb.object_store_client.ObjectStoreClient.trigger_replication method async (&mut self) -> Result<Response<TriggerReplicationResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.trigger_replication.1 required-parameter request: impl IntoRequest<TriggerReplicationRequest>
 grpc_client.pb.object_store_client.ObjectStoreClient.update_metadata method async (&mut self) -> Result<Response<UpdateMetadataResponse>, Status>
 grpc_client.pb.object_store_client.ObjectStoreClient.update_metadata.1 required-parameter request: impl IntoRequest<UpdateMetadataRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.with_interceptor method <F>() -> ObjectStoreClient<InterceptedService<T, F>> where F: Interceptor, T::ResponseBody: Default, T: Service<Request<BoxBody>, Response = Response<<T as GrpcService<BoxBody>>::ResponseBody>>, <T as Service<Request<BoxBody>>>::Error: Into<StdError> + Send + Sync
+grpc_client.pb.object_store_client.ObjectStoreClient.with_interceptor.1 required-parameter inner: T
+grpc_client.pb.object_store_client.ObjectStoreClient.with_interceptor.2 required-parameter interceptor: F
+grpc_client.pb.object_store_client.ObjectStoreClient.with_origin method () -> Self
+grpc_client.pb.object_store_client.ObjectStoreClient.with_origin.1 required-parameter inner: T
+grpc_client.pb.object_store_client.ObjectStoreClient.with_origin.2 required-parameter origin: Uri
 grpc_client.pb.put_stream_request.Payload enum
 grpc_client.pb.put_stream_request.Payload exhaustive
 grpc_client.pb.put_stream_request.Payload.Chunk required-match-arm

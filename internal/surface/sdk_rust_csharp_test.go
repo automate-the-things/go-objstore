@@ -233,6 +233,26 @@ pb.Mode exhaustive
 pb.Mode.Fast required-variant = 0
 pb.Mode.NotSafe required-variant = 4
 pb.store_client.StoreClient struct <T>
+pb.store_client.StoreClient derives Debug
+pb.store_client.StoreClient derives Clone
+pb.store_client.StoreClient.connect.1 required-parameter dst: D
+pb.store_client.StoreClient.connect method async <D>() -> Result<Self, transport::Error> where D: TryInto<Endpoint>, D::Error: Into<StdError>
+pb.store_client.StoreClient.new.1 required-parameter inner: T
+pb.store_client.StoreClient.new method () -> Self
+pb.store_client.StoreClient.with_origin.1 required-parameter inner: T
+pb.store_client.StoreClient.with_origin.2 required-parameter origin: Uri
+pb.store_client.StoreClient.with_origin method () -> Self
+pb.store_client.StoreClient.with_interceptor.1 required-parameter inner: T
+pb.store_client.StoreClient.with_interceptor.2 required-parameter interceptor: F
+pb.store_client.StoreClient.with_interceptor method <F>() -> StoreClient<InterceptedService<T, F>> where F: Interceptor, T::ResponseBody: Default, T: Service<Request<BoxBody>, Response = Response<<T as GrpcService<BoxBody>>::ResponseBody>>, <T as Service<Request<BoxBody>>>::Error: Into<StdError> + Send + Sync
+pb.store_client.StoreClient.send_compressed.1 required-parameter encoding: CompressionEncoding
+pb.store_client.StoreClient.send_compressed method (mut self) -> Self
+pb.store_client.StoreClient.accept_compressed.1 required-parameter encoding: CompressionEncoding
+pb.store_client.StoreClient.accept_compressed method (mut self) -> Self
+pb.store_client.StoreClient.max_decoding_message_size.1 required-parameter limit: usize
+pb.store_client.StoreClient.max_decoding_message_size method (mut self) -> Self
+pb.store_client.StoreClient.max_encoding_message_size.1 required-parameter limit: usize
+pb.store_client.StoreClient.max_encoding_message_size method (mut self) -> Self
 pb.store_client.StoreClient.put_all method async (&mut self) -> Result<Response<put_req::Part>, Status>
 pb.store_client.StoreClient.put_all.1 required-parameter request: impl IntoStreamingRequest<Message = PutReq>
 pb.store_client.StoreClient.get method async (&mut self) -> Result<Response<Streaming<PutReq>>, Status>
@@ -398,8 +418,15 @@ func TestRustGeneratedChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "grpc_client.pb.PutRequest.key field String"; !slices.Contains(lines, want) {
-			t.Errorf("the API of the SDK has no line %q", want)
+		for _, want := range []string{
+			"grpc_client.pb.PutRequest.key field String",
+			"grpc_client.pb generated-with tonic-build 0.11",
+			client + "new method () -> Self",
+			client + "max_decoding_message_size method (mut self) -> Self",
+		} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("the API of the SDK has no line %q", want)
+			}
 		}
 	})
 	for _, tc := range []struct{ name, file, old, text, refused string }{
@@ -407,6 +434,11 @@ func TestRustGeneratedChanges(t *testing.T) {
 		{"other contract", rustBuildFile, `("../../proto/objstore.proto",`, `("../../proto/old/objstore.proto",`, "old/objstore.proto"},
 		{"other contract before the build", rustBuildFile, "    // Configure tonic", "    let proto_file = \"old.proto\";\n    // Configure tonic", `"let"`},
 		{"build without its end", rustBuildFile, "    Ok(())\n}\n", "", `"Ok"`},
+		{"other version of the generator", rustManifest, "tonic-build = \"0.11\"", "tonic-build = \"0.12\"", "tonic-build 0.11"},
+		{"other version of the library", rustManifest, "tonic = \"0.11\"", "tonic = \"0.12\"", "tonic 0.11"},
+		{"other version of the messages", rustManifest, "prost = \"0.12\"", "prost = \"0.13\"", "prost 0.12"},
+		{"other options of the generator", rustManifest, "tonic-build = \"0.11\"", "tonic-build = { version = \"0.11\", default-features = false }", "default-features"},
+		{"other source of the generator", rustManifest, "[build-dependencies]\n", "[patch.crates-io]\ntonic-build = { path = \"b\" }\n[build-dependencies]\n", "patch.crates-io.tonic-build"},
 		{"other script", rustManifest, "[package]\n", "[package]\nbuild = \"generate.rs\"\n", "generate.rs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
