@@ -436,12 +436,25 @@ func messageLines(prefix string, messages []*descriptorpb.DescriptorProto) []str
 			if f.OneofIndex != nil {
 				detail += " oneof " + m.GetOneofDecl()[f.GetOneofIndex()].GetName()
 			}
-			lines = append(lines, name+"."+f.GetName()+" field "+detail)
+			named := jsonName(f.GetName())
+			if f.JsonName != nil {
+				named = f.GetJsonName()
+			}
+			symbol := name + "." + f.GetName()
+			lines = append(lines, symbol+" field "+detail, symbol+" json-name "+strconv.Quote(named))
 		}
 		lines = append(lines, enumLines(name, m.GetEnumType())...)
 		lines = append(lines, messageLines(name, m.GetNestedType())...)
 	}
 	return lines
+}
+
+var protoUnderscore = regexp.MustCompile(`_[a-z]?`)
+
+// jsonName returns the name that a field has in JSON when its descriptor gives
+// none, by the rule of protoc: a letter after an underscore is a capital.
+func jsonName(field string) string {
+	return protoUnderscore.ReplaceAllStringFunc(field, func(s string) string { return strings.ToUpper(s[1:]) })
 }
 
 func enumLines(prefix string, enums []*descriptorpb.EnumDescriptorProto) []string {
