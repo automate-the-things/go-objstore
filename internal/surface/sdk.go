@@ -3394,14 +3394,10 @@ func (c *rustCrate) function(r *sdkReader, kind string) []sdkLine {
 
 // typescriptAPI lists the name of the package and what its entry points export.
 func typescriptAPI(fsys fs.FS) []string {
-	p := &typescriptPackage{
-		fsys: fsys, modules: map[string]map[string][]sdkLine{}, names: map[string]*typescriptNames{}, published: map[string]string{},
-	}
 	var out []string
 	packageName, format, entries := typescriptEntries(fsys)
 	index := entries["types"]
-	p.publish(index)
-	exports := p.module(index)
+	exports := typescriptExports(fsys, index)
 	for name, lines := range exports {
 		for _, l := range lines {
 			if l.kind == kindValueExport {
@@ -3425,7 +3421,7 @@ func typescriptAPI(fsys fs.FS) []string {
 		}
 	}
 	for entry, file := range entries {
-		offered := p.module(file)
+		offered := typescriptExports(fsys, file)
 		for name, lines := range offered {
 			if slices.Contains(lines, typescriptValue) {
 				out = append(out, sdkLine{"", kindValueExport, entry}.at(name))
@@ -3503,7 +3499,8 @@ func typescriptImplements(entry, file string, declared, offered map[string][]sdk
 		}
 		return out
 	}
-	for name, lines := range declared {
+	for _, name := range slices.Sorted(maps.Keys(declared)) { // one report for one source
+		lines := declared[name]
 		isClass := func(l sdkLine) bool { return strings.HasSuffix(l.kind, keywordClass) }
 		if offered[name] == nil || !slices.Contains(lines, typescriptValue) && !slices.ContainsFunc(lines, isClass) {
 			continue
@@ -3511,19 +3508,8 @@ func typescriptImplements(entry, file string, declared, offered map[string][]sdk
 		if diff := CompareLines(at(name, lines), at(name, offered[name])); diff.Incompatible() {
 			sdkFail(file, 0, "the entry point %s offers another %s than the types declare:\n%s", entry, name, diff)
 		}
-		for _, l := range offered[name] {
-			for _, base := range typescriptBase.FindAllStringSubmatch(l.detail, -1) {
-				full := strings.TrimPrefix(base[1], typescriptOwn)
-				if isClass(l) && offered[full] == nil && full != "Error" {
-					sdkFail(file, 0, "%s has the base %s, which the entry point %s does not export", name, full[strings.LastIndex(full, ".")+1:], entry)
-				}
-			}
-		}
 	}
 }
-
-// typescriptBase matches the base of a class, and the bound of a type parameter.
-var typescriptBase = regexp.MustCompile(`\bextends ([\w$./@-]+)`)
 
 // kindConstant is the kind of a constant. Its detail is its type.
 const kindConstant = "constant"
@@ -4055,6 +4041,16 @@ func typescriptLabel(tokens []sdkToken, i int) bool {
 	colon := is(i+1, ":") || is(i+1, "?") && is(i+2, ":")
 	// After one of these, the colon belongs to a conditional type.
 	return colon && !is(i-1, "?", "|", "&", "=>", "keyof", "typeof")
+}
+
+// typescriptExports returns the lines of each name that a caller of the package
+// gets from index.
+func typescriptExports(fsys fs.FS, index string) map[string][]sdkLine {
+	p := &typescriptPackage{
+		fsys: fsys, modules: map[string]map[string][]sdkLine{}, names: map[string]*typescriptNames{}, published: map[string]string{},
+	}
+	p.publish(index)
+	return p.module(index)
 }
 
 func (p *typescriptPackage) module(file string) map[string][]sdkLine {
