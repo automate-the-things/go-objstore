@@ -97,6 +97,10 @@ func OpenAPIGuard(root string) (Guard, error) {
 // because a client can fail on a value that it does not know. A schema that both
 // use is listed at both places, so the line of the response decides.
 //
+// A name with a dot, a space or a percent sign in it is written as in a URL,
+// "client%2Eversion", so the part before the last dot of a symbol is what has
+// the name.
+//
 // A default has its own line, in JSON. It says what the server does for a client
 // that leaves the value out, so a changed or a removed default is incompatible.
 // A default where there was none is an addition: the document did not say before
@@ -128,7 +132,7 @@ func openAPILines(data []byte) ([]string, error) {
 		return nil, r.err
 	}
 	for name := range r.schemas {
-		r.add("components.schemas."+name, "component", "")
+		r.add("components.schemas."+openAPIName(name), "component", "")
 	}
 	slices.Sort(r.lines)
 	return slices.Compact(r.lines), nil
@@ -138,6 +142,12 @@ func (r *openAPIReader) fail(format string, args ...any) {
 	if r.err == nil {
 		r.err = fmt.Errorf("%w: %s", errOpenAPIForm, fmt.Sprintf(format, args...))
 	}
+}
+
+// openAPIName writes a name of the document as one part of a symbol. A dot
+// separates the parts and a space ends the symbol, so neither stays as it is.
+func openAPIName(name string) string {
+	return strings.NewReplacer("%", "%25", ".", "%2E", " ", "%20").Replace(name)
 }
 
 func (r *openAPIReader) add(symbol, kind, detail string) {
@@ -249,7 +259,7 @@ func (r *openAPIReader) requirements(operation string, op openAPIObject) {
 
 // securityScheme adds the line of a scheme that a requirement names.
 func (r *openAPIReader) securityScheme(name string) {
-	at := "components.securitySchemes." + name
+	at := "components.securitySchemes." + openAPIName(name)
 	var o openAPIObject
 	r.decode(at, r.securitySchemes[name], &o)
 	switch kind := r.text(at, o["type"]); kind {
@@ -300,7 +310,7 @@ func (r *openAPIReader) parameters(operation string, shared, own yaml.Node) {
 		}
 	}
 	for id, o := range effective {
-		at := operation + "." + id.in + ":" + r.text(operation, o["name"])
+		at := operation + "." + id.in + ":" + openAPIName(r.text(operation, o["name"]))
 		r.walk(at, requiredIf(r.flag(at, o["required"]), "parameter"), o["schema"], true, nil)
 	}
 }
@@ -316,7 +326,7 @@ func (r *openAPIReader) responses(operation string, node yaml.Node) {
 		r.decode(at, o["headers"], &headers)
 		for name := range headers {
 			h := r.object(at, headers[name], "schema", "description", "required", "example")
-			symbol := at + ".header:" + name
+			symbol := at + ".header:" + openAPIName(name)
 			r.walk(symbol, "header", h["schema"], false, nil)
 			if r.flag(symbol, h["required"]) {
 				r.add(symbol, "present", "")
@@ -330,7 +340,7 @@ func (r *openAPIReader) content(at string, node yaml.Node, request bool) {
 	var media openAPIObject
 	r.decode(at, node, &media)
 	for name := range media {
-		symbol := at + "." + strings.ReplaceAll(name, ".", "_")
+		symbol := at + "." + openAPIName(name)
 		o := r.object(symbol, media[name], "schema", "example", "examples")
 		r.add(symbol, "media", "")
 		if schema, ok := o["schema"]; ok {
@@ -501,7 +511,7 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 		properties[name] = value
 	}
 	for name := range properties {
-		child := symbol + "." + name
+		child := symbol + "." + openAPIName(name)
 		isRequired := slices.Contains(required, name)
 		r.walk(child, requiredIf(request && isRequired, "property"), properties[name], request, seen)
 		if !request && isRequired {
