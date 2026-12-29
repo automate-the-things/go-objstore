@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -608,22 +607,18 @@ func (f *syncFields) result() *SyncResult {
 // decodeTriggerData returns the result in the data beside the message of a trigger
 // answer. Data where synced is an integer is a sync result, and each of its fields must
 // have the right type. The API document allows any other object, also one where synced
-// has another meaning: a field in it that has the name of a result field but another
-// type is not of the result, and is left out. An error for it would have the caller
-// repeat a run that the server has begun.
+// has another meaning: none of its fields is of a result, so the result is empty. An
+// error for it would have the caller repeat a run that the server has begun.
 func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	var sent syncFields
-	err := json.Unmarshal(raw, &sent)
-	if err != nil && isInteger(fields["synced"]) {
-		return nil, err
+	if !isInteger(fields["synced"]) {
+		return &SyncResult{}, nil
 	}
-	// After a field of another type, Unmarshal still decodes the fields that follow.
-	var otherType *json.UnmarshalTypeError
-	if err != nil && !errors.As(err, &otherType) {
+	var sent syncFields
+	if err := json.Unmarshal(raw, &sent); err != nil {
 		return nil, err
 	}
 	return sent.result(), nil
@@ -647,8 +642,8 @@ type triggerAnswer struct {
 }
 
 // decodeTriggerAnswer returns the result in the answer to a trigger of the policy
-// policyID. An answer with only a success message gives a result with that policy and
-// no counts. An answer that reports a failure, or that has neither a result nor a
+// policyID. A success message without a sync result gives a result with that policy and
+// no counts, also when it has other data beside it. An answer that reports a failure, or that has neither a result nor a
 // message, is an error.
 func decodeTriggerAnswer(body io.Reader, policyID string) (*SyncResult, error) {
 	var sent triggerAnswer
