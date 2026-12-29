@@ -13,7 +13,9 @@ go-objstore encrypts through two interfaces and implements no cipher and no key 
 | At rest, `local` backend | `(*local.Local).SetAtRestEncrypterFactory(factory)` | `at_rest_encryption_key_id`, `at_rest_encryption_algorithm` |
 | Replication | `SetBackendEncrypterFactory`, `SetSourceEncrypterFactory`, `SetDestinationEncrypterFactory` on the replication manager | the fields of the layer it configures |
 
-The layers are independent and can be combined. Replication uses a no-op encrypter until a factory is set.
+The layers are independent and can be combined.
+
+A replication layer that its policy does not enable encrypts nothing. For one that is enabled, a factory must be registered and must resolve the key that the policy names in `default_key`, or its own default key when the policy names none. Without a usable key a sync is refused before it reads or writes an object, and no plaintext is written. `AddPolicy` already refuses a layer that a sync would not encrypt: the provider `noop`, source or destination encryption in opaque mode, backend encryption without a local backend, and a key that a registered factory cannot resolve.
 
 ## Encrypting wrapper
 
