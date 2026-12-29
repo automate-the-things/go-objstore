@@ -419,7 +419,11 @@ func (s *Syncer) Close() error {
 // stays pending.
 // Syncs of one policy on the same JSONLChangeLog file take turns, also those of other
 // processes, because a change that is applied after a later one would undo it. A sync
-// waits for its turn until the context ends. Writers do not wait for a sync. With any
+// waits for its turn until the context ends. Writers do not wait for a sync. The sync
+// shares a second lock with them while it reads the log and while it marks a change, and
+// these waits end with the context as well. A change that was applied but not marked by
+// then stays pending, the errors of the result name it, and the next sync applies it
+// again. With any
 // other ChangeLog the caller has to run one sync of a policy at a time.
 // An object has the name at the destination under which the source lists it, as after
 // SyncAll, also when a change spells its key in another way. A change whose key the
@@ -447,7 +451,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	}
 
 	// Get unprocessed changes for this policy
-	changes, acknowledge, err := pendingChanges(changeLog, s.policy.ID)
+	changes, acknowledge, err := pendingChanges(ctx, changeLog, s.policy.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get unprocessed changes: %w", err)
 	}
@@ -647,11 +651,12 @@ func (s *Syncer) settle(ctx context.Context, result *common.SyncResult, change p
 
 // pendingChanges returns the changes that the policy has not processed yet and
 // the function that acknowledges one of them. A JSONLChangeLog acknowledges the
-// change that was read. Any other change log has only the key to go by.
-func pendingChanges(changeLog ChangeLog, policyID string) ([]pendingEvent, func(pendingEvent) error, error) {
+// change that was read, and its waits for the log end with the context. Any other change
+// log has only the key to go by.
+func pendingChanges(ctx context.Context, changeLog ChangeLog, policyID string) ([]pendingEvent, func(pendingEvent) error, error) {
 	if jsonl, ok := changeLog.(*JSONLChangeLog); ok {
-		changes, err := jsonl.pending(policyID)
-		return changes, func(change pendingEvent) error { return jsonl.acknowledge(change, policyID) }, err
+		changes, err := jsonl.pending(ctx, policyID)
+		return changes, func(change pendingEvent) error { return jsonl.acknowledge(ctx, change, policyID) }, err
 	}
 
 	events, err := changeLog.GetUnprocessed(policyID)
