@@ -56,8 +56,10 @@ type lateErrorStorage struct {
 	beforeDelete func() // runs once, before the next delete
 	existsErr    error  // Exists fails once a delete has returned an error
 	deleteFailed bool
-	puts         int64                      // counts the puts, and gives each its time
-	stored       map[string]common.Metadata // what the last put gave each key
+	// afterFailedDelete runs once, after the lookup that follows a failed delete.
+	afterFailedDelete func()
+	puts              int64                      // counts the puts, and gives each its time
+	stored            map[string]common.Metadata // what the last put gave each key
 }
 
 func (s *lateErrorStorage) Put(key string, data io.Reader) error {
@@ -137,7 +139,12 @@ func (s *lateErrorStorage) Exists(ctx context.Context, key string) (bool, error)
 	if s.existsErr != nil && s.deleteFailed {
 		return false, s.existsErr
 	}
-	return s.mockStorage.Exists(ctx, key)
+	exists, err := s.mockStorage.Exists(ctx, key)
+	if run := s.afterFailedDelete; run != nil && s.deleteFailed {
+		s.afterFailedDelete = nil
+		run()
+	}
+	return exists, err
 }
 
 // GetMetadata returns what the last put gave the object.
@@ -229,15 +236,58 @@ func modeOf(t *testing.T, sfs *StorageFS, name string) string {
 }
 
 // A delete that was made and returned an error leaves the new name as the only
-// copy, so the rename keeps it and finishes.
+// copy, so the rename keeps it and gives it its metadata. The old metadata stays,
+// and the error says so.
 func TestRenameKeepsNewObjectWhenOldIsGone(t *testing.T) {
 	eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
 		mode := modeOf(t, sfs, renameOld)
 		storage.lateDelete = true
+		err := sfs.Rename(renameOld, renameNew)
+		if !errors.Is(err, errNotRecorded) {
+			t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
+		}
+		if !strings.Contains(err.Error(), "the metadata of the old name may be left") {
+			t.Errorf("Rename = %q, want it to say what may be left", err)
+		}
+		requireKeys(t, storage, map[string]bool{
+			dataKey(renameOld):         false,
+			dataKey(renameNew):         true,
+			metadataPrefix + renameOld: true,
+			metadataPrefix + renameNew: true,
+		})
+		if got := modeOf(t, sfs, renameNew); got != mode {
+			t.Errorf("mode of the new name = %s, want %s", got, mode)
+		}
+	})
+}
+
+// Another writer creates the old name again right after the lookup that did not
+// find it. The metadata of that writer stays.
+func TestRenameLeavesMetadataOfWriterAfterLookup(t *testing.T) {
+	eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
+		storage.lateDelete = true
+		storage.afterFailedDelete = func() {
+			if err := storage.mockStorage.Put(dataKey(renameOld), strings.NewReader(recreatedContent)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			meta := fileMetadata{Name: renameOld, Size: int64(len(recreatedContent)), Mode: 0o777}
+			if err := sfs.putMetadataInternal(renameOld, meta); err != nil {
+				t.Fatalf("metadata of the old name: %v", err)
+			}
+		}
 		if err := sfs.Rename(renameOld, renameNew); !errors.Is(err, errNotRecorded) {
 			t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
 		}
-		requireMoved(t, sfs, storage, dataKey, mode)
+		if got := storedBytes(t, storage, dataKey(renameOld)); got != recreatedContent {
+			t.Errorf("old object = %q, want %q", got, recreatedContent)
+		}
+		info, err := sfs.Stat(renameOld)
+		if err != nil {
+			t.Fatalf("Stat: %v", err)
+		}
+		if info.Size() != int64(len(recreatedContent)) || info.Mode().Perm() != 0o777 {
+			t.Errorf("old name = %d bytes, mode %s, want the metadata of the other writer", info.Size(), info.Mode())
+		}
 	})
 }
 
