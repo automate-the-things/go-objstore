@@ -578,6 +578,8 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 //   - After it, the waiting body is gone and the waiting sidecar belongs to the
 //     stored body, until it replaces the stored sidecar.
 //
+// A flush of the directory after each step keeps this order across a power loss.
+//
 // readMetadata follows this rule, and settleObject brings an object that was
 // left between two steps to its normal form.
 //
@@ -624,6 +626,11 @@ func (l *Local) publishObject(key string, body, sidecar *stagedFile) (string, er
 	// no longer be looked up, the one from before the commit point stands.
 	if listed, lerr := l.recordedKey(root, key); lerr == nil {
 		recorded = listed
+	}
+	// The new body is durable before the stored sidecar changes. After a flush that
+	// fails, the waiting sidecar stays and belongs to the stored body.
+	if err := flushObject(root, filepath.Dir(name)); err != nil {
+		return recorded, err
 	}
 	return recorded, root.Rename(waitingSidecar, sidecar.name)
 }
@@ -832,10 +839,14 @@ func settleObject(root *os.Root, key string) error {
 		return err
 	}
 	if metadata != nil {
+		// Whoever stored the body can have stopped before it was durable.
+		if err := flushObject(root, filepath.Dir(name)); err != nil {
+			return err
+		}
 		if err := root.Rename(waitingSidecar, name+metadataSuffix); err != nil {
 			return err
 		}
-		return syncDir(root, filepath.Dir(name))
+		return flushObject(root, filepath.Dir(name))
 	}
 	// The sidecar goes first: without the waiting body it would count.
 	for _, leftover := range []string{waitingSidecar, waitingBody} {
