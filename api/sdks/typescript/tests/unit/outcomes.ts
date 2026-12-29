@@ -7,6 +7,15 @@ export const applyOutcomes: [string, object, boolean][] = [
   ['no outcome, from an older server', {}, true],
 ];
 
+// The answers of the Unix server to a replication run. They have no success field.
+export const unixTriggerOutcomes: [string, object, boolean][] = [
+  ['a failed object', { objects_synced: 1, objects_failed: 1, errors: ['a: refused'] }, false],
+  ['a failed object without errors', { objects_synced: 1, objects_failed: 1 }, false],
+  ['errors only', { objects_synced: 0, objects_failed: 0, errors: ['list refused'] }, false],
+  ['no failure', { objects_synced: 1, objects_failed: 0, errors: [] }, true],
+  ['no failure, null errors', { objects_synced: 1, objects_failed: 0, errors: null }, true],
+];
+
 export const triggerOutcomes: [string, object, boolean][] = [
   ['success false', { success: false }, false],
   ['success true', { success: true }, true],

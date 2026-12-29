@@ -521,7 +521,7 @@ export class UnixClient implements IObjectStoreClient {
       objects_synced?: number;
       objects_failed?: number;
       bytes_transferred?: number;
-      errors?: string[];
+      errors?: string[] | null;
     };
     return {
       success: succeeded(result),
