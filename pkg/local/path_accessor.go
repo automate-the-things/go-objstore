@@ -13,7 +13,11 @@
 
 package local
 
-import "github.com/jeremyhahn/go-objstore/pkg/common"
+import (
+	"os"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
 
 // LocalPath returns the absolute local-filesystem path that backs this
 // storage. It satisfies common.PathAccessor so pool consumers that need a
@@ -24,6 +28,18 @@ import "github.com/jeremyhahn/go-objstore/pkg/common"
 // LocalPath before Configure returns the empty string.
 func (l *Local) LocalPath() string {
 	return l.path
+}
+
+// OpenRoot opens the directory that backs this storage. It is the one that the
+// storage uses, also after its path was renamed or replaced or the working
+// directory has changed. The caller closes the result, which does not close the
+// storage. Before Configure the error is common.ErrPathNotSet.
+func (l *Local) OpenRoot() (*os.Root, error) {
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, err
+	}
+	return root.OpenRoot(".")
 }
 
 // Compile-time assertion that *Local satisfies common.PathAccessor. This
