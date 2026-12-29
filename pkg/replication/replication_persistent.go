@@ -465,17 +465,18 @@ func checkPolicyEncryption(policy *common.ReplicationPolicy, factories policyFac
 		config  *common.EncryptionConfig
 		factory common.EncrypterFactory
 		unused  string
+		writes  bool // a sync only reads the source
 	}{
-		{sideBackend, policy.Encryption.Backend, factories.backend, backendUnused},
-		{string(SourceSide), policy.Encryption.Source, factories.source, dekUnused},
-		{string(DestinationSide), policy.Encryption.Destination, factories.dest, dekUnused},
+		{sideBackend, policy.Encryption.Backend, factories.backend, backendUnused, policy.DestinationBackend == backendLocal},
+		{string(SourceSide), policy.Encryption.Source, factories.source, dekUnused, false},
+		{string(DestinationSide), policy.Encryption.Destination, factories.dest, dekUnused, true},
 	} {
 		if layer.config == nil || !layer.config.Enabled {
 			continue
 		}
 		reason, cause := layer.unused, error(nil)
 		if reason == "" {
-			reason, cause = unusableKey(layer.config, layer.factory, needFactory)
+			reason, cause = unusableKey(layer.config, layer.factory, needFactory, layer.writes)
 		}
 		if reason != "" {
 			return &encryptionRefusedError{policyID: policy.ID, side: layer.side, reason: reason, cause: cause}
@@ -485,8 +486,11 @@ func checkPolicyEncryption(policy *common.ReplicationPolicy, factories policyFac
 }
 
 // unusableKey tells why factory cannot encrypt as config asks, or returns an
-// empty reason when it can.
-func unusableKey(config *common.EncryptionConfig, factory common.EncrypterFactory, needFactory bool) (string, error) {
+// empty reason when it can. A layer that writes needs a key with a name, because
+// the factory could take another key for each object otherwise.
+func unusableKey(
+	config *common.EncryptionConfig, factory common.EncrypterFactory, needFactory, writes bool,
+) (string, error) {
 	if config.Provider == providerNoop {
 		return "its provider does not encrypt", nil
 	}
@@ -496,7 +500,8 @@ func unusableKey(config *common.EncryptionConfig, factory common.EncrypterFactor
 		}
 		return "", nil
 	}
-	encrypter, err := pinKey(factory, config).GetEncrypter("")
+	pinned := pinKey(factory, config)
+	encrypter, err := pinned.GetEncrypter("")
 	if err != nil {
 		return reasonKeyUnresolved, err
 	}
@@ -505,6 +510,9 @@ func unusableKey(config *common.EncryptionConfig, factory common.EncrypterFactor
 	}
 	if encrypter.Algorithm() == algorithmNone {
 		return "its encrypter does not encrypt", nil
+	}
+	if writes && pinned.keyID == "" {
+		return "neither the policy nor its encrypter factory names a key; name one in default_key", nil
 	}
 	return "", nil
 }
@@ -557,13 +565,34 @@ func (f *pinnedKeyFactory) GetEncrypter(keyID string) (common.Encrypter, error) 
 }
 
 // pinKey returns factory with the key of config as its default key, or with the
-// default key it has now when config names none.
+// default key it has now when config names none. The key stays empty when the factory
+// has no name for its default key either. A pinned factory keeps its key.
 func pinKey(factory common.EncrypterFactory, config *common.EncryptionConfig) *pinnedKeyFactory {
+	if pinned, ok := factory.(*pinnedKeyFactory); ok {
+		return pinned
+	}
 	keyID := config.DefaultKey
 	if keyID == "" {
 		keyID = factory.DefaultKeyID()
 	}
+	if keyID == "" {
+		keyID = encrypterKeyID(factory)
+	}
 	return &pinnedKeyFactory{EncrypterFactory: factory, keyID: keyID}
+}
+
+// encrypterKeyID returns the key ID that the default encrypter of factory reports, or an
+// empty one when factory does not resolve that ID to the same key.
+func encrypterKeyID(factory common.EncrypterFactory) string {
+	current, err := factory.GetEncrypter("")
+	if err != nil || current == nil || current.KeyID() == "" {
+		return ""
+	}
+	named, err := factory.GetEncrypter(current.KeyID())
+	if err != nil || named == nil || named.KeyID() != current.KeyID() || named.Algorithm() != current.Algorithm() {
+		return ""
+	}
+	return current.KeyID()
 }
 
 // pinEnabled returns factory with a pinned key when config is enabled. It leaves out a
