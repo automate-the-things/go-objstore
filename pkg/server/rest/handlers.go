@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -643,19 +644,12 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 // object and still return an error. An object that is gone already is no
 // failure: an earlier policy or another caller removed it.
 func (h *Handler) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
-	if errors.Is(err, common.ErrKeyNotFound) && (action != "archive" || h.sourceGone(ctx, key)) {
+	if !lifecycle.Failed(err) {
 		return false
 	}
 	slog.ErrorContext(ctx, "Failed to "+action+" object during policy application",
 		slog.String("key", key), slog.Any("error", err))
 	return true
-}
-
-// sourceGone reports whether an object no longer exists. An archive also returns the
-// errors of its destination, so an error that wraps ErrKeyNotFound does not prove it.
-func (h *Handler) sourceGone(ctx context.Context, key string) bool {
-	exists, err := objstore.Exists(ctx, h.keyRef(key))
-	return err == nil && !exists
 }
 
 // ApplyPolicies handles POST /api/v1/policies/apply - executes all lifecycle policies.
@@ -722,7 +716,7 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(h.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
 						if h.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
 							failed++
 						}
