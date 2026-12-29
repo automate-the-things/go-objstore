@@ -14,6 +14,7 @@
 package storagefs
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -32,9 +33,9 @@ func (c refusingChangeLog) RecordChange(event local.ChangeEvent) error {
 	return nil
 }
 
-// The local store reports the time of a write that it made but could not
-// record, so the new name gets the metadata of the renamed file.
-func TestRenameOnLocalStoreGivesMetadataWhenPutReportsLate(t *testing.T) {
+// The local store returns an error for a write that it made but could not
+// record. Both objects stay, and the new name gets no metadata.
+func TestRenameOnLocalStoreLeavesMetadataWhenPutReportsLate(t *testing.T) {
 	storage := local.New()
 	if err := storage.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
 		t.Fatalf("Configure: %v", err)
@@ -51,14 +52,23 @@ func TestRenameOnLocalStoreGivesMetadataWhenPutReportsLate(t *testing.T) {
 	if err := sfs.putMetadataInternal(renameOld, meta); err != nil {
 		t.Fatalf("metadata of %q: %v", renameOld, err)
 	}
-	want, err := sfs.Stat(renameOld)
-	if err != nil {
-		t.Fatalf("Stat: %v", err)
-	}
 
 	store.SetChangeLog(refusingChangeLog{key: renameNew})
 	if err := sfs.Rename(renameOld, renameNew); !errors.Is(err, errNotRecorded) {
 		t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
 	}
-	requireLikeOld(t, sfs, want)
+	for key, want := range map[string]bool{
+		renameOld:                  true,
+		renameNew:                  true,
+		metadataPrefix + renameOld: true,
+		metadataPrefix + renameNew: false,
+	} {
+		got, err := storage.Exists(context.Background(), key)
+		if err != nil {
+			t.Fatalf("Exists(%q): %v", key, err)
+		}
+		if got != want {
+			t.Errorf("Exists(%q) = %v, want %v", key, got, want)
+		}
+	}
 }
