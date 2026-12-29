@@ -282,9 +282,9 @@ func (r *openAPIReader) serverLines(operation string, item, op openAPIObject) {
 		}
 		r.add(operation, "server", "0 /")
 	}
-	for i, node := range list {
+	for i := range list {
 		at := fmt.Sprintf("%s server %d", operation, i)
-		url := r.text(at, r.object(at, node, "url", "description")["url"])
+		url := r.text(at, r.object(at, list[i], "url", "description")["url"])
 		if url == "" || strings.ContainsAny(url, "{} \n") {
 			r.fail("%s has the URL %q", at, url)
 		}
