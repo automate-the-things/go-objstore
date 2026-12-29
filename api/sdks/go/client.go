@@ -161,7 +161,9 @@ const (
 // ReplicationPolicy defines a replication configuration between storage backends.
 type ReplicationPolicy struct {
 	ID string
-	// SourceBackend is empty for the default backend of the server.
+	// SourceBackend can be empty in a policy that a server returns. A new policy needs
+	// it over REST, QUIC and MCP: the server refuses AddReplicationPolicy without it.
+	// Over gRPC the server does not check it, and a Unix socket does not carry it.
 	SourceBackend        string
 	SourceSettings       map[string]string
 	SourcePrefix         string
