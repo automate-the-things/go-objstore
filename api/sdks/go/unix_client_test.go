@@ -997,6 +997,37 @@ func TestUnixClient_ResponseIDMismatch(t *testing.T) {
 	assert.Nil(t, client.reader)
 }
 
+// TestUnixClient_NullID has the server answer with a null ID. An error comes so when
+// the server cannot read the request, and the caller gets it. A result without an ID
+// is not for the call. Both drop the connection.
+func TestUnixClient_NullID(t *testing.T) {
+	for name, tc := range map[string]struct{ answer, want string }{
+		"error, null ID":  {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"},"id":null}`, "rpc error -32700: parse error"},
+		"error, no ID":    {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"}}`, "rpc error -32700: parse error"},
+		"error, other ID": {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"},"id":7}`, "response id 7 does not match request id 1"},
+		"result, null ID": {`{"jsonrpc":"2.0","result":{},"id":null}`, "response id <nil> does not match request id 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sockPath := filepath.Join(t.TempDir(), "test.sock")
+			ln, err := net.Listen("unix", sockPath)
+			require.NoError(t, err)
+			defer ln.Close()
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+			conn, err := ln.Accept()
+			require.NoError(t, err)
+			defer conn.Close()
+
+			// The answer waits in the socket until the client has sent its request.
+			_, err = conn.Write([]byte(tc.answer + "\n"))
+			require.NoError(t, err)
+
+			require.EqualError(t, client.Delete(t.Context(), "k"), tc.want)
+			assert.Nil(t, client.conn)
+		})
+	}
+}
+
 // TestUnixClient_ReconnectsAfterConnectionLoss verifies the client re-dials
 // lazily after the server closes the connection (e.g. the 30s idle read
 // deadline), instead of failing every subsequent call.
