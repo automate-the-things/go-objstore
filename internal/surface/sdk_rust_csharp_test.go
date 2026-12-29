@@ -50,9 +50,9 @@ func TestRustModuleFiles(t *testing.T) {
 		{"private inline module", "pub struct B;\nmod c { pub struct D; pub fn e() {} }\n", "", "", "B struct"},
 		{"generated code in a private module", "pub struct B;\nmod pb { include!(\"proto/objstore.v1.rs\"); }\n", "", "", "B struct"},
 		{"module of the tests", "pub mod a;\n#[cfg(test)]\n#[path = \"b.rs\"]\nmod c;\n", "", "", "a module; a.A struct"},
-		{"usual library file", "pub mod a;\n", "[package]\nname = \"a-b\"\n[lib]\npath = \"src/lib.rs\"\n\n[[example]]\nname = \"c\"\npath = \"examples/a.rs\"\n", "", "a module; a.A struct; crate name a_b; crate package a-b; crate runtime rust >=1"},
-		{"library with its own name", "pub mod a;\n", "lib.name = 'c' # x\n[package]\nname = \"a-b\"\n", "", "a module; a.A struct; crate name c; crate package a-b; crate runtime rust >=1"},
-		{"no public name", "mod a;\n", "[package]\nname = \"a\"\n", "no public name", ""},
+		{"usual library file", "pub mod a;\n", "[package]\nname = \"a-b\"\nrust-version = \"1.85\"\n[lib]\npath = \"src/lib.rs\"\n\n[[example]]\nname = \"c\"\npath = \"examples/a.rs\"\n", "", "a module; a.A struct; crate name a_b; crate package a-b; crate runtime rust >=1.85"},
+		{"library with its own name", "pub mod a;\n", "lib.name = 'c' # x\n[package]\nname = \"a-b\"\nrust-version = \"1.85\"\n", "", "a module; a.A struct; crate name c; crate package a-b; crate runtime rust >=1.85"},
+		{"no public name", "mod a;\n", "[package]\nname = \"a\"\nrust-version = \"1.85\"\n", "no public name", ""},
 		{"no name", "pub mod a;\n", "[package]\nversion = \"1\"\n", "the package has no name", ""},
 		{"package as a value", "pub mod a;\n", "package = { name = \"a\" }\n", "Cargo.toml:1", ""},
 		{"name with a space", "pub mod a;\n", "[package]\nname = \"a b\"\n", "Cargo.toml:2", ""},
@@ -183,7 +183,7 @@ func TestRustCrateRenamed(t *testing.T) {
 		}
 		return got
 	}
-	const old = "[package]\nname = \"a-b\"\n[lib]\nname = \"b\"\n"
+	const old = "[package]\nname = \"a-b\"\nrust-version = \"1.85\"\n[lib]\nname = \"b\"\n"
 	for _, tc := range []struct{ name, manifest, refused string }{
 		{"library", strings.Replace(old, "\"b\"", "\"c\"", 1), "crate name b"},
 		{"library that gets the name of the package", strings.Replace(old, "name = \"b\"\n", "", 1), "crate name b"},
