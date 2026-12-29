@@ -327,7 +327,16 @@ if err != nil {
 }
 fmt.Printf("Total synced: %d objects, %d bytes\n",
     status.TotalObjectsSynced, status.TotalBytesSynced)
+if status.LastRunObjectsSynced != nil {
+    fmt.Printf("Last run: %s, %d objects, error %q\n",
+        status.State, *status.LastRunObjectsSynced, status.LastRunError)
+}
 ```
+
+The totals cover every run, and are zero when the server does not send them. Over REST
+and QUIC a server can describe only the last run. `State`, `LastRunObjectsSynced` and
+`LastRunError` hold what it says of that run. `LastRunObjectsSynced` is `nil` when the
+server does not send the number.
 
 ### Archive Operations
 

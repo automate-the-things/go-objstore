@@ -669,8 +669,8 @@ func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 }
 
 // GetReplicationStatus retrieves replication status via GET /replication/status/{id}.
-// An answer in the form of the API document tells only of the last run: the synced total
-// is then its number of objects, and the error total is one when it names an error.
+// An answer in the form of the API document tells only of the last run: its state, number
+// of objects and error are in fields of their own, and the totals are zero.
 func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) (*ReplicationStatus, error) {
 	reqURL := fmt.Sprintf("%s/replication/status/%s", c.baseURL, url.PathEscape(policyID))
 
