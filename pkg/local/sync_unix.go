@@ -40,6 +40,12 @@ func syncDir(root *os.Root, dir string) error {
 	return d.Close()
 }
 
+// isDiskFull reports whether the error says that the disk, or the share of it that the
+// user can have, has no room for a new file.
+func isDiskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+
 // identifyDirectory returns the identity of an open directory: its device and
 // its inode.
 func identifyDirectory(dir *os.Root) (directoryID, error) {
