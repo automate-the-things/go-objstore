@@ -15,12 +15,14 @@ package replication
 
 import (
 	"context"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
 // unnamedFactory has no name for its default key, which changes from key-a to key-b
@@ -109,6 +111,106 @@ func TestSyncKeepsKeyReportedByEncrypter(t *testing.T) {
 			}
 		})
 	}
+}
+
+// relabeled is a factory whose encrypters for the key known to it as encKeyA report
+// another ID, once the check before the sync has seen the right one.
+type relabeled struct {
+	xorFactory
+	lookups *atomic.Int32
+	checks  int32
+	id      string
+}
+
+func (f relabeled) GetEncrypter(keyID string) (common.Encrypter, error) {
+	encrypter, err := f.xorFactory.GetEncrypter(keyID)
+	if err != nil || f.lookups.Add(1) <= f.checks {
+		return encrypter, err
+	}
+	return reporting{encrypter, f.id}, nil
+}
+
+type reporting struct {
+	common.Encrypter
+	id string
+}
+
+func (e reporting) KeyID() string { return e.id }
+
+// An encrypter that reports no key ID, or one that its factory does not know, writes an
+// object that names the key of the policy, so that the object stays readable when the
+// default key of the factory changes.
+func TestSyncRecordsResolvableKey(t *testing.T) {
+	for _, side := range []string{encBackend, encDest} {
+		for name, id := range map[string]string{"no ID": "", "unknown ID": "handle-7"} {
+			for from, checks := range map[string]int32{"from the start": 0, "after the check": 1} {
+				t.Run(side+"/"+name+"/"+from, func(t *testing.T) {
+					policy, dst := encryptedPolicy(t, side, common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA})
+					if side == encBackend {
+						putObject(t, policy.SourceSettings[fieldPath], "obj", xorFactory{encKeyA})
+					}
+					syncer, err := directSyncer(policy, side, relabeled{xorFactory{encKeyA}, new(atomic.Int32), checks, id})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if result, err := syncer.SyncAll(t.Context()); err != nil || result.Synced != 1 {
+						t.Fatalf("SyncAll = %+v, %v; want one object", result, err)
+					}
+
+					// The default key is another one by now.
+					rotated := xorFactory{encKeyB, encKeyA}
+					store := local.New()
+					if err := store.Configure(map[string]string{fieldPath: dst}, common.Credentials{}); err != nil {
+						t.Fatal(err)
+					}
+					if side == encBackend {
+						store.(*local.Local).SetAtRestEncrypterFactory(rotated)
+					} else {
+						store = common.NewEncryptedStorage(store, rotated)
+					}
+					body, err := store.Get("obj")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = body.Close() }()
+					if got, err := io.ReadAll(body); err != nil || string(got) != encPlaintext {
+						t.Errorf("read %q, %v; want %q", got, err, encPlaintext)
+					}
+				})
+			}
+		}
+	}
+}
+
+// An encrypter can report a more exact ID than the name that the policy has. The object
+// keeps it when the factory knows it.
+func TestSyncKeepsExactKeyID(t *testing.T) {
+	policy, dst := encryptedPolicy(t, encDest, common.EncryptionConfig{Enabled: true, DefaultKey: "alias"})
+	syncer, err := directSyncer(policy, encDest, aliasFactory{xorFactory{encKeyA}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := syncer.SyncAll(t.Context()); err != nil || result.Synced != 1 {
+		t.Fatalf("SyncAll = %+v, %v; want one object", result, err)
+	}
+	store := local.New()
+	if err := store.Configure(map[string]string{fieldPath: dst}, common.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := store.GetMetadata(t.Context(), "obj")
+	if err != nil || metadata.Custom["encryption_key_id"] != encKeyA {
+		t.Errorf("metadata %+v, %v; want the key %s", metadata, err, encKeyA)
+	}
+}
+
+// aliasFactory resolves the name alias to its default key.
+type aliasFactory struct{ xorFactory }
+
+func (f aliasFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
+	if keyID == "alias" {
+		keyID = ""
+	}
+	return f.xorFactory.GetEncrypter(keyID)
 }
 
 // A layer that is only read, and one whose policy names the key, need no name from the
