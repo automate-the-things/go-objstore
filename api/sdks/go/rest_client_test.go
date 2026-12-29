@@ -250,23 +250,29 @@ func TestRESTClient_TriggerReplication_Answers(t *testing.T) {
 func checkStatusAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
 	t.Helper()
 	last := time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC)
+	count := func(n int64) *int64 { return &n }
 	for name, tc := range map[string]struct {
 		body string
 		want *ReplicationStatus
 	}{
 		"documented": {
 			`{"policy_id":"r","status":"completed","objects_replicated":42,"last_run":"2025-11-05T10:00:00Z","error":""}`,
-			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 42, LastSyncTime: last},
+			&ReplicationStatus{PolicyID: "r", State: "completed", LastRunObjectsSynced: count(42), LastSyncTime: last},
 		},
 		"documented without a policy": {
 			`{"status":"completed","objects_replicated":42,"last_run":"2025-11-05T10:00:00Z"}`,
-			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 42, LastSyncTime: last},
+			&ReplicationStatus{PolicyID: "r", State: "completed", LastRunObjectsSynced: count(42), LastSyncTime: last},
 		},
 		"documented with an error": {
 			`{"policy_id":"r","status":"failed","objects_replicated":0,"error":"no route"}`,
-			&ReplicationStatus{PolicyID: "r", TotalErrors: 1},
+			&ReplicationStatus{PolicyID: "r", State: "failed", LastRunObjectsSynced: count(0), LastRunError: "no route"},
 		},
-		"status only": {`{"status":"running"}`, &ReplicationStatus{PolicyID: "r"}},
+		"running":    {`{"status":"running"}`, &ReplicationStatus{PolicyID: "r", State: "running"}},
+		"completed":  {`{"status":"completed"}`, &ReplicationStatus{PolicyID: "r", State: "completed"}},
+		"failed":     {`{"status":"failed"}`, &ReplicationStatus{PolicyID: "r", State: "failed"}},
+		"count only": {`{"policy_id":"r","objects_replicated":42}`, &ReplicationStatus{PolicyID: "r", LastRunObjectsSynced: count(42)}},
+		"time only":  {`{"last_run":"2025-11-05T10:00:00Z"}`, &ReplicationStatus{PolicyID: "r", LastSyncTime: last}},
+		"error only": {`{"error":"no route"}`, &ReplicationStatus{PolicyID: "r", LastRunError: "no route"}},
 		"totals": {
 			`{"success":true,"policy_id":"r","source_backend":"local","destination_backend":"s3","enabled":true,"total_objects_synced":7,"total_objects_deleted":1,"total_bytes_synced":9,"total_errors":2,"last_sync_time":"2025-11-05T10:00:00Z","average_sync_duration":"2s","sync_count":3}`,
 			&ReplicationStatus{
@@ -277,11 +283,18 @@ func checkStatusAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) 
 		},
 		"totals and the last run": {
 			`{"policy_id":"r","status":"failed","objects_replicated":4,"error":"no route","total_objects_synced":7,"total_errors":2,"average_sync_duration":"2s"}`,
-			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 7, TotalErrors: 2, AverageSyncDurationMs: 2000},
+			&ReplicationStatus{
+				PolicyID: "r", TotalObjectsSynced: 7, TotalErrors: 2, AverageSyncDurationMs: 2000,
+				State: "failed", LastRunObjectsSynced: count(4), LastRunError: "no route",
+			},
 		},
 		"null":              {`null`, nil},
 		"null status":       {`{"policy_id":"r","status":null,"objects_replicated":42}`, nil},
-		"no status":         {`{"policy_id":"r","objects_replicated":42}`, nil},
+		"policy only":       {`{"policy_id":"r"}`, nil},
+		"list":              {`[]`, nil},
+		"null count":        {`{"policy_id":"r","status":"completed","objects_replicated":null}`, nil},
+		"null total":        {`{"policy_id":"r","status":"completed","total_objects_synced":null}`, nil},
+		"total of a string": {`{"policy_id":"r","status":"completed","total_objects_synced":"7"}`, nil},
 		"count of a string": {`{"policy_id":"r","status":"completed","objects_replicated":"42"}`, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

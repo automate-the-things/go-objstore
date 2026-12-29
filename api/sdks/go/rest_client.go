@@ -521,6 +521,24 @@ func decodeFields(raw []byte, dest any, what string, names ...string) error {
 	return json.Unmarshal(raw, dest)
 }
 
+// checkOptionalFields reports an error when raw is no JSON object, or when a field of
+// names is null in it. A server leaves such a field out when it has no value for it.
+func checkOptionalFields(raw []byte, what string, names ...string) error {
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return err
+	}
+	if sent == nil {
+		return fmt.Errorf("%w: %s is null", ErrOperationFailed, what)
+	}
+	for _, name := range names {
+		if string(sent[name]) == "null" {
+			return fmt.Errorf("%w: %s with null in the field %s", ErrOperationFailed, what, name)
+		}
+	}
+	return nil
+}
+
 // decodeBodyFields is decodeFields for the body of an HTTP answer.
 func decodeBodyFields(body io.Reader, dest any, what string, names ...string) error {
 	var raw json.RawMessage
@@ -627,37 +645,46 @@ type statusAnswer struct {
 	PolicyID string `json:"policy_id"`
 
 	Status            string `json:"status"`
-	ObjectsReplicated int64  `json:"objects_replicated"`
+	ObjectsReplicated *int64 `json:"objects_replicated"`
 	LastRun           string `json:"last_run"`
 	Error             string `json:"error"`
 
 	SourceBackend       string `json:"source_backend"`
 	DestinationBackend  string `json:"destination_backend"`
 	Enabled             bool   `json:"enabled"`
-	TotalObjectsSynced  *int64 `json:"total_objects_synced"`
+	TotalObjectsSynced  int64  `json:"total_objects_synced"`
 	TotalObjectsDeleted int64  `json:"total_objects_deleted"`
 	TotalBytesSynced    int64  `json:"total_bytes_synced"`
-	TotalErrors         *int64 `json:"total_errors"`
+	TotalErrors         int64  `json:"total_errors"`
 	LastSyncTime        string `json:"last_sync_time"`
 	AverageSyncDuration string `json:"average_sync_duration"`
 	SyncCount           int64  `json:"sync_count"`
 }
 
+// tellsLastRun reports whether the answer has a documented field about the last run.
+func (a *statusAnswer) tellsLastRun() bool {
+	return a.Status != "" || a.ObjectsReplicated != nil || a.LastRun != "" || a.Error != ""
+}
+
 // decodeStatusAnswer returns the status in the answer to a request for the policy
-// policyID. An answer with the documented status needs no other field. What it says of
-// the last run stands in for the totals that it does not have. An answer without a
-// status must have the totals.
+// policyID. An answer that tells of the last run needs no other field, and what it says
+// of that run never stands in for a total. An answer that does not must have the totals.
 func decodeStatusAnswer(body io.Reader, policyID string) (*ReplicationStatus, error) {
+	const what = "replication status answer"
 	var raw json.RawMessage
 	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		return nil, err
+	}
+	if err := checkOptionalFields(raw, what, "status", "objects_replicated",
+		"total_objects_synced", "total_objects_deleted", "total_bytes_synced", "total_errors", "sync_count"); err != nil {
 		return nil, err
 	}
 	var sent statusAnswer
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		return nil, err
 	}
-	if sent.Status == "" {
-		if err := decodeFields(raw, &sent, "replication status answer",
+	if !sent.tellsLastRun() {
+		if err := decodeFields(raw, &sent, what,
 			"policy_id", "total_objects_synced", "average_sync_duration"); err != nil {
 			return nil, err
 		}
@@ -666,22 +693,18 @@ func decodeStatusAnswer(body io.Reader, policyID string) (*ReplicationStatus, er
 	}
 
 	status := &ReplicationStatus{
-		PolicyID:            sent.PolicyID,
-		SourceBackend:       sent.SourceBackend,
-		DestinationBackend:  sent.DestinationBackend,
-		Enabled:             sent.Enabled,
-		TotalObjectsSynced:  sent.ObjectsReplicated,
-		TotalObjectsDeleted: sent.TotalObjectsDeleted,
-		TotalBytesSynced:    sent.TotalBytesSynced,
-		SyncCount:           sent.SyncCount,
-	}
-	if sent.TotalObjectsSynced != nil {
-		status.TotalObjectsSynced = *sent.TotalObjectsSynced
-	}
-	if sent.TotalErrors != nil {
-		status.TotalErrors = *sent.TotalErrors
-	} else if sent.Error != "" {
-		status.TotalErrors = 1
+		PolicyID:             sent.PolicyID,
+		SourceBackend:        sent.SourceBackend,
+		DestinationBackend:   sent.DestinationBackend,
+		Enabled:              sent.Enabled,
+		TotalObjectsSynced:   sent.TotalObjectsSynced,
+		TotalObjectsDeleted:  sent.TotalObjectsDeleted,
+		TotalBytesSynced:     sent.TotalBytesSynced,
+		TotalErrors:          sent.TotalErrors,
+		SyncCount:            sent.SyncCount,
+		State:                sent.Status,
+		LastRunObjectsSynced: sent.ObjectsReplicated,
+		LastRunError:         sent.Error,
 	}
 	if d, err := time.ParseDuration(sent.AverageSyncDuration); err == nil {
 		status.AverageSyncDurationMs = d.Milliseconds()
@@ -938,8 +961,8 @@ func (c *RESTClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 }
 
 // GetReplicationStatus retrieves replication status and metrics via GET /replication/status/{id}.
-// An answer in the form of the API document tells only of the last run: the synced total
-// is then its number of objects, and the error total is one when it names an error.
+// An answer in the form of the API document tells only of the last run: its state, number
+// of objects and error are in fields of their own, and the totals are zero.
 func (c *RESTClient) GetReplicationStatus(ctx context.Context, policyID string) (*ReplicationStatus, error) {
 	reqURL := fmt.Sprintf("%s/replication/status/%s", c.baseURL, url.PathEscape(policyID))
 
