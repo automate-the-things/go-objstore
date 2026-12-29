@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,37 +84,65 @@ func (a *policiesAnswer) failure() error {
 	return fmt.Errorf("%w: %s", ErrServerError, message)
 }
 
+// syncCounts are the fields that tell a sync result from another answer. A
+// server sends all of them, and an answer with none of them is not a result.
+var syncCounts = []string{"synced", "deleted", "failed"}
+
 // readSyncAnswer returns the sync result of the answer in body. The REST and QUIC
 // servers send it in a field of its own, with the duration as text. An answer
-// without that field is the result itself.
+// without that field is the result itself, as an older server sends it. An answer
+// that holds no result is an error, and so is one whose result is null.
 func readSyncAnswer(body io.Reader) (*common.SyncResult, error) {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return nil, err
 	}
-	var answer struct {
-		Result *struct {
-			common.SyncResult
-			Duration string `json:"duration"`
-		} `json:"result"`
-	}
+	var answer map[string]json.RawMessage
 	if err := json.Unmarshal(data, &answer); err != nil {
 		return nil, err
 	}
-	if answer.Result == nil {
-		var result common.SyncResult
-		if err := json.Unmarshal(data, &result); err != nil {
+	if wrapped, ok := answer["result"]; ok {
+		return readSyncResult(wrapped)
+	}
+	return readSyncResult(data)
+}
+
+// readSyncResult returns the sync result in data. Its duration is a text such as
+// "1.5s", or a number of nanoseconds from an older server.
+func readSyncResult(data []byte) (*common.SyncResult, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(syncCounts, func(name string) bool {
+		value, ok := fields[name]
+		return ok && string(value) != "null"
+	}) {
+		return nil, fmt.Errorf("%w: the answer has no count of objects", ErrNoSyncResult)
+	}
+	var result struct {
+		common.SyncResult
+		Duration json.RawMessage `json:"duration"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	if len(result.Duration) == 0 {
+		return &result.SyncResult, nil
+	}
+	var text string
+	if json.Unmarshal(result.Duration, &text) != nil {
+		if err := json.Unmarshal(result.Duration, &result.SyncResult.Duration); err != nil {
 			return nil, err
 		}
-		return &result, nil
+		return &result.SyncResult, nil
 	}
-	result := answer.Result.SyncResult
-	if answer.Result.Duration != "" {
-		if result.Duration, err = time.ParseDuration(answer.Result.Duration); err != nil {
-			return nil, err
-		}
+	duration, err := time.ParseDuration(text)
+	if err != nil {
+		return nil, err
 	}
-	return &result, nil
+	result.SyncResult.Duration = duration
+	return &result.SyncResult, nil
 }
 
 // NewClient creates a new client based on the protocol specified in the config
