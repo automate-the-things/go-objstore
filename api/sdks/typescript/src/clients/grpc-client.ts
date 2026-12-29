@@ -75,6 +75,7 @@ import {
 } from '../grpc-types';
 import { ConnectionError } from '../errors';
 import { directory } from './directory';
+import { succeeded } from './outcome';
 import {
   validatePutRequest,
   validateGetRequest,
@@ -546,19 +547,20 @@ export class GrpcClient implements IObjectStoreClient {
           return;
         }
 
+        const result = response.result
+          ? {
+              policyId: response.result.policyId,
+              synced: Number(response.result.synced),
+              deleted: Number(response.result.deleted),
+              failed: Number(response.result.failed),
+              bytesTotal: Number(response.result.bytesTotal),
+              durationMs: Number(response.result.durationMs),
+              errors: response.result.errors || [],
+            }
+          : undefined;
         resolve({
-          success: response.success,
-          result: response.result
-            ? {
-                policyId: response.result.policyId,
-                synced: Number(response.result.synced),
-                deleted: Number(response.result.deleted),
-                failed: Number(response.result.failed),
-                bytesTotal: Number(response.result.bytesTotal),
-                durationMs: Number(response.result.durationMs),
-                errors: response.result.errors || [],
-              }
-            : undefined,
+          success: succeeded({ success: response.success, result }),
+          result,
           message: response.message,
         });
       });
