@@ -9,7 +9,9 @@ package objstore
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,7 +30,18 @@ func TestApplyPoliciesOutcome(t *testing.T) {
 		"no field":  {map[string]any{"policies_count": 1, "objects_processed": 2}, true},
 	} {
 		answer := func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, tc.answer) }
-		for transport, client := range map[string]Client{"rest": restServer(t, answer), "quic": quicServer(t, answer)} {
+		body, err := json.Marshal(tc.answer)
+		require.NoError(t, err)
+		mcpServer := httptest.NewServer(mcpTestHandler(t, "objstore_apply_policies", string(body), ""))
+		t.Cleanup(mcpServer.Close)
+		mcpClient := newMCPClientForTest(t, mcpServer.URL)
+		t.Cleanup(func() { _ = mcpClient.Close() })
+		_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) { return tc.answer, nil })
+		unixClient := newUnixClientForTest(t, sockPath)
+		t.Cleanup(func() { _ = unixClient.Close() })
+		for transport, client := range map[string]Client{
+			"rest": restServer(t, answer), "quic": quicServer(t, answer), "mcp": mcpClient, "unix": unixClient,
+		} {
 			t.Run(transport+" "+name, func(t *testing.T) {
 				result, err := client.ApplyPolicies(context.Background())
 				require.NoError(t, err)
