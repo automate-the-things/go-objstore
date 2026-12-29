@@ -58,6 +58,13 @@ module ObjectStore
         end
       end
 
+      # Report whether a policy run succeeded. The success field decides, and a
+      # run with failed actions is a failure. An older server leaves the fields
+      # out, and its answer counts as a success.
+      def run_succeeded?(answer)
+        answer["success"] != false && !answer["failed_actions"].to_i.positive?
+      end
+
       # Extract the policy array from a get_policies/get_replication_policies
       # result. The Unix server returns a bare JSON array; other transports
       # wrap it in a {"policies" => [...]} hash. Accept both.
