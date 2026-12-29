@@ -284,9 +284,6 @@ func TestVerifyUnreadablePolicies(t *testing.T) {
 	}
 }
 
-// TestServiceCheckServerPolicy checks a service configuration through the SDK.
-// The check covers the server that takes the backups also when the prune identity
-// connects to another one.
 // TestServerPolicyUnopened runs prune and verify through the SDK on a repository
 // that lost its config or its keys. Both name the policy that covers it, and
 // print the error of the open also when the policies cannot be read.
@@ -425,6 +422,9 @@ func TestServicePruneUnopened(t *testing.T) {
 	}
 }
 
+// TestServiceCheckServerPolicy checks a service configuration through the SDK.
+// The check covers the server that takes the backups also when the prune identity
+// connects to another one.
 func TestServiceCheckServerPolicy(t *testing.T) {
 	t.Parallel()
 	own, ownAddr := newGRPCStore(t)
@@ -490,8 +490,6 @@ func TestServiceCheckPruneIdentity(t *testing.T) {
 	}
 }
 
-// TestGRPCLargePacks backs up, restores and verifies through a gRPC server a
-// repository whose pack is larger than gRPC's default 4 MiB message limit.
 // TestPolicyTimeout runs the commands that read the policies against a server that
 // accepts the call and never answers it. Each ends at its request timeout.
 func TestPolicyTimeout(t *testing.T) {
@@ -536,6 +534,8 @@ func TestPolicyTimeout(t *testing.T) {
 	})
 }
 
+// TestGRPCLargePacks backs up, restores and verifies through a gRPC server a
+// repository whose pack is larger than gRPC's default 4 MiB message limit.
 func TestGRPCLargePacks(t *testing.T) {
 	t.Parallel()
 	srv, addr := newGRPCStore(t)

@@ -912,9 +912,6 @@ func TestCheckPackStops(t *testing.T) {
 	sameContents(t, before, contents(fx.mem))
 }
 
-// TestOnlyCopyDamaged prunes when the only copy of a chunk that a snapshot
-// needs is marked as damaged or missing. The mark stays, so the next backup
-// stores the chunk again and both snapshots restore.
 // lose deletes the packs from the store and returns what they held.
 func (fx *fixture) lose(t *testing.T, packs map[seal.ID]bool) map[string][]byte {
 	t.Helper()
@@ -1408,9 +1405,6 @@ func TestEveryCopyMissing(t *testing.T) {
 	fx.verify(t, false)
 }
 
-// TestMarksOnlyMissing stops a run at a chunk without a good copy, while the
-// listing leaves out a pack that the store still returns. That pack is not
-// missing and gets no mark.
 // TestOnlyPackMissing loses the only pack of a chunk that the newest snapshot
 // needs. The policy keeps that snapshot alone, but the older one is the only one
 // that restores, so prune stops, names the pack, marks it and removes nothing. The
@@ -1840,6 +1834,9 @@ func TestUnusedPackDeniedButReadable(t *testing.T) {
 	fx.verify(t, false)
 }
 
+// TestMarksOnlyMissing stops a run at a chunk without a good copy, while the
+// listing leaves out a pack that the store still returns. That pack is not
+// missing and gets no mark.
 func TestMarksOnlyMissing(t *testing.T) {
 	t.Parallel()
 	small := content(5, 2<<10)
@@ -1865,6 +1862,9 @@ func TestMarksOnlyMissing(t *testing.T) {
 	}
 }
 
+// TestOnlyCopyDamaged prunes when the only copy of a chunk that a snapshot
+// needs is marked as damaged or missing. The mark stays, so the next backup
+// stores the chunk again and both snapshots restore.
 func TestOnlyCopyDamaged(t *testing.T) {
 	t.Parallel()
 	a := map[string][]byte{"a": fileA}
