@@ -124,7 +124,7 @@ func TestSDKChanges(t *testing.T) {
 		},
 		{
 			"python", "changed type of an optional field", "objstore/models.py",
-			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field Dict[str, str]",
+			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field typing.Dict[str, str]",
 		},
 		{
 			"python", "changed default of a field", "objstore/models.py",
@@ -143,7 +143,11 @@ func TestSDKChanges(t *testing.T) {
 		{
 			"python", "changed return type", "objstore/client.py",
 			"def get(self, key: str) -> tuple[bytes, Metadata]", "def get(self, key: str) -> bytes",
-			"client.ObjectStoreClient.get returns tuple[bytes, Metadata]",
+			"client.ObjectStoreClient.get returns tuple[bytes, objstore.models.Metadata]",
+		},
+		{
+			"python", "another type under the same name", "objstore/models.py", "from datetime import datetime", "from datetime import date as datetime",
+			"models.Metadata.last_modified field typing.Optional[datetime.datetime]",
 		},
 		{"python", "added method", "objstore/rest_client.py", "    def close(self)", "    def ping(self) -> None:\n        pass\n\n    def close(self)", ""},
 		{"python", "removed attribute", "objstore/exceptions.py", "        self.status_code = status_code\n", "", "exceptions.ObjectStoreError.status_code attribute"},
@@ -771,6 +775,63 @@ func TestPythonTypes(t *testing.T) {
 				t.Errorf("the change is %s, want %s:\n%s", got, tc.want, diff)
 			}
 		})
+	}
+}
+
+// TestPythonImports changes what an imported name of a module stands for, and
+// compares the lines of both.
+func TestPythonImports(t *testing.T) {
+	t.Parallel()
+	read := func(t *testing.T, source string) ([]string, error) {
+		t.Helper()
+		return SDKAPI(fstest.MapFS{
+			"objstore/__init__.py": {Data: nil},
+			"objstore/_b.py":       {Data: []byte("from io import BytesIO as C\nclass D: pass\nclass E: pass\n")},
+			"objstore/_c.py":       {Data: []byte("import objstore._b as b\nclass D: pass\n")},
+			sdkEntry["python"]:     {Data: []byte(source)},
+		}, "python")
+	}
+	const field = "class A:\n    x: Optional[date]\n"
+	for _, tc := range []struct{ name, old, current, want string }{
+		{"type of a field", "from datetime import datetime as date\n" + field, "from datetime import date\n" + field, "a.A.x required-field Optional[datetime.datetime]"},
+		{"type of a parameter", "from m import X\ndef f(a: X): pass", "from n import X\ndef f(a: X): pass", "a.f.1 type m.X"},
+		{"type of a result", "from m import X\ndef f() -> 'List[X]': pass", "from n import X\ndef f() -> 'List[X]': pass", "a.f returns List[m.X]"},
+		{"base class", "from m import X\nclass A(X): pass", "from n import X\nclass A(X): pass", "a.A extends m.X"},
+		{"module", "import m as x\ndef f(a: x.X): pass", "import n as x\ndef f(a: x.X): pass", "a.f.1 type m.X"},
+		{"default", "from m import X\ndef f(a=X.Y): pass", "from n import X\ndef f(a=X.Y): pass", "a.f.1 default m.X.Y"},
+		{"factory", "from m import X\nclass A:\n    x: int = Field(default_factory=X)", "from n import X\nclass A:\n    x: int = Field(default_factory=X)", "a.A.x default-factory m.X"},
+		{"import instead of a declaration", "class X: pass\ndef f(a: X): pass", "from m import X\ndef f(a: X): pass", "a.f.1 type X"},
+		{"one branch", "try:\n    from m import X\nexcept E:\n    X = None\ndef f(a: X): pass", "try:\n    from n import X\nexcept E:\n    X = None\ndef f(a: X): pass", "a.f.1 type m.X or objstore.a.X"},
+		{"import of another module", "from objstore._b import C\ndef f(a: C): pass", "from objstore._b import E as C\ndef f(a: C): pass", "a.f.1 type io.BytesIO"},
+		{"other ways to import", "from objstore._b import C, D\ndef f(a: C, b: D): pass", "import objstore._b\nfrom . import _c as c\ndef f(a: objstore._b.C, b: c.b.D): pass", ""},
+		{"import under another name", "from m import X\ndef f(a: X): pass", "from m import X as Y\ndef f(a: Y): pass", ""},
+		{"enum under another name", "from enum import Enum\nclass A(Enum):\n    X = 1", "from enum import Enum as E\nclass A(E):\n    X = 1", ""},
+		{"member and keyword with the name", "from m import X\ndef f(a: y.X = z(X=1)): pass", "from n import X\ndef f(a: y.X = z(X=1)): pass", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := read(t, tc.old+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := read(t, tc.current+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			diff := CompareLines(old, current)
+			if tc.want == "" && !diff.Empty() || tc.want != "" && !slices.Contains(diff.Removed, tc.want) {
+				t.Errorf("the change must refuse %q:\n%s", tc.want, diff)
+			}
+		})
+	}
+	for _, tc := range []struct{ source, want string }{
+		{"from m import *", "an import"},
+		{"class A:\n    from m import X", "an import in a class"},
+		{"from objstore._b import F\ndef f(a: F): pass", "does not declare F"},
+		{"from objstore._d import F\ndef f(a: F): pass", "objstore/_d/__init__.py: file does not exist"},
+	} {
+		_, err := read(t, tc.source+"\ndef g(a: int): pass\n")
+		wantErr(t, err, tc.want)
 	}
 }
 

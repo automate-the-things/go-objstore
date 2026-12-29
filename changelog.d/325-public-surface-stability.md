@@ -19,6 +19,7 @@
 - surfaces: `make upgrade-data` refuses a link in the path of the directory that holds the recorded data, `api/surface/upgrade`, because git records nothing behind a link (#325)
 - surfaces: the guard of the OpenAPI document refuses a new required parameter whose name has a dot in it (#325)
 - surfaces: the guard of the TypeScript SDK records the number that each member of an enum has, also when the source leaves it to the member before (#325)
+- Python SDK: `make surface-check` records what an imported name in a public annotation, base class or default value stands for, so another import behind the same name counts as a change of the API (#325)
 - TypeScript SDK: a unit test builds the package and loads it with `import` and with `require` (#325)
 
 ### Changed

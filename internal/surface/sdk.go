@@ -888,12 +888,13 @@ func fileExists(fsys fs.FS, file string) bool {
 func pythonAPI(fsys fs.FS) []string {
 	identity := pythonIdentity(fsys)
 	var lines []string
+	pkg := &pythonPackage{fsys: fsys, bound: map[string]map[string][]pythonBinding{}}
 	for _, file := range sdkFiles(fsys, "objstore", ".py", "objstore/proto") {
 		module := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(file, "objstore/"), ".py"), "/", ".")
-		p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file))}
+		p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file)), pkg: pkg}
 		switch {
 		case module == "__init__":
-			p.exports(fsys)
+			p.exports()
 		case strings.HasPrefix(module, "_"):
 			continue
 		default:
@@ -945,6 +946,9 @@ type pythonReader struct {
 	file  string
 	lines []*sdkReader
 	out   []string
+	// pkg says what the imported names of the file stand for. The reader of a
+	// generated file has none.
+	pkg *pythonPackage
 }
 
 // pythonLines joins the tokens of each logical line, without the backslashes
@@ -980,14 +984,14 @@ func (p *pythonReader) add(format string, args ...any) {
 
 // exports reads __init__.py, where only imports from the package export names.
 // Each has a line with the declaration it stands for.
-func (p *pythonReader) exports(fsys fs.FS) {
+func (p *pythonReader) exports() {
 	for _, l := range p.lines {
 		switch {
 		case l.tokens[0].quoted:
 		case l.peek() == importFrom:
 			module, names := pythonImport(l)
 			for _, name := range names {
-				p.add("%s export %s", name.exported, pythonTarget(fsys, module, name.imported))
+				p.add("%s export %s", name.exported, p.pkg.target(module, name.imported))
 			}
 		case l.accept("__all__"):
 			// `from package import *` takes exactly these names.
@@ -1042,38 +1046,45 @@ func pythonImport(l *sdkReader) (module string, names []pythonName) {
 	return module, names
 }
 
-// pythonTarget returns the declaration that a name of a module stands for, as
-// objstore.module.Name. It follows the imports from one module of the package
-// to the next. A name that the branches of a module bind in more than one way
-// has each target. seen holds the names on the way.
-func pythonTarget(fsys fs.FS, module, name string, seen ...string) string {
-	symbol := module + "." + name
+// pythonBinding is one meaning that a module gives to a name: the name of
+// another module, that module itself when name is empty, or a declaration of
+// its own when module is empty too.
+type pythonBinding struct{ module, name string }
+
+// pythonPackage finds what the names in the modules of the package stand for.
+type pythonPackage struct {
+	fsys fs.FS
+	// bound holds the names of each file that was read.
+	bound map[string]map[string][]pythonBinding
+}
+
+// file returns the file of a module of the package.
+func (k *pythonPackage) file(module string) (file string, ok bool) {
 	if module != "objstore" && !strings.HasPrefix(module, "objstore.") {
-		return symbol
-	}
-	exists := func(file string) bool {
-		_, err := fs.Stat(fsys, file)
-		return err == nil
+		return "", false
 	}
 	dir := strings.ReplaceAll(module, ".", "/")
-	if inner := path.Join(dir, name); exists(inner+".py") || exists(inner+"/__init__.py") {
-		return symbol // a module
-	}
-	file := dir + ".py"
-	if !exists(file) {
-		file = dir + "/__init__.py"
-	}
-	if slices.Contains(seen, symbol) {
-		sdkFail(file, 0, "the import of %s leads back to itself", symbol)
-	}
-	seen = append(seen, symbol)
-	var targets []string
-	add := func(target string) {
-		if !slices.Contains(targets, target) {
-			targets = append(targets, target)
+	for _, file := range []string{dir + ".py", dir + "/__init__.py"} {
+		if _, err := fs.Stat(k.fsys, file); err == nil {
+			return file, true
 		}
 	}
-	p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file))}
+	return "", false
+}
+
+// bindings returns what each name at the top of a file stands for, in all the
+// branches there.
+func (k *pythonPackage) bindings(file string) map[string][]pythonBinding {
+	if bound := k.bound[file]; bound != nil {
+		return bound
+	}
+	bound := map[string][]pythonBinding{}
+	add := func(name string, b pythonBinding) {
+		if !slices.Contains(bound[name], b) {
+			bound[name] = append(bound[name], b)
+		}
+	}
+	p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(k.fsys, file))}
 	for len(p.lines) > 0 {
 		l := p.lines[0]
 		p.lines = p.lines[1:]
@@ -1082,25 +1093,101 @@ func pythonTarget(fsys fs.FS, module, name string, seen ...string) string {
 		case first.text == importFrom:
 			from, names := pythonImport(l)
 			for _, n := range names {
-				if n.exported == name {
-					add(pythonTarget(fsys, from, n.imported, seen...))
+				add(n.exported, pythonBinding{from, n.imported})
+			}
+		case l.accept("import"):
+			for _, item := range l.split(l.tokens, ",") {
+				module := typeText(item.until(false, "as"))
+				if item.accept("as") {
+					add(item.name("an import"), pythonBinding{module: module})
+				} else { // it binds the first part, which leads to the rest
+					top, _, _ := strings.Cut(module, ".")
+					add(top, pythonBinding{module: top})
 				}
+				item.end("an import")
 			}
 		case slices.Contains([]string{keywordAsync, "def", keywordClass}, first.text):
 			l.accept(keywordAsync)
 			l.next()
-			if l.peek() == name {
-				add(symbol)
-			}
+			add(l.peek(), pythonBinding{})
 			p.skipBody(first.col)
-		case first.text == name && len(l.tokens) > 1 && (l.tokens[1].text == "=" || l.tokens[1].text == ":"):
-			add(symbol)
+		case len(l.tokens) > 1 && (l.tokens[1].text == "=" || l.tokens[1].text == ":"):
+			add(first.text, pythonBinding{})
+		}
+	}
+	k.bound[file] = bound
+	return bound
+}
+
+// target returns the declaration that a name of a module stands for, as
+// objstore.module.Name. It follows the imports from one module of the package
+// to the next. A name that the branches of a module bind in more than one way
+// has each target. seen holds the names on the way.
+func (k *pythonPackage) target(module, name string, seen ...string) string {
+	symbol := module + "." + name
+	if _, ok := k.file(symbol); ok {
+		return symbol // a module
+	}
+	if module != "objstore" && !strings.HasPrefix(module, "objstore.") {
+		return symbol
+	}
+	file, ok := k.file(module)
+	if !ok { // reading it fails, with its name
+		file = strings.ReplaceAll(module, ".", "/") + "/__init__.py"
+	}
+	if slices.Contains(seen, symbol) {
+		sdkFail(file, 0, "the import of %s leads back to itself", symbol)
+	}
+	seen = append(seen, symbol)
+	var targets []string
+	for _, b := range k.bindings(file)[name] {
+		target := symbol
+		if b.name != "" {
+			target = k.target(b.module, b.name, seen...)
+		} else if b.module != "" {
+			target = b.module
+		}
+		if !slices.Contains(targets, target) {
+			targets = append(targets, target)
 		}
 	}
 	if len(targets) == 0 {
-		sdkFail(file, 0, "it does not declare %s, which the package exports", name)
+		sdkFail(file, 0, "it does not declare %s, which another module imports", name)
 	}
 	return strings.Join(targets, " or ")
+}
+
+// resolved replaces each imported name in tokens by what it stands for, because
+// the import can change while the name stays. A name that the file declares
+// itself and one that is built in stay as they are.
+func (p *pythonReader) resolved(tokens []sdkToken) []sdkToken {
+	if p.pkg == nil {
+		return tokens
+	}
+	module := strings.ReplaceAll(strings.TrimSuffix(p.file, ".py"), "/", ".")
+	bound := p.pkg.bindings(p.file)
+	is := func(i int, text string) bool {
+		return i >= 0 && i < len(tokens) && !tokens[i].quoted && tokens[i].text == text
+	}
+	var out []sdkToken
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		imported := slices.ContainsFunc(bound[t.text], func(b pythonBinding) bool { return b.module != "" })
+		if t.quoted || !imported || is(i-1, ".") || is(i+1, "=") { // a member or a keyword
+			out = append(out, t)
+			continue
+		}
+		t.text = p.pkg.target(module, t.text)
+		for is(i+1, ".") && i+2 < len(tokens) && !strings.HasPrefix(t.text, "objstore.proto") {
+			if _, ok := p.pkg.file(t.text); !ok {
+				break
+			}
+			t.text = p.pkg.target(t.text, tokens[i+2].text)
+			i += 2
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func pythonPrivate(name string) bool {
@@ -1129,6 +1216,8 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 		switch first := l.peek(); {
 		case pythonFieldAlias.MatchString(typeText(l.tokens)):
 			l.fail("an import of Field")
+		case (first == "import" || first == importFrom) && (scope == pythonClass || scope == pythonEnum):
+			l.fail("an import in a class")
 		case l.tokens[0].quoted, first == "import", first == importFrom, first == "pass", first == ellipsis:
 		case first == "@" && declares:
 			l.next()
@@ -1167,7 +1256,7 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 			if len(base.tokens) > 1 && base.tokens[1].text == "=" && base.peek() != "metaclass" {
 				base.fail("a class") // it configures a model
 			}
-			bases = append(bases, typeText(base.tokens))
+			bases = append(bases, typeText(p.resolved(base.tokens)))
 		}
 	}
 	if l.peek() != ":" {
@@ -1195,7 +1284,7 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 		l.fail("a class body")
 	}
 	scope := pythonClass
-	if slices.Contains(bases, "Enum") {
+	if slices.Contains(bases, "Enum") || slices.Contains(bases, "enum.Enum") {
 		scope = pythonEnum
 	}
 	p.block(prefix+name+".", p.lines[0].tokens[0].col, scope)
@@ -1215,7 +1304,7 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 		case "retry": // it keeps the parameters
 		case "model_validator", "field_validator": // a model with it can refuse more values
 			p.known("a validator", decorator.arguments)
-			p.add("%s%s required-validator %s %s", prefix, decorator.name, name, pythonValue(decorator.arguments.tokens))
+			p.add("%s%s required-validator %s %s", prefix, decorator.name, name, p.valueOf(decorator.arguments.tokens))
 		case "property":
 			kind = "property"
 		case "staticmethod":
@@ -1309,7 +1398,7 @@ func (p *pythonReader) defaultOf(symbol string, value *sdkReader) {
 		return
 	}
 	p.known("a default", value)
-	p.add("%s default %s", symbol, pythonValue(value.tokens))
+	p.add("%s default %s", symbol, p.valueOf(value.tokens))
 }
 
 // known refuses a value that holds a plain name, which can stand for another
@@ -1336,6 +1425,11 @@ func (p *pythonReader) known(what string, value *sdkReader) {
 // quotes are.
 func pythonValue(value []sdkToken) string { return typeText(pythonQuotes(value)) }
 
+// valueOf writes a value as pythonValue does, with what its names stand for.
+func (p *pythonReader) valueOf(value []sdkToken) string {
+	return typeText(p.resolved(pythonQuotes(value)))
+}
+
 // pythonQuotes puts each string of a value in double quotes.
 func pythonQuotes(value []sdkToken) []sdkToken {
 	tokens := slices.Clone(value)
@@ -1350,7 +1444,7 @@ func pythonQuotes(value []sdkToken) []sdkToken {
 // typeOf writes an annotation in one way, whatever its line breaks, spaces and
 // quotes are.
 func (p *pythonReader) typeOf(annotation []sdkToken) string {
-	return typeText(p.unquoted(annotation))
+	return typeText(p.resolved(p.unquoted(annotation)))
 }
 
 // unquoted replaces each forward reference in an annotation by the tokens in
@@ -1464,7 +1558,7 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 				argument.fail("a field")
 			case keyword && argument.peek() == "default_factory":
 				required = false
-				factory = pythonValue(argument.tokens[2:])
+				factory = p.valueOf(argument.tokens[2:])
 			case keyword && argument.peek() == "default":
 				given = l.inside(argument.tokens[2:])
 				required = pythonNoDefault(given.tokens)
@@ -1476,7 +1570,7 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 			case !slices.Contains(pythonInert, argument.peek()):
 				limit := l.inside(argument.tokens[2:])
 				p.known("a constraint", limit)
-				constraints = append(constraints, argument.peek()+" required-constraint "+pythonValue(limit.tokens))
+				constraints = append(constraints, argument.peek()+" required-constraint "+p.valueOf(limit.tokens))
 			}
 		}
 	}
@@ -1487,7 +1581,7 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	case scope == pythonClass && name == pythonModelConfig:
 		p.known("a model configuration", given)
 		p.add("%s%s constant", prefix, name)
-		p.add("%s%s required-configuration %s", prefix, name, pythonValue(given.tokens))
+		p.add("%s%s required-configuration %s", prefix, name, p.valueOf(given.tokens))
 	case scope == pythonClass && annotated:
 		for _, constraint := range constraints {
 			p.add("%s%s.%s", prefix, name, constraint)
