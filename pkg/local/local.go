@@ -688,9 +688,10 @@ var flushObject = syncDir
 
 // recordedKey returns the key under which the change log records a change of an
 // object: the name that List returns for it. That name differs from the key when
-// the disk ignores case and the caller has spelled the object, or one of its
-// directories, in another way. An object that is not there yet gets the name that
-// a put gives it. The caller holds the write side of the lock of the object. Without a change log it returns the key.
+// the disk ignores case or the Unicode form of a name and the caller has spelled
+// the object, or one of its directories, in another way. An object that is not
+// there yet gets the name that a put gives it. The caller holds the write side of
+// the lock of the object. Without a change log it returns the key.
 func (l *Local) recordedKey(root *os.Root, key string) (string, error) {
 	if l.changeLog == nil {
 		return key, nil
@@ -786,28 +787,32 @@ func linkTarget(names fs.FS, name string) (string, error) {
 }
 
 // listedEntry returns the name that the directory dir lists for its entry base.
-// It reads the directory only when base in another case leads to the same file.
-// On a disk that respects case that is so only for two links to one file.
+// It reads the directory only when base in another spelling can lead to the same
+// file. On a disk that keeps all spellings apart that is so only for two links to
+// one file, and for a name whose other spelling is too long to look up.
 func listedEntry(names fs.FS, dir, base string) (string, error) {
-	other := otherCase(base)
-	if other == base {
-		return base, nil
+	var named fs.FileInfo
+	for _, other := range otherSpellings(base) {
+		info, err := fs.Lstat(names, path.Join(dir, other))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if named == nil {
+			var nerr error
+			if named, nerr = fs.Lstat(names, path.Join(dir, base)); nerr != nil {
+				return "", nerr
+			}
+		}
+		if err != nil || os.SameFile(info, named) {
+			return findEntry(names, dir, base, named)
+		}
 	}
-	info, err := fs.Lstat(names, path.Join(dir, other))
-	if errors.Is(err, fs.ErrNotExist) {
-		return base, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	named, err := fs.Lstat(names, path.Join(dir, base))
-	if err != nil {
-		return "", err
-	}
-	if !os.SameFile(info, named) {
-		return base, nil
-	}
+	return base, nil
+}
 
+// findEntry reads the directory dir and returns the name that it lists for the
+// file named, which base leads to.
+func findEntry(names fs.FS, dir, base string, named fs.FileInfo) (string, error) {
 	entries, err := fs.ReadDir(names, dir)
 	if err != nil {
 		return "", err
@@ -815,11 +820,17 @@ func listedEntry(names fs.FS, dir, base string) (string, error) {
 	if slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return entry.Name() == base }) {
 		return base, nil
 	}
-	// The second round finds a name that differs in more than case, such as the
-	// long form of a short name on Windows.
-	for _, anyName := range []bool{false, true} {
+	// A file can have more links in the directory, so the closest spelling comes
+	// first. The last round finds a name that differs in more than the spelling,
+	// such as the long form of a short name on Windows.
+	form := norm.NFD.String(base)
+	for _, matches := range []func(string) bool{
+		func(name string) bool { return norm.NFD.String(name) == form },
+		func(name string) bool { return strings.EqualFold(norm.NFD.String(name), form) },
+		func(string) bool { return true },
+	} {
 		for _, entry := range entries {
-			if !anyName && !strings.EqualFold(entry.Name(), base) {
+			if !matches(entry.Name()) {
 				continue
 			}
 			info, err := entry.Info()
@@ -836,6 +847,51 @@ func listedEntry(names fs.FS, dir, base string) (string, error) {
 	}
 	return base, nil
 }
+
+// otherSpellings returns other names that lead to the file of name on a disk that
+// ignores case or the Unicode form of a name.
+func otherSpellings(name string) []string {
+	var others []string
+	if other := otherCase(name); other != name {
+		others = append(others, other)
+	}
+	if strings.IndexFunc(name, func(letter rune) bool { return letter > unicode.MaxASCII }) < 0 {
+		return others
+	}
+	normal := true
+	for _, form := range []norm.Form{norm.NFC, norm.NFD} {
+		if other := form.String(name); other != name {
+			others, normal = append(others, other), false
+		}
+	}
+	if !normal {
+		return others
+	}
+	for i, letter := range name {
+		if other, ok := unicodeAliases()[letter]; ok {
+			return append(others, name[:i]+string(other)+name[i+utf8.RuneLen(letter):])
+		}
+	}
+	return others
+}
+
+// lastAlias is the end of the Unicode planes that have such letters as
+// unicodeAliases returns.
+const lastAlias = 0x2FFFF
+
+// unicodeAliases returns, for each letter that Unicode also encodes a second time,
+// such as an ideograph with a compatibility form, one of its other encodings. Both
+// normal forms replace that one, so they do not lead to it.
+var unicodeAliases = sync.OnceValue(func() map[rune]rune {
+	aliases := make(map[rune]rune)
+	for alias := rune(unicode.MaxASCII + 1); alias <= lastAlias; alias++ {
+		decomposed := norm.NFD.PropertiesString(string(alias)).Decomposition()
+		if letter, size := utf8.DecodeRune(decomposed); size > 0 && size == len(decomposed) {
+			aliases[letter] = alias
+		}
+	}
+	return aliases
+})
 
 // otherCase returns name with the case of one letter changed, or name when it has
 // no letter with two cases. It prefers an ASCII letter, because a file system can
