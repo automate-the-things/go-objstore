@@ -52,7 +52,8 @@ func passphrase(t *testing.T) keyseam.Provider {
 
 // pruning is the privileged store prune runs with. It fails the failAt-th
 // Remove, and any call fail rejects. policies are its server's. List leaves out
-// the names in hide and adds those in stale, as a listing that is behind does.
+// the names in hide and adds those in stale, as a listing that is behind does. Exists
+// answers no for the names in deny.
 type pruning struct {
 	*store.Memory
 	policies []*objstore.LifecyclePolicy
@@ -60,6 +61,7 @@ type pruning struct {
 	failAt   int
 	fail     func(op, name string) error
 	hide     map[string]bool
+	deny     map[string]bool
 	stale    []string
 }
 
@@ -100,6 +102,9 @@ func (s *pruning) List(ctx context.Context, p string) ([]string, error) {
 func (s *pruning) Exists(ctx context.Context, name string) (bool, error) {
 	if err := s.check("exists", name); err != nil {
 		return false, err
+	}
+	if s.deny[name] {
+		return false, nil
 	}
 	return s.Memory.Exists(ctx, name)
 }
@@ -1765,6 +1770,37 @@ func TestUnusedPackListedNotStored(t *testing.T) {
 		}
 	}
 	fx.st.stale = nil
+	fx.restored(t, id, map[string][]byte{"c": fileC})
+	fx.verify(t, false)
+}
+
+// TestUnusedPackDeniedButReadable prunes with an old pack that no kept snapshot uses
+// and that the listing shows and a read finds, while the store answers that it does
+// not hold it. The report has the pack as missing and so counts no bytes for it.
+func TestUnusedPackDeniedButReadable(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	id := fx.backup(t, t0, map[string][]byte{"c": fileC})
+	index, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
+	entries, err := fx.r.ReadIndex(context.Background(), index)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("ReadIndex: %d entries, %v", len(entries), err)
+	}
+	fx.run(t, Policy{Last: 1}, mark)
+	fx.st.deny = map[string]bool{fx.r.Layout().Name(repo.KindPack, packs[0]): true}
+	for _, dry := range []bool{true, false} {
+		rep, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{DryRun: dry, Now: func() time.Time { return sweep }})
+		if err != nil {
+			t.Fatalf("Run with dry run %t: %v", dry, err)
+		}
+		if !slices.Equal(rep.Missing, packs) || !slices.Equal(rep.Removed, packs) || rep.Dropped != len(entries) {
+			t.Fatalf("dry run %t: missing %v, removed %v, %d dropped; want %v and %d", dry, rep.Missing, rep.Removed, rep.Dropped, packs, len(entries))
+		}
+		if rep.RemovedBytes != 0 {
+			t.Fatalf("dry run %t: %d bytes removed for a missing pack, want none", dry, rep.RemovedBytes)
+		}
+	}
+	fx.st.deny = nil
 	fx.restored(t, id, map[string][]byte{"c": fileC})
 	fx.verify(t, false)
 }

@@ -560,14 +560,12 @@ func (ru *run) account(entries []repo.Entry, marked map[seal.ID]bool) {
 	type key struct{ pack, chunk seal.ID }
 	seen := make(map[key]bool)
 	partial := make(map[seal.ID]bool)
-	named := make(map[seal.ID]bool)
 	for _, e := range entries {
 		k := key{e.Pack, e.Chunk}
 		if ru.packs[e.Pack].missing() || seen[k] {
 			continue
 		}
 		seen[k] = true
-		named[e.Pack] = true
 		switch {
 		case ru.removed[e.Pack]:
 			ru.rep.RemovedBytes += int64(e.Length)
@@ -577,10 +575,11 @@ func (ru *run) account(entries []repo.Entry, marked map[seal.ID]bool) {
 		}
 	}
 	ru.rep.Partial = len(partial)
-	// A removed pack no index names is sized from its own trailer, when it
-	// opens.
+	// A removed pack that no index read names is sized from its own trailer, when it
+	// opens. One that an index names is not read: its entries are counted above, or it
+	// is missing.
 	for _, id := range ru.rep.Removed {
-		if named[id] {
+		if len(ru.byPack[id]) > 0 {
 			continue
 		}
 		if pk, err := ru.p.r.LoadPack(ru.ctx, id); err == nil {
