@@ -28,6 +28,9 @@ type ChangeEvent struct {
 // ChangeLog is the interface for tracking object changes.
 // This allows the replication package to inject a change logger.
 type ChangeLog interface {
-	// RecordChange records a new change event.
+	// RecordChange records a new change event. A Local calls it while it holds the
+	// changed object, also against other processes. An implementation can read the
+	// store and change other objects, but a change of the same object waits for
+	// RecordChange to return.
 	RecordChange(event ChangeEvent) error
 }

@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/jeremyhahn/go-objstore/internal/filelock"
 )
@@ -31,39 +32,75 @@ const settingSingleProcess = "singleProcess"
 // replace it.
 var lockObjectFile = func(file *os.File) error { return filelock.Lock(file, true) }
 
-// errNoLockFile reports that the lock file of an object cannot be created. The
+// errNoLockFile reports that the lock file of an object cannot be opened. The
 // lock itself has not been tried.
 var errNoLockFile = errors.New("the lock file of the object cannot be opened")
 
-// lockChange takes the write side of the lock of the object and then its lock file,
-// which every process that changes the object takes. So one writer at a time uses the
-// waiting names of the object, settles what an earlier one left and replaces its two
-// files. The process that ends gives the lock back.
+// turn is the place of an object in this process that one change at a time has.
+type turn struct {
+	sync.Mutex
+	users int // the calls that have the turn or wait for it
+}
+
+// turns has the turn of each object that a call changes now. An object has one of its
+// own, so a change log can change other objects while it records.
+var turns = struct {
+	sync.Mutex
+	of map[objectID]*turn
+}{of: make(map[objectID]*turn)}
+
+// takeTurn waits until no other call of this process changes the object. Without it
+// each waiting call would keep a thread in the wait for the lock file.
+func takeTurn(id objectID) (release func()) {
+	turns.Lock()
+	mine := turns.of[id]
+	if mine == nil {
+		mine = &turn{}
+		turns.of[id] = mine
+	}
+	mine.users++
+	turns.Unlock()
+	mine.Lock()
+	return func() {
+		mine.Unlock()
+		turns.Lock()
+		defer turns.Unlock()
+		if mine.users--; mine.users == 0 {
+			delete(turns.of, id)
+		}
+	}
+}
+
+// lockChange holds an object for a change: the turn of the object in this process and
+// then its lock file, which every process that changes the object takes. The call keeps
+// both until the change is in the change log. So one writer at a time uses the waiting
+// names of the object, settles what an earlier one left and replaces its two files, and
+// the change log has the changes in the order in which they were made. The process that
+// ends gives the lock back. objectLocks has the order of all locks.
 func (l *Local) lockChange(dir *objectDir, key string) (release func(), err error) {
-	dir.lock.Lock()
+	leave := takeTurn(dir.id)
 	if l.singleProcess {
-		return dir.lock.Unlock, nil
+		return leave, nil
 	}
 	unlock, err := holdLockFile(dir.Root, lockName(filepath.Base(rootName(key))))
 	if err != nil {
-		dir.lock.Unlock()
+		leave()
 		return nil, dir.checked(err)
 	}
 	return func() {
 		unlock()
-		dir.lock.Unlock()
+		leave()
 	}, nil
 }
 
 // lockDelete is lockChange for the removal of a body. When the lock file cannot be
-// created, the removal goes on with the lock of this process: a full disk must not
+// created, the removal goes on with the turn of this process: a full disk must not
 // stop it. It then removes the body last, so a put of another process at the same
 // time fails or is removed as well, and no body stays with the sidecar of another.
 func (l *Local) lockDelete(dir *objectDir, key string) (release func(), err error) {
 	release, err = l.lockChange(dir, key)
-	if errors.Is(err, errNoLockFile) || errors.Is(err, errDirectoryReplaced) {
-		dir.lock.Lock()
-		return dir.lock.Unlock, nil
+	if errors.Is(err, errNoLockFile) {
+		return takeTurn(dir.id), nil
 	}
 	return release, err
 }
