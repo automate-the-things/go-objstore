@@ -15,6 +15,7 @@ package unix
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -110,7 +111,7 @@ func TestApplyPoliciesReportsFailedObject(t *testing.T) {
 			if resp.Error != nil {
 				t.Fatalf("ApplyPolicies: %+v", resp.Error)
 			}
-			result, ok := resp.Result.(*ApplyPoliciesResult)
+			result, ok := resp.Result.(*applyPoliciesAnswer)
 			if !ok || result.ObjectsProcessed != 1 {
 				t.Errorf("result = %+v, want 1 processed object", resp.Result)
 			}
@@ -150,6 +151,53 @@ func TestApplyPoliciesReportsRefusedArchive(t *testing.T) {
 			// Two policies take each of the two objects.
 			if len(logger.lines) != 4 {
 				t.Errorf("logged %q, want 4 errors", logger.lines)
+			}
+		})
+	}
+}
+
+// noPolicyStorage holds no lifecycle policy.
+type noPolicyStorage struct{ expiredStorage }
+
+func (*noPolicyStorage) GetPolicies() ([]common.LifecyclePolicy, error) { return nil, nil }
+
+// The answer has the outcome in fields of their own next to the fields it always had.
+func TestApplyPoliciesAnswerFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		storage common.Storage
+		want    string
+	}{
+		"failed action": {
+			&expiredStorage{action: "delete", gone: map[string]bool{}},
+			`"failed_actions":1,"objects_processed":1,"policies_count":2,"success":false`,
+		},
+		"objects gone": {
+			&expiredStorage{action: "delete", gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+			`"failed_actions":0,"objects_processed":0,"policies_count":2,"success":true`,
+		},
+		"no policies": {
+			&noPolicyStorage{},
+			`"failed_actions":0,"objects_processed":0,"policies_count":0,"success":true`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initTestFacade(t, tc.storage)
+			handler := NewHandler("", adapters.NewNoOpLogger(), nil, nil)
+			resp := handler.Handle(t.Context(), &Request{JSONRPC: jsonRPCVersion, Method: MethodApplyPolicies, ID: 1})
+			body, err := json.Marshal(resp.Result)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			got, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if want := "{" + tc.want + "}"; string(got) != want {
+				t.Errorf("answer = %s, want %s", got, want)
 			}
 		})
 	}
