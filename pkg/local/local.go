@@ -1205,13 +1205,18 @@ func storedCustom(root *os.Root, key string) (map[string]string, error) {
 	return stored.Custom, nil
 }
 
-// atRestRecord is what the sidecar of an object says about its encryption.
-type atRestRecord struct{ algorithm, keyID string }
+// atRestRecord is what the sidecar of an object or the record of a part says about its
+// encryption. The record of a part from an earlier version marks it as encrypted and
+// names neither an algorithm nor a key.
+type atRestRecord struct {
+	algorithm, keyID string
+	marked           bool
+}
 
 // encrypted reports whether the record names an encryption. The algorithm
 // "none" is the one of an encrypter that does not encrypt.
 func (r atRestRecord) encrypted() bool {
-	return r.keyID != "" || (r.algorithm != "" && r.algorithm != noAlgorithm)
+	return r.keyID != "" || (r.algorithm != "" && r.algorithm != noAlgorithm) || (r.marked && r.algorithm == "")
 }
 
 // openObject opens the body of an object and returns the at-rest entries that

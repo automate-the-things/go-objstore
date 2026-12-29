@@ -14,6 +14,9 @@
 package local
 
 import (
+	"context"
+	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,6 +78,46 @@ func TestCompleteWithoutEncrypterForPartKey(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrKeyNotFound)
 
 	store.SetAtRestEncrypterFactory(keyedFactory("new", "old"))
+	require.NoError(t, store.CompleteMultipartUpload(t.Context(), "a", id, parts))
+	requireContent(t, store, "a", oldContent)
+}
+
+// passThrough returns the content as it is.
+type passThrough struct{ noEncryption }
+
+func (passThrough) Encrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(data), nil
+}
+
+func (passThrough) Decrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(data), nil
+}
+
+// The record of a part from an earlier version says that the part is encrypted, and
+// names neither an algorithm nor a key. When the default encrypter does not encrypt,
+// the completion fails, stores nothing and keeps the upload.
+func TestCompleteOldPartWithoutEncryption(t *testing.T) {
+	store, _ := newKeyedStorage(t)
+	t.Cleanup(store.Close)
+	id, part := startUpload(t, store, "a", oldContent)
+	root, err := store.fsRoot()
+	require.NoError(t, err)
+	dir := filepath.Join(store.stagingPath(), id)
+	record, ok := loadPart(root, dir, 1)
+	require.True(t, ok)
+	require.True(t, record.Encrypted)
+	record.Algorithm, record.KeyID = "", ""
+	require.NoError(t, writeJSONAtomic(root, partRecordPath(dir, 1), record))
+	parts := []common.CompletedPart{part}
+	factory := keyedFactory("new")
+	factory.encrypters["new"] = passThrough{}
+	store.SetAtRestEncrypterFactory(factory)
+
+	require.ErrorIs(t, store.CompleteMultipartUpload(t.Context(), "a", id, parts), errNoKey)
+	_, err = store.Get("a")
+	require.ErrorIs(t, err, common.ErrKeyNotFound)
+
+	store.SetAtRestEncrypterFactory(keyedFactory("old"))
 	require.NoError(t, store.CompleteMultipartUpload(t.Context(), "a", id, parts))
 	requireContent(t, store, "a", oldContent)
 }

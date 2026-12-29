@@ -346,7 +346,7 @@ func (s *partStream) open(pr partRecord) error {
 	s.closers = append(s.closers, f)
 	s.cur = f
 	if pr.Encrypted {
-		enc, err := s.enc(atRestRecord{algorithm: pr.Algorithm, keyID: pr.KeyID})
+		enc, err := s.enc(atRestRecord{algorithm: pr.Algorithm, keyID: pr.KeyID, marked: pr.Encrypted})
 		if err != nil {
 			return err
 		}
