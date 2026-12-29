@@ -667,6 +667,32 @@ func TestExecuteGetPoliciesTool(t *testing.T) {
 	}
 }
 
+// TestGetPoliciesRetentionInSeconds reads a retention back in the unit that
+// objstore_add_policy takes.
+func TestGetPoliciesRetentionInSeconds(t *testing.T) {
+	executor := createTestToolExecutor(t, newMockLifecycleStorage())
+	if _, err := executor.Execute(t.Context(), "objstore_add_policy", map[string]any{
+		"id": "p", "action": "delete", "retention_seconds": float64(90),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := executor.Execute(t.Context(), "objstore_get_policies", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Policies []struct {
+			Retention int64 `json:"retention_seconds"`
+		} `json:"policies"`
+	}
+	if err := json.Unmarshal([]byte(result), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Policies) != 1 || response.Policies[0].Retention != 90 {
+		t.Errorf("got %s, want one policy with a retention of 90 seconds", result)
+	}
+}
+
 // TestToolRegistryLifecycleTools tests that lifecycle tools are registered
 func TestToolRegistryLifecycleTools(t *testing.T) {
 	registry := NewToolRegistry()

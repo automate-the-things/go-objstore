@@ -858,7 +858,7 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 		policyResults[i] = map[string]any{
 			"id":                policy.ID,
 			fieldPrefix:         policy.Prefix,
-			"retention_seconds": int64(policy.Retention),
+			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
 		}
 	}
