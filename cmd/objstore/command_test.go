@@ -117,8 +117,18 @@ func (outputStorage) RemovePolicy(string) error { return nil }
 func (outputStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return []common.LifecyclePolicy{
 		{ID: "expire-logs", Prefix: "logs/", Retention: 30 * 24 * time.Hour, Action: "delete"},
-		{ID: "archive-reports", Prefix: "reports/", Retention: 90 * 24 * time.Hour, Action: "archive"},
+		{ID: "archive-reports", Prefix: "reports/", Retention: 90 * 24 * time.Hour, Action: "archive", Destination: discardArchiver{}},
 	}, nil
+}
+
+func (outputStorage) Archive(string, common.Archiver) error { return nil }
+
+// discardArchiver is the destination of the archive policy of outputStorage.
+type discardArchiver struct{}
+
+func (discardArchiver) Put(_ string, data io.Reader) error {
+	_, err := io.Copy(io.Discard, data)
+	return err
 }
 
 // outputReplication is the fixed replication manager of outputStorage. A method
@@ -411,28 +421,43 @@ func (failedPolicyStorage) DeleteWithContext(context.Context, string) error {
 	return errors.New("disk error")
 }
 
+// noDestinationStorage holds one expired object and an archive policy that has
+// no destination.
+type noDestinationStorage struct{ outputStorage }
+
+func (noDestinationStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
+	return []common.LifecyclePolicy{{ID: "archive-reports", Prefix: "reports/2025", Action: "archive"}}, nil
+}
+
 // TestPolicyApplyFailure runs the command against a server on which the action
 // of a policy fails: no message of success and an exit code that is not zero.
 func TestPolicyApplyFailure(t *testing.T) {
-	address := startOutputServer(t, failedPolicyStorage{})
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), exe, "policy", "apply", "--server", address, "--server-protocol", "grpc")
-	cmd.Dir = dir
-	cmd.Env = []string{runMainEnv + "=1", "HOME=" + dir, "TZ=UTC", "GODEBUG=" + os.Getenv("GODEBUG")}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	var exit *exec.ExitError
-	if err := cmd.Run(); !errors.As(err, &exit) {
-		t.Errorf("the command ended with %v, want an exit code that is not zero", err)
-	}
-	if stdout.Len() != 0 {
-		t.Errorf("the command wrote %q, want no message of success", stdout.String())
-	}
-	if want := "failed actions: 1"; !strings.Contains(stderr.String(), want) {
-		t.Errorf("the error is %q, want one with %q", stderr.String(), want)
+	for name, storage := range map[string]common.Storage{
+		"delete fails":                failedPolicyStorage{},
+		"archive without destination": noDestinationStorage{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			address := startOutputServer(t, storage)
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			cmd := exec.CommandContext(t.Context(), exe, "policy", "apply", "--server", address, "--server-protocol", "grpc")
+			cmd.Dir = dir
+			cmd.Env = []string{runMainEnv + "=1", "HOME=" + dir, "TZ=UTC", "GODEBUG=" + os.Getenv("GODEBUG")}
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			var exit *exec.ExitError
+			if err := cmd.Run(); !errors.As(err, &exit) {
+				t.Errorf("the command ended with %v, want an exit code that is not zero", err)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("the command wrote %q, want no message of success", stdout.String())
+			}
+			if want := "failed actions: 1"; !strings.Contains(stderr.String(), want) {
+				t.Errorf("the error is %q, want one with %q", stderr.String(), want)
+			}
+		})
 	}
 }
