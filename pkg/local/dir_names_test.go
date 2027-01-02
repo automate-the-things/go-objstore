@@ -14,7 +14,7 @@
 package local
 
 import (
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +46,8 @@ func recordFlushes(t *testing.T) (flushed *[]string, broken *error) {
 }
 
 // A put and a multipart completion below directories that another process has created
-// flush the names of all of them, and do so once.
+// flush the names of all of them. The next write does so again, because the other process
+// can have moved one in the meantime.
 func TestWritesFlushDirectoriesOfAnotherProcess(t *testing.T) {
 	writes := map[string]func(t *testing.T, store *Local, key string){
 		"put": func(t *testing.T, store *Local, key string) {
@@ -69,14 +70,9 @@ func TestWritesFlushDirectoriesOfAnotherProcess(t *testing.T) {
 			write(t, store, "a/b/first")
 			assert.Subset(t, *flushed, []string{"a", "."})
 
-			root, err := store.fsRoot()
-			require.NoError(t, err)
-			if _, known := nameOfDirectory(root, "a"); !known {
-				return // the file system does not tell the directories apart
-			}
 			*flushed = nil
 			write(t, store, "a/b/second")
-			assert.Empty(t, *flushed)
+			assert.Subset(t, *flushed, []string{"a", "."})
 		})
 	}
 }
@@ -117,8 +113,8 @@ func TestPutFlushesDirectoryThatWasCreatedAgain(t *testing.T) {
 	}
 }
 
-// A directory that moves keeps its identity. A put in it flushes the parent that it is
-// in now, also when that is one it has been in before, and the next put does not.
+// A directory that another process moves keeps its identity. A put in it flushes the
+// parent that it is in now, also when that is one it has been in before.
 func TestPutFlushesDirectoryThatWasMoved(t *testing.T) {
 	store, dir := newKeyedStorage(t)
 	t.Cleanup(store.Close)
@@ -126,9 +122,6 @@ func TestPutFlushesDirectoryThatWasMoved(t *testing.T) {
 	makeForeignDirs(t, dir, "y")
 	require.NoError(t, store.Put("x/a/b/object", strings.NewReader("content")))
 	require.NoError(t, store.Put("y/object", strings.NewReader("content")))
-	root, err := store.fsRoot()
-	require.NoError(t, err)
-	_, known := nameOfDirectory(root, "x")
 
 	flushed, _ := recordFlushes(t)
 	from := "x/a"
@@ -138,24 +131,48 @@ func TestPutFlushesDirectoryThatWasMoved(t *testing.T) {
 		*flushed = nil
 		require.NoError(t, store.Put(move.to+"/b/object", strings.NewReader("content")))
 		assert.Contains(t, *flushed, filepath.FromSlash(move.parent), move.to)
-		if !known {
-			continue // the file system does not tell the directories apart
-		}
-		assert.Len(t, *flushed, 1, move.to)
-		*flushed = nil
-		require.NoError(t, store.Put(move.to+"/b/object", strings.NewReader("content")))
-		assert.Empty(t, *flushed, move.to)
 	}
 }
 
-// The memory of flushed names does not grow without a limit.
-func TestNameMemoryIsBounded(t *testing.T) {
-	memory := nameMemory{limit: 2}
-	place := directoryPlace{entry: "a"}
-	for i := range uint64(5) {
-		memory.add(directoryName{inode: i}, place)
-		assert.True(t, memory.has(directoryName{inode: i}, place), fmt.Sprint(i))
-		assert.LessOrEqual(t, len(memory.names), 2)
-	}
-	assert.False(t, memory.has(directoryName{inode: 0}, place))
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// Another process moves a directory while the body of an object comes in. Its name is
+// flushed after that and before the object is in place.
+func TestPutFlushesDirectoryThatMovedDuringTheWrite(t *testing.T) {
+	store, _ := newRecordedStore(t)
+	dir := store.path
+	makeForeignDirs(t, dir, "x", "a")
+	flushed, _ := recordFlushes(t)
+	body := readerFunc(func([]byte) (int, error) {
+		home, away := filepath.Join(dir, "x", "a"), filepath.Join(dir, "a")
+		assert.NoError(t, os.Rename(home, away))
+		assert.NoError(t, os.Rename(away, home))
+		*flushed = nil
+		return 0, io.EOF
+	})
+	require.NoError(t, store.Put("x/a/object", body))
+	assert.Contains(t, *flushed, "x")
+}
+
+// A directory that was moved away and back is at the place where this process has flushed
+// its name, and its entry there is a new one. The next put flushes it, and fails when it
+// cannot.
+func TestPutFlushesDirectoryThatCameBack(t *testing.T) {
+	store, dir := newKeyedStorage(t)
+	t.Cleanup(store.Close)
+	makeForeignDirs(t, dir, "x", "a")
+	require.NoError(t, store.Put("x/a/first", strings.NewReader("content")))
+
+	home, away := filepath.Join(dir, "x", "a"), filepath.Join(dir, "a")
+	require.NoError(t, os.Rename(home, away))
+	require.NoError(t, os.Rename(away, home))
+
+	flushed, broken := recordFlushes(t)
+	*broken = errBroken
+	require.ErrorIs(t, store.Put("x/a/second", strings.NewReader("content")), errBroken)
+	*flushed, *broken = nil, nil
+	require.NoError(t, store.Put("x/a/second", strings.NewReader("content")))
+	assert.Contains(t, *flushed, "x")
 }

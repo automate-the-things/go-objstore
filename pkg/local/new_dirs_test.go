@@ -82,7 +82,8 @@ func TestNewDirectoryIsRemovedWhenNotFlushed(t *testing.T) {
 }
 
 // A put and a multipart completion flush the parents of the directories that they
-// create for the object, before the object is in place.
+// create for the object, and again when its files are written, before the object is in
+// place.
 func TestWritesFlushParentsOfNewDirectories(t *testing.T) {
 	store, ok := New().(*Local)
 	require.True(t, ok)
@@ -97,7 +98,7 @@ func TestWritesFlushParentsOfNewDirectories(t *testing.T) {
 	})
 
 	require.NoError(t, store.Put("put/new/object", strings.NewReader("content")))
-	assert.Equal(t, []string{". with 0 objects", "put with 0 objects"}, flushed)
+	assert.Equal(t, []string{". with 0 objects", "put with 0 objects", "put with 0 objects", ". with 0 objects"}, flushed)
 
 	flushed = nil
 	const key = "upload/new/object"
@@ -107,7 +108,7 @@ func TestWritesFlushParentsOfNewDirectories(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.CompleteMultipartUpload(t.Context(), key, id,
 		[]common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}))
-	assert.Equal(t, []string{". with 1 objects", "upload with 1 objects"}, flushed)
+	assert.Equal(t, []string{". with 1 objects", "upload with 1 objects", "upload with 1 objects", ". with 1 objects"}, flushed)
 }
 
 // A put into a directory that another put is still creating waits until the name of
@@ -157,5 +158,6 @@ func TestPutBelowDirectoryThatWasNotFlushed(t *testing.T) {
 
 	require.ErrorIs(t, store.Put("a/object", strings.NewReader("content")), errBroken)
 	require.NoError(t, <-second)
-	assert.Equal(t, int32(1), durable.Load(), "the name of the first directory was not flushed")
+	// Once for the directory that it has created, and once before the object is in place.
+	assert.Equal(t, int32(2), durable.Load(), "the name of the first directory was not flushed")
 }
