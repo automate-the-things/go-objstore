@@ -66,12 +66,14 @@ func textMeta(contentType string) *common.Metadata {
 }
 
 func TestPutIfAbsent(t *testing.T) {
+	needsCreate(t)
 	conditionaltest.Run(t, func(t *testing.T) common.Storage {
 		return newConfigured(t, t.TempDir())
 	})
 }
 
 func TestPutIfAbsentTwoStores(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	conditionaltest.RunCreators(t, condKey, 32, newConfigured(t, dir), newConfigured(t, dir))
 	requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
@@ -123,6 +125,7 @@ func waitForFile(t *testing.T, name string) {
 }
 
 func TestPutIfAbsentTwoProcesses(t *testing.T) {
+	needsCreate(t)
 	const processes = 6
 	dir := t.TempDir()
 	store := filepath.Join(dir, "store")
@@ -169,6 +172,7 @@ func TestPutIfAbsentTwoProcesses(t *testing.T) {
 }
 
 func TestPutIfAbsentLosesRace(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	first, second := newConfigured(t, dir), newConfigured(t, dir)
 	read := func(name string) string {
@@ -196,6 +200,7 @@ func TestPutIfAbsentLosesRace(t *testing.T) {
 }
 
 func TestPutIfAbsentStoppedUpload(t *testing.T) {
+	needsCreate(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	for _, tc := range []struct {
@@ -258,6 +263,9 @@ func TestPutCanceledStopsReading(t *testing.T) {
 	for name, put := range puts {
 		for _, encrypted := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/encrypted=%v", name, encrypted), func(t *testing.T) {
+				if name == "create" {
+					needsCreate(t)
+				}
 				dir := t.TempDir()
 				l := newConfigured(t, dir)
 				if encrypted {
@@ -287,6 +295,7 @@ func TestPutCanceledStopsReading(t *testing.T) {
 }
 
 func TestPutIfAbsentAfterKilledUpload(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	if err := os.Mkdir(filepath.Join(dir, "dir"), 0750); err != nil {
@@ -312,6 +321,7 @@ func TestPutIfAbsentAfterKilledUpload(t *testing.T) {
 // the store is refused and changes nothing. A reader still finds the objects
 // through the symlink, and a delete keeps it.
 func TestPutIfAbsentThroughDirSymlink(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	ctx := context.Background()
@@ -341,6 +351,7 @@ func TestPutIfAbsentThroughDirSymlink(t *testing.T) {
 // TestPutIfAbsentFailureKeepsForeignDirs: a failed create leaves an empty
 // directory that was there before it.
 func TestPutIfAbsentFailureKeepsForeignDirs(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	if err := os.Mkdir(filepath.Join(dir, "own"), 0750); err != nil {
@@ -438,6 +449,7 @@ func TestRecordMade(t *testing.T) {
 // it removes every directory it made. The prune runs once, at the first moment
 // it can.
 func TestPutIfAbsentFailureAfterPrune(t *testing.T) {
+	needsCreate(t)
 	for _, pruned := range []string{"a", "a/b"} {
 		t.Run(pruned, func(t *testing.T) {
 			dir := t.TempDir()
@@ -506,6 +518,7 @@ func TestMkdirAllPruneSafeErrors(t *testing.T) {
 }
 
 func TestPutIfAbsentNoHardLinks(t *testing.T) {
+	needsCreate(t)
 	for _, cause := range []syscall.Errno{syscall.ENOTSUP, syscall.EPERM} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			dir := t.TempDir()
@@ -543,6 +556,7 @@ func TestPutIfAbsentNoHardLinks(t *testing.T) {
 }
 
 func TestPutIfAbsentRepeatedLink(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	l.linkFile = func(root *os.Root, oldname, newname string) error {
@@ -561,6 +575,7 @@ func TestPutIfAbsentRepeatedLink(t *testing.T) {
 // TestPutIfAbsentTakenByNoObject: "already exists" needs an object that can be
 // read. A dangling symlink and a failed lookup are errors of their own.
 func TestPutIfAbsentTakenByNoObject(t *testing.T) {
+	needsCreate(t)
 	create := func(t *testing.T, l *Local) error {
 		t.Helper()
 		err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("body"), nil)
@@ -610,6 +625,7 @@ func TestPutIfAbsentTakenByNoObject(t *testing.T) {
 // lookup leaves the name free, and the create takes it. A symlink to an object
 // counts as that object.
 func TestPutIfAbsentTakenThenDeleted(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	calls := 0
@@ -637,6 +653,7 @@ func TestPutIfAbsentTakenThenDeleted(t *testing.T) {
 }
 
 func TestPutIfAbsentVisibleBeforeMetadata(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	reached := false
@@ -676,6 +693,7 @@ func TestPutIfAbsentVisibleBeforeMetadata(t *testing.T) {
 // TestPutIfAbsentBesideWriters checks every read for one writer's complete
 // body. Then, with the key taken and only replaced, no create may succeed.
 func TestPutIfAbsentBesideWriters(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	stores := []*Local{newConfigured(t, dir), newConfigured(t, dir)}
 	ctx := context.Background()
@@ -745,6 +763,7 @@ func TestPutIfAbsentBesideWriters(t *testing.T) {
 }
 
 func TestPutIfAbsentAtRestEncryption(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	l.SetAtRestEncrypterFactory(&mockEncrypterFactory{
@@ -772,6 +791,7 @@ func TestPutIfAbsentAtRestEncryption(t *testing.T) {
 }
 
 func TestPutIfAbsentRecordsChange(t *testing.T) {
+	needsCreate(t)
 	l := newConfigured(t, t.TempDir())
 	changes := newMockChangeLog()
 	l.SetChangeLog(changes)
@@ -789,6 +809,7 @@ func TestPutIfAbsentRecordsChange(t *testing.T) {
 }
 
 func TestPutIfAbsentRootEscape(t *testing.T) {
+	needsCreate(t)
 	dir, outside := t.TempDir(), t.TempDir()
 	l := newConfigured(t, dir)
 	if err := os.Symlink(outside, filepath.Join(dir, "out")); err != nil {
@@ -808,6 +829,7 @@ func TestPutIfAbsentRootEscape(t *testing.T) {
 // TestPutIfAbsentDirectoryIsNotAnObject: "already exists" tells a client its
 // content is stored, so a key that only names a directory must not give it.
 func TestPutIfAbsentDirectoryIsNotAnObject(t *testing.T) {
+	needsCreate(t)
 	l := newConfigured(t, t.TempDir())
 	ctx := context.Background()
 	if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("body"), nil); err != nil {

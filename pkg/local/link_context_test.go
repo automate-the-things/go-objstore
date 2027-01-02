@@ -34,6 +34,7 @@ import (
 // is written, and before the first link, publishes nothing. No temporary file
 // stays, and a later create takes the key.
 func TestPutIfAbsentCancelledBeforeLink(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -63,6 +64,7 @@ func TestPutIfAbsentCancelledBeforeLink(t *testing.T) {
 // TestPutIfAbsentCancelledDuringNameLookup: a create whose context ends while
 // the name is looked up for the last time makes no link.
 func TestPutIfAbsentCancelledDuringNameLookup(t *testing.T) {
+	needsCreate(t)
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -98,6 +100,7 @@ func TestLinkStopsWithContext(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			needsCall(t, name)
 			dir := t.TempDir()
 			l := newConfigured(t, dir)
 			// The directory is there before, so that both puts leave it.

@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -212,7 +213,7 @@ func TestPutObject_TwoAuthorizers(t *testing.T) {
 		{"last refuses", both, write, "409", "original"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store := servertest.NewLocal(t, t.TempDir())
+			store := memory.New()
 			servertest.InitFacade(t, map[string]common.Storage{"main": store})
 			put := newRESTPut(t, "", tt.first, tt.last)
 			if got := put("snap", strings.NewReader("original")); got != servertest.Stored {
@@ -272,7 +273,7 @@ func TestPutObject_GrantsOutOfReach(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := servertest.NewLocal(t, t.TempDir())
+			store := memory.New()
 			servertest.InitFacade(t, map[string]common.Storage{"main": store})
 			handler, err := NewHandler("")
 			if err != nil {
@@ -378,7 +379,7 @@ func TestZeroHandler_RefusedCreate(t *testing.T) {
 // TestPutObject_WriteOnly_StoppedUploadPublishesNothing: a body that ends with
 // an error leaves the key free for a later create.
 func TestPutObject_WriteOnly_StoppedUploadPublishesNothing(t *testing.T) {
-	store := servertest.NewLocal(t, t.TempDir())
+	store := memory.New()
 	servertest.InitFacade(t, map[string]common.Storage{"main": store})
 	put := newRESTPut(t, "", servertest.Authorizer(adapters.ActionWrite))
 	if got := put("dir/key", conditionaltest.FailingReader(100_000)); got == servertest.Stored {
@@ -394,6 +395,7 @@ func TestPutObject_WriteOnly_StoppedUploadPublishesNothing(t *testing.T) {
 // TestPutObject_WriteOnly_TwoBackendNamesOneDirectory: two handlers that name
 // one directory by different backend names still have one winner per key.
 func TestPutObject_WriteOnly_TwoBackendNamesOneDirectory(t *testing.T) {
+	servertest.NeedsLocalCreate(t)
 	dir := t.TempDir()
 	store := servertest.NewLocal(t, dir)
 	servertest.InitFacade(t, map[string]common.Storage{"main": store, "second": servertest.NewLocal(t, dir)})

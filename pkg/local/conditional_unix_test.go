@@ -33,6 +33,7 @@ import (
 // gives "already exists". The answer is the same for an entry that is there
 // before the upload and for one that appears before the link.
 func TestPutIfAbsentTakenByFileType(t *testing.T) {
+	needsCreate(t)
 	fifo := func(t *testing.T, name string) {
 		t.Helper()
 		if err := syscall.Mkfifo(name, 0600); err != nil {

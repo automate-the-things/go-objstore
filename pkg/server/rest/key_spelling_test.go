@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
 
 // keepKeyAuthorizer allows every action except the overwrite of one key.
@@ -44,6 +45,7 @@ func (a keepKeyAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, a
 // TestPutObject_KeySpelling: a caller that may not overwrite a key cannot replace
 // its object under another spelling of the key.
 func TestPutObject_KeySpelling(t *testing.T) {
+	servertest.NeedsLocalCreate(t)
 	store := servertest.NewLocal(t, t.TempDir())
 	servertest.InitFacade(t, map[string]common.Storage{"main": store})
 	send := newRESTPut(t, "", keepKeyAuthorizer{key: "a/b"})
@@ -122,7 +124,7 @@ func TestObjectKey_LeadingSeparators(t *testing.T) {
 // TestKeyWithColon_NoBackendName: a server without a backend name takes plain
 // keys only, for every operation.
 func TestKeyWithColon_NoBackendName(t *testing.T) {
-	store := servertest.NewLocal(t, t.TempDir())
+	store := memory.New()
 	servertest.InitFacade(t, map[string]common.Storage{"main": store})
 	put := newRESTPut(t, "", keepKeyAuthorizer{key: "a/b"})
 	if got := put("a/b", strings.NewReader("original")); got != servertest.Stored {

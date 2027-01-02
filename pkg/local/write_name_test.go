@@ -66,6 +66,7 @@ func TestWriteThroughDirLinkRefused(t *testing.T) {
 	for name, write := range writeCalls {
 		for _, key := range []string{"link/key", "link/new", "link/a/b", "up/link/key", "dangling/key"} {
 			t.Run(name+"/"+key, func(t *testing.T) {
+				needsCall(t, name)
 				dir := t.TempDir()
 				l := newConfigured(t, dir)
 				if err := l.PutWithMetadata(context.Background(), "real/key", strings.NewReader("old"), textMeta("text/old")); err != nil {
@@ -115,6 +116,7 @@ func (h *readHook) Read(p []byte) (int, error) {
 func TestDirLinkDuringWriteRefused(t *testing.T) {
 	for _, name := range []string{"Put", "PutIfAbsent"} {
 		t.Run(name, func(t *testing.T) {
+			needsCall(t, name)
 			dir := t.TempDir()
 			l := newConfigured(t, dir)
 			if err := l.PutWithMetadata(context.Background(), "dir/other", strings.NewReader("old"), textMeta("text/old")); err != nil {
@@ -190,6 +192,7 @@ func TestWriteInOtherCaseRefused(t *testing.T) {
 	for name, write := range writeCalls {
 		for _, key := range []string{"dir/KEY", "Dir/key", "DIR/new", "dir/SUB/new", "dir/\u00c9/new", "DIR"} {
 			t.Run(name+"/"+key, func(t *testing.T) {
+				needsCall(t, name)
 				dir := t.TempDir()
 				l := newConfigured(t, dir)
 				for _, stored := range []string{condKey, "dir/sub/key", "dir/\u00e9/key"} {
@@ -215,6 +218,7 @@ func TestWriteStopsOnFailedCaseLookup(t *testing.T) {
 		for _, cause := range []syscall.Errno{syscall.EACCES, syscall.EIO} {
 			for _, swapped := range []string{"DIR", "dir/KEY"} {
 				t.Run(name+"/"+cause.Error()+"/"+swapped, func(t *testing.T) {
+					needsCall(t, name)
 					dir := t.TempDir()
 					l := newConfigured(t, dir)
 					if err := l.PutWithMetadata(context.Background(), condKey, strings.NewReader("old"), textMeta("text/old")); err != nil {
@@ -274,12 +278,15 @@ func TestWriteInStoredCase(t *testing.T) {
 		}
 		conditionaltest.RequireObject(t, l, key, "body", "text/a")
 	}
-	if err := l.PutIfAbsent(ctx, "dir/created", strings.NewReader("body"), nil); err != nil {
-		t.Errorf("PutIfAbsent: %v", err)
-	}
-	if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("new"), nil); !errors.Is(err, common.ErrAlreadyExists) {
-		t.Errorf("PutIfAbsent = %v, want %v", err, common.ErrAlreadyExists)
-	}
+	t.Run("PutIfAbsent", func(t *testing.T) {
+		needsCreate(t)
+		if err := l.PutIfAbsent(ctx, "dir/created", strings.NewReader("body"), nil); err != nil {
+			t.Errorf("PutIfAbsent: %v", err)
+		}
+		if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("new"), nil); !errors.Is(err, common.ErrAlreadyExists) {
+			t.Errorf("PutIfAbsent = %v, want %v", err, common.ErrAlreadyExists)
+		}
+	})
 
 	// A key that was deleted leaves its name free in every case.
 	if err := l.Delete("dir/other"); err != nil {
@@ -313,6 +320,7 @@ func TestWriteOfHardLinksInTwoCases(t *testing.T) {
 func TestOtherCaseDuringWriteRefused(t *testing.T) {
 	for _, name := range []string{"Put", "PutIfAbsent"} {
 		t.Run(name, func(t *testing.T) {
+			needsCall(t, name)
 			dir := t.TempDir()
 			l := newConfigured(t, dir)
 			l.lstat = ignoreCase
@@ -331,6 +339,7 @@ func TestOtherCaseDuringWriteRefused(t *testing.T) {
 // check of the create, and the next step finds the name taken. The entry has
 // another key, so the answer is the one of the check, whatever the entry is.
 func TestCreateOfNameTakenInOtherCase(t *testing.T) {
+	needsCreate(t)
 	entries := map[string]func(path string) error{
 		"object":        func(path string) error { return os.WriteFile(path, []byte("old"), 0600) },
 		"directory":     func(path string) error { return os.Mkdir(path, 0750) },
