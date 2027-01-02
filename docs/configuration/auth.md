@@ -63,9 +63,9 @@ A role grants actions only. It has no bucket, prefix or key scope: an
 identity with `write` may write any key, and one with `delete` may delete
 any key.
 
-`write` creates an object and updates an object's metadata. Replacing an object
-needs `overwrite` as well as `write`; `overwrite` alone permits no put. `*`
-includes both.
+`write` creates an object. A call that changes an existing object, a put that
+replaces it or an update of its metadata, needs `overwrite` as well as `write`;
+`overwrite` alone permits neither. `*` includes both.
 
 A put by an identity with `write` and without `overwrite` is one atomic create
 in the backend. It never replaces an object, also when several server processes
@@ -77,7 +77,8 @@ The backend must be able to make that create:
 
 | Backend | Put with `write` and without `overwrite` |
 |---------|------------------------------------------|
-| `local` | served, on a file system with hard links |
+| `local` on Linux | served, on a file system with hard links |
+| `local` on any other system | refused |
 | `memory` | served |
 | `s3` without `endpoint` | served |
 | `s3` with a custom `endpoint` | served when [`endpointConditionalPut`](storage-backends.md#conditional-puts-on-a-custom-endpoint) is `"true"`, refused otherwise |
@@ -88,9 +89,14 @@ The backend must be able to make that create:
 `Unimplemented` or JSON-RPC `-32006`, and the server logs the backend's name. An
 identity that must write to such a backend needs `overwrite`.
 
-`UpdateMetadata` needs only `write`. MCP over stdio without
-`EnforceStdioAuthz` asks for no permission, so its puts replace objects. This
-is the only exemption. The MCP HTTP handler of an embedding application
+A metadata update has no create-only form, so an identity with `write` and
+without `overwrite` is refused on every backend: HTTP 403, gRPC
+`PermissionDenied`, JSON-RPC `-32001`. The answer is the same whether the key has
+an object or not, and the stored metadata stays as it is.
+
+MCP over stdio without `EnforceStdioAuthz` asks for no permission, so its puts
+replace objects and its metadata updates are served. This is the only
+exemption. The MCP HTTP handler of an embedding application
 (`mcp.NewHTTPHandler`) authenticates and authorizes every request itself, also
 when the application mounts it without `Server.Start`, and refuses a request
 that has no principal.
@@ -109,7 +115,7 @@ need the same actions:
 | `DELETE /objects/*key` | `delete` |
 | `HEAD /exists/*key` | `read` |
 | `GET /metadata/*key` | `read` |
-| `PUT /metadata/*key` | `write` |
+| `PUT /metadata/*key` | `write` and `overwrite` |
 | `POST /archive` | `admin` |
 | `GET`, `POST /policies`, `DELETE /policies/*id`, `POST /policies/apply` | `admin` |
 | every `/replication/...` route | `admin` |
@@ -119,7 +125,7 @@ need the same actions:
 
 gRPC maps each method by name: `Get`, `GetMetadata` and `Exists` need
 `read`; `Put` and `PutStream` `write`, and `overwrite` to replace an object;
-`UpdateMetadata` `write`; `Delete` `delete`; `List` `list`; `Archive` and every lifecycle and replication policy method
+`UpdateMetadata` `write` and `overwrite`; `Delete` `delete`; `List` `list`; `Archive` and every lifecycle and replication policy method
 `admin`. `Health` needs no action: any authenticated identity may call it,
 whatever its roles. A method not in that list needs `admin`. The standard
 `grpc.health.v1.Health` service and the server reflection services
@@ -131,7 +137,7 @@ only when the server is built with reflection enabled.
 
 The other transports follow the same rule for a put: QUIC `PUT`, the MCP
 `objstore_put` tool and the Unix socket `Put` need `write`, and `overwrite`
-to replace an object.
+to replace an object. Their metadata updates need `write` and `overwrite`.
 
 | gRPC method | Action |
 |-------------|--------|

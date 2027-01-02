@@ -2,8 +2,8 @@
 
 - `common.ConditionalPutter`, an optional backend capability, and
   `objstore.PutIfAbsent`: store an object only when its key is free, decided in
-  one step by the backend. The `local` backend has it, on a file system with
-  hard links, and so have `memory` and `s3`. The encrypted wrapper passes the
+  one step by the backend. The `local` backend has it on Linux, on a file system
+  with hard links, and so have `memory` and `s3`. The encrypted wrapper passes the
   call to the storage it wraps. Any other backend, also below the wrapper,
   returns `ErrNotSupported` (#238).
 - `s3`: the setting `endpointConditionalPut`. With a custom `endpoint` an atomic
@@ -13,6 +13,12 @@
 
 ### Changed
 
+- **BREAKING:** a metadata update needs `overwrite` beside `write` on gRPC, REST,
+  QUIC, MCP and the Unix socket, also by a direct call of the MCP
+  `Server.CallTool`. A caller without `overwrite` is refused, whether the key has
+  an object or not (#238).
+- `local`: `PutIfAbsent` is served on Linux only. On any other system it returns
+  `ErrNotSupported`, so a caller without `overwrite` cannot put there (#238).
 - **BREAKING:** a server without a backend name refuses a key or a list prefix
   with a colon, with `common.ErrInvalidArgument`. The text before the colon
   would be read as a backend name (#238).
