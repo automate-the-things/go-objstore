@@ -66,7 +66,7 @@ jobs:
 
         CLI Tool:
         - go-objstore-{version}-{os}-{arch}.tar.gz - Contains the objstore CLI binary (standard build)
-        - go-objstore-{version}-{os}-{arch}-fips.tar.gz - Contains the objstore-fips CLI binary (FIPS 140-3 compliant, Linux only)
+        - go-objstore-{version}-{os}-{arch}-fips.tar.gz - Contains the objstore-fips CLI binary (Linux only)
 
         Shared Libraries (Linux only):
         - libobjstore-{version}-linux-{arch}.so - Dynamic library with header file
@@ -77,8 +77,8 @@ jobs:
         - macOS/Darwin (amd64, arm64) - Standard builds only
         - Windows (amd64) - Standard builds only
 
-        FIPS 140-3 Compliance:
-        FIPS builds use Go 1.24's GOFIPS140 mode for cryptographic compliance. Use FIPS builds when regulatory compliance is required.
+        FIPS 140-3:
+        Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
 
         ### Docker Images
         \`\`\`bash
@@ -171,9 +171,10 @@ jobs:
 
         # Set GOFIPS140 only for FIPS builds (Linux only)
         if [ "${{ matrix.fips }}" = "true" ]; then
-          export GOFIPS140=latest
+          # The same version as FIPS_MODULE in the Makefile.
+          export GOFIPS140=v1.26.0
           FIPS_SUFFIX="-fips"
-          echo "Building FIPS-compliant binary with GOFIPS140=latest"
+          echo "Building the FIPS binaries with GOFIPS140=${GOFIPS140}"
         else
           # Explicitly unset GOFIPS140 for non-FIPS builds
           unset GOFIPS140
@@ -189,6 +190,7 @@ jobs:
         # Every command in cmd/ (objstorelib is the shared library, built by
         # build-libraries), each with its own checksum.
         FILES=""
+        BINARIES=""
         for CMD in objstore objstore-server objstore-grpc-server objstore-rest-server objstore-quic-server objstore-mcp-server; do
           BINARY_NAME="${CMD}${FIPS_SUFFIX}${EXT}"
           echo "Building ${CMD} for ${GOOS}/${GOARCH}${FIPS_SUFFIX}..."
@@ -198,6 +200,7 @@ jobs:
             "./cmd/${CMD}"
           sha256sum "${BINARY_NAME}" > "${BINARY_NAME}.sha256"
           FILES="${FILES} ${BINARY_NAME} ${BINARY_NAME}.sha256"
+          BINARIES="${BINARIES} ${BINARY_NAME}"
         done
 
         # objstore-backup is the backup/ module. At a release tag it requires
@@ -216,6 +219,16 @@ jobs:
         )
         sha256sum "${BINARY_NAME}" > "${BINARY_NAME}.sha256"
         FILES="${FILES} ${BINARY_NAME} ${BINARY_NAME}.sha256"
+        BINARIES="${BINARIES} ${BINARY_NAME}"
+
+        # Stop the release when a binary records the wrong cryptographic module.
+        if [ "${{ matrix.fips }}" = "true" ]; then
+          # shellcheck disable=SC2086 # BINARIES is a space-separated list of plain names
+          bash scripts/check-fips-artifacts.sh fips "${GOFIPS140}" ${BINARIES}
+        else
+          # shellcheck disable=SC2086 # BINARIES is a space-separated list of plain names
+          bash scripts/check-fips-artifacts.sh standard ${BINARIES}
+        fi
 
         # Create archive
         ARCHIVE_NAME="go-objstore-${VERSION}-${GOOS}-${GOARCH}${FIPS_SUFFIX}"
@@ -285,6 +298,9 @@ jobs:
           -buildmode=c-shared \
           -o "libobjstore-${VERSION}-linux-${GOARCH}.so" \
           ./cmd/objstorelib
+
+        # The library is a standard build: it must record no FIPS module.
+        bash scripts/check-fips-artifacts.sh standard "libobjstore-${VERSION}-linux-${GOARCH}.so"
 
         # Build static library (.a)
         echo "Building libobjstore.a for linux-${GOARCH}..."
