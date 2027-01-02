@@ -1,6 +1,6 @@
 # Encryption Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 go-objstore encrypts through two interfaces and implements no cipher and no key management. The application supplies both. Usage is in [Encryption Configuration](../configuration/encryption.md).
@@ -28,6 +28,8 @@ The layers are independent and can be combined. Replication uses a no-op encrypt
 The default key ID is read once, when the wrapper is built. A new default key needs a new wrapper. Old objects stay readable while the factory still returns their key.
 
 The wrapper offers neither `BucketManager` nor `MultipartUploader`, because the wrapped storage would receive plaintext parts. The facade reports `ErrNotSupported` for it.
+
+A [ranged read](storage-layer.md#ranged-reads) returns `ErrNotSupported` for every object, with no call to the wrapped storage or to an `Encrypter`. Each object is sealed as one stream, so a part of it cannot be decrypted alone, and the wrapper does not decrypt the whole object to serve a part. The `local` backend with an at-rest encrypter refuses a ranged read for the same reason.
 
 ## Not protected
 

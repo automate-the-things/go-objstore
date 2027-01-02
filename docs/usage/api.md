@@ -1,6 +1,6 @@
 # Usage: API
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 The operations an application can perform and their form on each transport. A capability a transport lacks is `MISSING`. REST routes are detailed in [../configuration/rest-server.md](../configuration/rest-server.md); the gRPC contract is `api/proto/objstore.proto`; the embedded Go calls are in [engineering.md](engineering.md).
@@ -11,6 +11,7 @@ The operations an application can perform and their form on each transport. A ca
 |---|---|---|---|---|---|---|
 | Put | `Put`, `PutWithContext`, `PutWithMetadata` | `PUT /objects/{key}` | `Put`, `PutStream` (client stream) | `PUT /objects/{key}` | `objstore_put` | `put` |
 | Get | `Get`, `GetWithContext` | `GET /objects/{key}` | `Get` (server stream) | `GET /objects/{key}` | `objstore_get` | `get` |
+| Get a byte range | `GetRange` | MISSING | MISSING | MISSING | MISSING | MISSING |
 | Delete | `Delete`, `DeleteWithContext` | `DELETE /objects/{key}` | `Delete` | `DELETE /objects/{key}` | `objstore_delete` | `delete` |
 | List | `List`, `ListWithContext`, `ListWithOptions` | `GET /objects?prefix=` | `List` | `GET /objects?prefix=` | `objstore_list` | `list` |
 | Exists | `Exists` | `HEAD /objects/{key}`, `HEAD /exists/{key}` | `Exists` | `HEAD /objects/{key}`, `HEAD /exists/{key}` | `objstore_exists` | `exists` |

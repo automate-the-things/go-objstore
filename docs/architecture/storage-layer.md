@@ -1,6 +1,6 @@
 # Storage Layer Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 The storage layer provides a unified interface for object storage operations across different backends. This document describes the interface design, backend implementations, and key concepts.
@@ -41,6 +41,45 @@ Context-aware versions of basic operations that support cancellation and timeout
 - `Archive` - Move an object to archival storage
 
 All backends implement the complete interface, ensuring consistent behavior across different storage systems.
+
+## Ranged reads
+
+A backend can offer a ranged read, `common.RangeReader`, beside `Storage`. It is an optional capability found by type assertion, and `Storage` has no method for it. `common.ReadRange(ctx, storage, key, r)` makes the assertion and returns `ErrNotSupported` for a storage without the capability. `objstore.GetRange` is the facade call.
+
+`local` and `memory` offer it. `s3`, `gcs` and `azure` do not.
+
+### The range
+
+| `common.ByteRange` | Bytes read |
+|---|---|
+| `{Offset: a, Length: n}` | `n` bytes from byte `a`, counted from 0 |
+| `{Offset: a}` | from byte `a` to the end |
+| `{Length: n, Suffix: true}` | the last `n` bytes |
+| `{}` | the whole object |
+
+`ByteRange.Resolve` holds the rules, the same for every backend:
+
+- An end past the size is cut to the size. A suffix longer than the object is the whole object.
+- A negative `Offset` or `Length`, and a suffix with an `Offset` or without a `Length`, is `ErrInvalidArgument`. The object is not looked up.
+- An `Offset` at or past the size cannot be satisfied, and neither can any range of an empty object. The error is `*RangeNotSatisfiableError`, which carries the object size and unwraps to `ErrRangeNotSatisfiable`.
+- A missing key is `ErrKeyNotFound`.
+- `ErrNotSupported` can also concern one object. A caller treats it as a storage without the capability.
+
+### The result
+
+- `RangeResult` has the body, the `Offset` and `Length` served, the total `Size` and the `ETag`. The caller closes the body.
+- The bytes, `Size` and `ETag` are of one revision, also when the object is overwritten or deleted while the body is read. The body can then fail, but it never mixes two revisions.
+- Two calls are not tied together. A caller that reads an object in several ranges compares `ETag` between the results and starts over when it differs.
+- On `local` and `memory` the ETag is built from whole seconds and the size. Two writes of the same size within one second share an ETag.
+- `local` with an at-rest encrypter refuses every object with `ErrNotSupported`, because each object is encrypted as one stream.
+
+### Wrappers
+
+A type that wraps a `Storage` follows one of these rules:
+
+- A wrapper that does not change the bytes read, a read-only wrapper among them, has `GetRange` and forwards through `common.ReadRange`.
+- A wrapper that changes the bytes has `GetRange` and returns `ErrNotSupported`, as the [encryption wrapper](encryption.md#encrypting-wrapper) does.
+- A wrapper without the method hides the capability. The comment of its constructor says so, and a test covers it.
 
 ## Backend Implementations
 
