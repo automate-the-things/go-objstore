@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -306,4 +307,40 @@ func TestConformance(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestConformance_PolicyKeepNewest: a policy added over one transport is listed
+// with its number of backup sets over every transport, and a policy without the
+// setting is listed with zero.
+func TestConformance_PolicyKeepNewest(t *testing.T) {
+	env := startConformanceServer(t)
+	ctx := context.Background()
+
+	want := map[string]int32{}
+	for i, writer := range env.protocolNames() {
+		for id, count := range map[string]int32{"keep-" + writer: int32(i + 1), "plain-" + writer: 0} {
+			want[id] = count
+			err := env.clients[writer].AddPolicy(ctx, &LifecyclePolicy{
+				ID: id, Prefix: "backups/" + id + "/", RetentionSeconds: 86400, Action: "delete", KeepNewest: count,
+			})
+			if err != nil {
+				t.Fatalf("add %s via %s: %v", id, writer, err)
+			}
+		}
+	}
+
+	for _, reader := range env.protocolNames() {
+		policies, err := env.clients[reader].GetPolicies(ctx, "")
+		if err != nil {
+			t.Errorf("get policies via %s: %v", reader, err)
+			continue
+		}
+		got := make(map[string]int32, len(policies))
+		for _, policy := range policies {
+			got[policy.ID] = policy.KeepNewest
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("counts listed via %s: %v, want %v", reader, got, want)
+		}
+	}
 }

@@ -409,13 +409,17 @@ func (c *GRPCClient) AddPolicy(ctx context.Context, policy *LifecyclePolicy) err
 	if err := validateLifecyclePolicy(policy); err != nil {
 		return err
 	}
+	message := lifecyclePolicyToProto(policy)
+	if err := checkKeepNewestCarried(policy, message); err != nil {
+		return err
+	}
 
 	ctx = c.outgoingCtx(ctx)
 
 	// Execute with retry logic
 	_, err := retryWrapper(ctx, c.config.Retry, func() (struct{}, error) {
 		req := &objstorepb.AddPolicyRequest{
-			Policy: lifecyclePolicyToProto(policy),
+			Policy: message,
 		}
 
 		resp, err := c.client.AddPolicy(ctx, req)

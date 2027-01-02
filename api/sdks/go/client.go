@@ -9,6 +9,7 @@ package objstore
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"time"
 
@@ -133,6 +134,11 @@ type LifecyclePolicy struct {
 	// rule in full, so only the storage provider can apply it. AddPolicy
 	// refuses such a policy with ErrProviderOnlyPolicy.
 	ProviderOnly bool
+	// KeepNewest makes a "delete" policy act on backup sets: it keeps this many
+	// of the newest complete sets under Prefix at any age and removes an older
+	// set only as a whole. Zero means not set. AddPolicy refuses a negative
+	// count with ErrInvalidKeepNewest.
+	KeepNewest int32
 }
 
 // ApplyPoliciesResult contains the results of applying lifecycle policies.
@@ -350,6 +356,9 @@ func lifecyclePolicyToProto(p *LifecyclePolicy) *objstorepb.LifecyclePolicy {
 	if field := providerOnlyField(policy); field != nil && p.ProviderOnly {
 		policy.ProtoReflect().Set(field, protoreflect.ValueOfBool(true))
 	}
+	if field := keepNewestField(policy); field != nil && p.KeepNewest != 0 {
+		policy.ProtoReflect().Set(field, protoreflect.ValueOfInt32(p.KeepNewest))
+	}
 	return policy
 }
 
@@ -365,6 +374,7 @@ func lifecyclePolicyFromProto(p *objstorepb.LifecyclePolicy) *LifecyclePolicy {
 		DestinationType:     p.DestinationType,
 		DestinationSettings: p.DestinationSettings,
 		ProviderOnly:        providerOnly(p),
+		KeepNewest:          keepNewest(p),
 	}
 }
 
@@ -379,6 +389,32 @@ func providerOnlyField(policy proto.Message) protoreflect.FieldDescriptor {
 func providerOnly(policy proto.Message) bool {
 	field := providerOnlyField(policy)
 	return field != nil && policy.ProtoReflect().Get(field).Bool()
+}
+
+// keepNewestField returns the field of a policy message that holds the number
+// of backup sets to keep. Like providerOnlyField, it is nil when the go-objstore
+// module this SDK is built with has no such field.
+func keepNewestField(policy proto.Message) protoreflect.FieldDescriptor {
+	return policy.ProtoReflect().Descriptor().Fields().ByName("keep_newest")
+}
+
+// keepNewest returns the number of backup sets a policy message keeps.
+func keepNewest(policy proto.Message) int32 {
+	field := keepNewestField(policy)
+	if field == nil {
+		return 0
+	}
+	count, _ := policy.ProtoReflect().Get(field).Interface().(int32)
+	return count
+}
+
+// checkKeepNewestCarried refuses to send a message that lost the count of its
+// policy: the server would store a rule that deletes by age alone.
+func checkKeepNewestCarried(policy *LifecyclePolicy, message proto.Message) error {
+	if keepNewest(message) != policy.KeepNewest {
+		return fmt.Errorf("%w: the go-objstore module of this build has no keep_newest field", ErrNotSupported)
+	}
+	return nil
 }
 
 func encryptionConfigToProto(e *EncryptionConfig) *objstorepb.EncryptionConfig {
