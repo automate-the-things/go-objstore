@@ -151,6 +151,143 @@ func TestReadRules_WrapperOfLocal(t *testing.T) {
 	}
 }
 
+// redirected embeds a local store, and gives each policy another destination
+// than the store holds.
+type redirected struct {
+	*local.Local
+	destination common.Archiver
+}
+
+func (r *redirected) GetPolicies() ([]common.LifecyclePolicy, error) {
+	policies, err := r.Local.GetPolicies()
+	for i := range policies {
+		policies[i].Destination = r.destination
+	}
+	return policies, err
+}
+
+// redirectedHiding is redirected behind a wrapper that hides the revisions.
+type redirectedHiding struct {
+	hidingHolder
+	given *redirected
+}
+
+func (r *redirectedHiding) GetPolicies() ([]common.LifecyclePolicy, error) {
+	return r.given.GetPolicies()
+}
+
+func (r *redirectedHiding) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	return r.local.ArchiveIfUnmodified(ctx, key, lastModified, destination)
+}
+
+// tagged is a destination Go cannot compare.
+type tagged struct {
+	common.Storage
+	tags []string
+}
+
+// TestApply_WrapperNamesDestination: a pass archives only when the storage and
+// the store that holds the policy name the same destination. Otherwise the
+// object stays, there is no copy, and the error names the policy.
+func TestApply_WrapperNamesDestination(t *testing.T) {
+	if !hasStoreLock() {
+		t.Skip("the local store archives only with its store lock")
+	}
+	newStore := func(t *testing.T, manager string) *local.Local {
+		t.Helper()
+		store, ok := local.New().(*local.Local)
+		if !ok {
+			t.Fatal("local.New() is not a *local.Local")
+		}
+		if err := store.Configure(map[string]string{"path": t.TempDir(), "lifecycleManagerType": manager}, common.Credentials{}); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	tags, otherTags := []string{"a"}, []string{"a"}
+	for name, tc := range map[string]struct {
+		held, given func(own, other *local.Local) common.Archiver
+		archived    bool
+	}{
+		"same": {
+			held:     func(own, _ *local.Local) common.Archiver { return own },
+			given:    func(own, _ *local.Local) common.Archiver { return own },
+			archived: true,
+		},
+		"another": {
+			held:  func(own, _ *local.Local) common.Archiver { return own },
+			given: func(_, other *local.Local) common.Archiver { return other },
+		},
+		"none held": {
+			held:  func(*local.Local, *local.Local) common.Archiver { return nil },
+			given: func(_, other *local.Local) common.Archiver { return other },
+		},
+		"same without a comparison": {
+			held:     func(own, _ *local.Local) common.Archiver { return tagged{own, tags} },
+			given:    func(own, _ *local.Local) common.Archiver { return tagged{own, tags} },
+			archived: true,
+		},
+		"another without a comparison": {
+			held:  func(own, _ *local.Local) common.Archiver { return tagged{own, tags} },
+			given: func(_, other *local.Local) common.Archiver { return tagged{other, tags} },
+		},
+		"other tags without a comparison": {
+			held:  func(own, _ *local.Local) common.Archiver { return tagged{own, tags} },
+			given: func(own, _ *local.Local) common.Archiver { return tagged{own, otherTags} },
+		},
+	} {
+		for _, manager := range []string{"memory", "persistent"} {
+			for _, hidden := range []bool{false, true} {
+				if hidden && name == "same without a comparison" {
+					// The store makes no copy for a policy it gets
+					// without a revision and cannot compare.
+					continue
+				}
+				kind := manager
+				if hidden {
+					kind += ", hidden revisions"
+				}
+				t.Run(name+"/"+kind, func(t *testing.T) {
+					store, own, other := newStore(t, manager), newStore(t, manager), newStore(t, manager)
+					if err := store.Put("logs/a", strings.NewReader("x")); err != nil {
+						t.Fatal(err)
+					}
+					if err := store.AddPolicy(common.LifecyclePolicy{
+						ID: "archive", Prefix: "logs/", Retention: time.Nanosecond, Action: "archive", Destination: tc.held(own, other),
+					}); err != nil {
+						t.Fatal(err)
+					}
+					time.Sleep(10 * time.Millisecond)
+					given := &redirected{Local: store, destination: tc.given(own, other)}
+					var storage common.Storage = given
+					if hidden {
+						storage = &redirectedHiding{hidingHolder{Storage: store, local: store, change: func() {}}, given}
+					}
+					rules, err := lifecycle.ReadRules(storage)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = lifecycle.Apply(t.Context(), storage, rules, lifecycle.Options{Backend: "local", PageSize: 10})
+					if tc.archived && err != nil {
+						t.Errorf("Apply = %v", err)
+					}
+					if !tc.archived && (!errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), `"archive"`)) {
+						t.Errorf("Apply = %v, want ErrNotSupported with the policy", err)
+					}
+					for place, want := range map[*local.Local]bool{store: !tc.archived, own: tc.archived, other: false} {
+						// A copy has the archive ID of its store before the key.
+						keys, err := place.ListWithContext(t.Context(), "")
+						has := slices.ContainsFunc(keys, func(key string) bool { return strings.HasSuffix(key, "logs/a") })
+						if err != nil || has != want {
+							t.Errorf("logs/a is in %s = %v, %v, want %v", place.GetPath(), has, err, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 // cloudRules is a cloud store whose read of the rules gets no answer.
 type cloudRules struct {
 	common.Storage
