@@ -79,10 +79,14 @@ The backend must be able to make that create:
 |---------|------------------------------------------|
 | `local` | served, on a file system with hard links |
 | `memory` | served |
+| `s3` without `endpoint` | served |
+| `s3` with a custom `endpoint` | served when [`endpointConditionalPut`](storage-backends.md#conditional-puts-on-a-custom-endpoint) is `"true"`, refused otherwise |
 | a backend wrapped with a facade encrypter | as the backend it wraps |
-| every other backend | refused, also for a new key: HTTP 501, gRPC `Unimplemented`, JSON-RPC `-32006`; the server logs the backend's name |
+| every other backend | refused |
 
-An identity that must write to a backend that refuses needs `overwrite`.
+"Refused" holds also for a new key. The put is answered HTTP 501, gRPC
+`Unimplemented` or JSON-RPC `-32006`, and the server logs the backend's name. An
+identity that must write to such a backend needs `overwrite`.
 
 `UpdateMetadata` needs only `write`. MCP over stdio without
 `EnforceStdioAuthz` asks for no permission, so its puts replace objects. This

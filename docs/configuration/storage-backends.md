@@ -39,6 +39,7 @@ config:
 ### Optional Parameters
 - `endpoint` - Custom endpoint URL (for S3-compatible services)
 - `forcePathStyle` - Use path-style addressing when `endpoint` is set (`"true"`/`"false"`)
+- `endpointConditionalPut` - State that `endpoint` honours a conditional put (`"true"`/`"false"`, default `"false"`). Any other value stops the start with an error. Without `endpoint` the setting has no effect. See [Conditional Puts on a Custom Endpoint](#conditional-puts-on-a-custom-endpoint).
 - `accessKey` / `secretKey` - Static credentials (otherwise the AWS credential chain is used)
 
 ### Credentials
@@ -70,6 +71,37 @@ config:
   endpoint: https://s3.example.com:9000
   forcePathStyle: "true"
 ```
+
+#### Conditional Puts on a Custom Endpoint
+Only an identity with `write` and without `overwrite` needs this setting
+([auth](auth.md#actions)). Its put must never replace an object, and on `s3` the
+service decides that. Amazon S3 does, so without `endpoint` nothing has to be
+stated. Not every S3-compatible service does, and the backend cannot tell. With
+`endpoint` set, such a put is therefore refused as "not implemented" until you
+set `endpointConditionalPut: "true"`. All other calls work without it.
+
+With `"true"` you state: "This endpoint, in the release I run, answers 412 to a
+`PutObject` with `If-None-Match: *` when the key has an object, and does not
+store the body then, also when two such requests for one key run at the same
+time."
+
+**A wrong statement removes the protection.** An endpoint that ignores the
+header stores the body and reports success. An identity with `write` only can
+then replace objects, and neither the server nor the client sees an error.
+
+Check the endpoint by hand, with any S3 client that can send the header:
+
+1. Put a new key with `If-None-Match: *`. Expect success.
+2. Put the same key with the header and another body. Expect 412, and the first
+   body still stored.
+3. Send two such puts for one new key at the same time. Expect one success and
+   one 412. A 409 means a conflict: repeat the step.
+4. Do all of this again after each upgrade of the endpoint's software.
+
+A body that cannot be rewound, such as a streamed upload, is copied to a file in
+the system's temporary directory before a conditional put sends it. The file is
+removed when the put ends. Give that directory room for the uploads that run at
+the same time.
 
 ## Google Cloud Storage
 
