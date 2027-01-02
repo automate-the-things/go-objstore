@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -255,41 +256,44 @@ func (h *RPCHandler) handleToolsList(ctx context.Context) (any, error) {
 // size or the bucket of the call.
 var errRepeatedArguments = fmt.Errorf("%w: a lifecycle policy tool takes one arguments object", ErrInvalidParameter)
 
-// toolArguments are the arguments of a tools/call request. values keeps only
-// the last value of a repeated name, so policyErr holds what the raw entries
-// say against a call of a lifecycle policy tool.
-type toolArguments struct {
-	values    map[string]any
-	seen      bool
-	policyErr error
-}
+// errInvalidArguments refuses arguments that are not a JSON object.
+var errInvalidArguments = errors.New("the arguments are not a JSON object")
+
+// toolArguments are the arguments entries of a tools/call request. They stay
+// raw until the name of the tool is known, which may come after them.
+type toolArguments []json.RawMessage
 
 // UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for each
-// entry of a repeated arguments name, null among them, and the entries are
-// merged.
+// entry of a repeated arguments name, null among them, and owns data.
 func (a *toolArguments) UnmarshalJSON(data []byte) error {
-	if err := json.Unmarshal(data, &a.values); err != nil {
-		return err
-	}
-	switch {
-	case a.seen:
-		a.policyErr = errRepeatedArguments
-	case a.values != nil: // null arguments are absent arguments
-		a.policyErr = policyrequest.RefuseBucket(data)
-	}
-	a.seen = true
+	*a = append(*a, bytes.Clone(data))
 	return nil
 }
 
-// refusePolicyCall returns an error when tool is a lifecycle policy tool and
-// the arguments are repeated, are too large, or name a bucket.
-func (a *toolArguments) refusePolicyCall(tool string) error {
+// decode returns the arguments for a call of tool. Repeated entries are merged,
+// but a lifecycle policy tool takes none. Its arguments are refused before they
+// are decoded when they are repeated or too large, and also when they name a
+// bucket, which a decoded map could hide.
+func (a toolArguments) decode(tool string) (map[string]any, error) {
 	switch tool {
 	case toolAddPolicy, toolRemovePolicy, toolGetPolicies, toolApplyPolicies:
-		return a.policyErr
-	default:
-		return nil
+		if len(a) > 1 {
+			return nil, errRepeatedArguments
+		}
+		if len(a) == 0 || string(a[0]) == "null" { // null arguments are absent arguments
+			return nil, nil
+		}
+		if err := policyrequest.RefuseBucket(a[0]); err != nil {
+			return nil, err
+		}
 	}
+	var values map[string]any
+	for _, entry := range a {
+		if err := json.Unmarshal(entry, &values); err != nil {
+			return nil, errInvalidArguments
+		}
+	}
+	return values, nil
 }
 
 // handleToolsCall handles the tools/call request
@@ -314,9 +318,15 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 	}
 
 	var result string
-	err := callParams.Arguments.refusePolicyCall(callParams.Name)
+	arguments, err := callParams.Arguments.decode(callParams.Name)
+	if errors.Is(err, errInvalidArguments) {
+		return nil, &jsonrpc2.Error{
+			Code:    ErrCodeInvalidParams,
+			Message: "invalid call parameters",
+		}
+	}
 	if err == nil {
-		result, err = h.server.CallTool(ctx, callParams.Name, callParams.Arguments.values)
+		result, err = h.server.CallTool(ctx, callParams.Name, arguments)
 	}
 	if err != nil {
 		// Map backend errors through the shared taxonomy so not-found and
