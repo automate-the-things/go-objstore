@@ -942,6 +942,11 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err != nil {
 		return nil, err
 	}
+	if info.IsDir() {
+		// A directory is a prefix of other keys; the sidecar is left from an
+		// object that had its name.
+		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+	}
 	metadata.Size = info.Size()
 	metadata.ETag = objectETag(info.ModTime(), info.Size())
 

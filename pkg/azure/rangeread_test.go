@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-storage-blob-go/azblob"
 
@@ -121,6 +122,9 @@ func TestGetRange_GzipEncodedBlob(t *testing.T) {
 		// with decompression disabled does.
 		{"decompression disabled", "gzip", "", 0},
 		{"other case", "GZIP", "", 0},
+		{"first of two encodings", "gzip, br", "gzip, br", 0},
+		{"last of two encodings", "br,GZip", "br,GZip", 0},
+		{"one of two named by the answer only", "", "gzip, br", 1},
 		{"named by the answer only", "", "gzip", 1},
 	}
 	for _, tt := range tests {
@@ -157,6 +161,194 @@ func TestGetRange_GzipEncodedBlob(t *testing.T) {
 	}
 }
 
+// TestGetRange_OtherContentEncoding checks that only gzip is refused.
+func TestGetRange_OtherContentEncoding(t *testing.T) {
+	a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("ETag", `"tag-1"`)
+		w.Header().Set("Content-Encoding", "br, x-not-gzip")
+		if req.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "10")
+			return
+		}
+		w.Header().Set("Content-Range", "Bytes 2-5/10")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "2345")
+	})
+	res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if got, err := io.ReadAll(res.Body); err != nil || string(got) != "2345" {
+		t.Errorf("body = %q, %v, want 2345", got, err)
+	}
+}
+
+// TestGetRange_RangeIgnoredByEndpoint checks that an answer which is not the
+// range asked for is refused and closed.
+func TestGetRange_RangeIgnoredByEndpoint(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		contentRange string
+		length       string
+	}{
+		{"whole object", http.StatusOK, "", "10"},
+		{"whole object with the range named", http.StatusOK, "bytes 2-5/10", "10"},
+		{"no Content-Range", http.StatusPartialContent, "", "4"},
+		{"other bytes", http.StatusPartialContent, "bytes 0-3/10", "4"},
+		{"fewer bytes", http.StatusPartialContent, "bytes 2-4/10", "3"},
+		{"other size", http.StatusPartialContent, "bytes 2-5/11", "4"},
+		{"other unit", http.StatusPartialContent, "items 2-5/10", "4"},
+		{"length of other bytes", http.StatusPartialContent, "bytes 2-5/10", "10"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			closed := make(chan bool, 1)
+			a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("ETag", `"tag-1"`)
+				if req.Method == http.MethodHead {
+					w.Header().Set("Content-Length", "10")
+					return
+				}
+				if tt.contentRange != "" {
+					w.Header().Set("Content-Range", tt.contentRange)
+				}
+				w.Header().Set("Content-Length", tt.length)
+				w.WriteHeader(tt.status)
+				_ = http.NewResponseController(w).Flush()
+				// The body is never sent, so the request ends only when the
+				// client closes the answer.
+				select {
+				case <-req.Context().Done():
+					closed <- true
+				case <-time.After(5 * time.Second):
+					closed <- false
+				}
+			})
+
+			res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+			if res != nil {
+				_ = res.Body.Close()
+				t.Errorf("result %+v for another range", res)
+			}
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if !<-closed {
+				t.Error("the answer was left open")
+			}
+		})
+	}
+}
+
+// TestGetRange_NoContentLength checks the body of an answer whose length only
+// the Content-Range names, as a chunked answer is.
+func TestGetRange_NoContentLength(t *testing.T) {
+	tests := []struct {
+		name, sent, want string
+		wantErr          error
+	}{
+		{"all bytes", "2345", "2345", nil},
+		{"too many bytes", "23456789", "2345", nil},
+		{"too few bytes", "23", "23", io.ErrUnexpectedEOF},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("ETag", `"tag-1"`)
+				if req.Method == http.MethodHead {
+					w.Header().Set("Content-Length", "10")
+					return
+				}
+				w.Header().Set("Content-Range", "bytes 2-5/10")
+				w.WriteHeader(http.StatusPartialContent)
+				// A flush before the first byte makes the answer a chunked one.
+				_ = http.NewResponseController(w).Flush()
+				_, _ = io.WriteString(w, tt.sent)
+			})
+			res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			got, err := io.ReadAll(res.Body)
+			if string(got) != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("body = %q, %v, want %q, %v", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestGetRange_IncompleteProperties checks that no byte is asked for when the
+// properties do not name the revision or its size.
+func TestGetRange_IncompleteProperties(t *testing.T) {
+	tests := []struct{ name, etag, length string }{
+		{"no ETag", "", "10"},
+		{"empty quoted ETag", `""`, "10"},
+		{"no size", `"tag-1"`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reads := 0
+			a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodHead {
+					reads++
+					w.Header().Set("Content-Range", "bytes 2-5/10")
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = io.WriteString(w, "2345")
+					return
+				}
+				if tt.etag != "" {
+					w.Header().Set("ETag", tt.etag)
+				}
+				if tt.length != "" {
+					w.Header().Set("Content-Length", tt.length)
+				}
+			})
+			res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+			if res != nil {
+				_ = res.Body.Close()
+				t.Error("a result came with incomplete properties")
+			}
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if reads != 0 {
+				t.Errorf("%d reads of the blob, want none", reads)
+			}
+		})
+	}
+}
+
+// TestGetRange_BlobWithoutRanges checks that a BlobAPI without ranged reads
+// still compiles as one, serves whole objects and refuses a range.
+func TestGetRange_BlobWithoutRanges(t *testing.T) {
+	plain, _ := newSvcAzure(t)
+	a := &Azure{container: wholeContainer{plain.container}}
+	if err := a.Put("k", strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+	body, err := a.Get("k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = body.Close() }()
+	if got, err := io.ReadAll(body); err != nil || string(got) != "data" {
+		t.Errorf("Get = %q, %v, want data", got, err)
+	}
+	if _, err := a.GetRange(context.Background(), "k", common.ByteRange{}); !errors.Is(err, common.ErrNotSupported) {
+		t.Errorf("err = %v, want ErrNotSupported", err)
+	}
+}
+
+// wholeContainer hands out blobs with the methods of BlobAPI only.
+type wholeContainer struct{ ContainerAPI }
+
+func (c wholeContainer) NewBlockBlob(name string) BlobAPI {
+	return struct{ BlobAPI }{c.ContainerAPI.NewBlockBlob(name)}
+}
+
 // changingContainer runs change before each conditional read, which is between
 // the read of the properties and the read of the bytes.
 type changingContainer struct {
@@ -173,9 +365,9 @@ type changingBlob struct {
 	change func()
 }
 
-func (b changingBlob) NewRangeReader(ctx context.Context, offset, count int64, ifMatch string) (io.ReadCloser, error) {
+func (b changingBlob) NewRangeReader(ctx context.Context, offset, count, size int64, ifMatch string) (io.ReadCloser, error) {
 	b.change()
-	return b.BlobAPI.NewRangeReader(ctx, offset, count, ifMatch)
+	return b.BlobAPI.(rangeAPI).NewRangeReader(ctx, offset, count, size, ifMatch)
 }
 
 func TestGetRange_RetriesWhenBlobChanged(t *testing.T) {
