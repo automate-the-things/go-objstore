@@ -48,11 +48,20 @@ var (
 
 // Facade singleton instance
 var (
-	facade   *ObjstoreFacade
+	facade   *ObjstoreFacade // guarded by initMu, read through current
 	initOnce sync.Once
 	initErr  error
 	initMu   sync.RWMutex
 )
+
+// current returns the published facade, or nil before the first successful
+// Initialize. Callers use the returned pointer and do not read the variable
+// again, so a Reset in between cannot leave them with nil.
+func current() *ObjstoreFacade {
+	initMu.RLock()
+	defer initMu.RUnlock()
+	return facade
+}
 
 // ObjstoreFacade provides a simplified API for object storage operations
 // across multiple backends. Applications and services use this instead of managing
@@ -169,6 +178,8 @@ func initialize(config *FacadeConfig) error {
 		return fmt.Errorf("default backend %s not found in configured backends", defaultBackend)
 	}
 
+	initMu.Lock()
+	defer initMu.Unlock()
 	facade = &ObjstoreFacade{
 		backends:       backends,
 		defaultBackend: defaultBackend,
@@ -194,9 +205,7 @@ func Reset() {
 
 // IsInitialized returns whether the facade has been initialized
 func IsInitialized() bool {
-	initMu.RLock()
-	defer initMu.RUnlock()
-	return facade != nil
+	return current() != nil
 }
 
 // Backend returns a specific backend by name
@@ -206,14 +215,15 @@ func Backend(name string) (common.Storage, error) {
 		return nil, fmt.Errorf("invalid backend name: %w", err)
 	}
 
-	if !IsInitialized() {
+	f := current()
+	if f == nil {
 		return nil, ErrNotInitialized
 	}
 
-	facade.mu.RLock()
-	defer facade.mu.RUnlock()
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 
-	storage, ok := facade.backends[name]
+	storage, ok := f.backends[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrBackendNotFound, validation.SanitizeForLog(name))
 	}
@@ -223,20 +233,21 @@ func Backend(name string) (common.Storage, error) {
 
 // DefaultBackend returns the default backend
 func DefaultBackend() (common.Storage, error) {
-	if !IsInitialized() {
+	f := current()
+	if f == nil {
 		return nil, ErrNotInitialized
 	}
 
-	facade.mu.RLock()
-	defer facade.mu.RUnlock()
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 
-	if facade.defaultBackend == "" {
+	if f.defaultBackend == "" {
 		return nil, ErrNoDefaultBackend
 	}
 
-	storage, ok := facade.backends[facade.defaultBackend]
+	storage, ok := f.backends[f.defaultBackend]
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrBackendNotFound, facade.defaultBackend)
+		return nil, fmt.Errorf("%w: %s", ErrBackendNotFound, f.defaultBackend)
 	}
 
 	return storage, nil
@@ -244,15 +255,16 @@ func DefaultBackend() (common.Storage, error) {
 
 // Backends returns the names of all registered backends
 func Backends() []string {
-	if !IsInitialized() {
+	f := current()
+	if f == nil {
 		return nil
 	}
 
-	facade.mu.RLock()
-	defer facade.mu.RUnlock()
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 
-	backends := make([]string, 0, len(facade.backends))
-	for name := range facade.backends {
+	backends := make([]string, 0, len(f.backends))
+	for name := range f.backends {
 		backends = append(backends, name)
 	}
 
