@@ -163,7 +163,7 @@ func (h *Handler) Handle(ctx context.Context, req *Request) *Response {
 	case MethodGetMetadata:
 		return h.handleGetMetadata(ctx, req)
 	case MethodUpdateMetadata:
-		return h.handleUpdateMetadata(ctx, req)
+		return h.handleUpdateMetadata(ctx, req, principal)
 	case MethodArchive:
 		return h.handleArchive(ctx, req)
 	case MethodAddPolicy:
@@ -439,8 +439,11 @@ func (h *Handler) handleGetMetadata(ctx context.Context, req *Request) *Response
 	return h.successResponse(req.ID, result)
 }
 
-// handleUpdateMetadata handles the update_metadata method
-func (h *Handler) handleUpdateMetadata(ctx context.Context, req *Request) *Response {
+// handleUpdateMetadata handles the update_metadata method for the principal
+// Handle authorized to write. The update changes an existing object and has no
+// create-only form, so it needs the overwrite permission too. A refusal comes
+// before any storage call: it does not tell whether the key has an object.
+func (h *Handler) handleUpdateMetadata(ctx context.Context, req *Request, principal *adapters.Principal) *Response {
 	var params UpdateMetadataParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
@@ -453,6 +456,13 @@ func (h *Handler) handleUpdateMetadata(ctx context.Context, req *Request) *Respo
 	ref, err := h.keyRef(params.Key)
 	if err != nil {
 		return h.backendErrorResponse(req.ID, err)
+	}
+
+	if !putauth.MayOverwrite(ctx, h.authorizer, principal, params.Key) {
+		h.logger.Warn(ctx, "unix metadata update without the overwrite permission refused",
+			adapters.Field{Key: "key", Value: params.Key},
+		)
+		return h.errorResponse(req.ID, ErrCodeForbidden, "forbidden")
 	}
 
 	metadata := &common.Metadata{}

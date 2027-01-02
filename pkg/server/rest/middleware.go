@@ -71,11 +71,11 @@ func addAuthzGrant(c *gin.Context, authorizer adapters.Authorizer, principal *ad
 	c.Set(authzGrantsContextKey, append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal}))
 }
 
-// mayOverwrite reports whether a put to key may replace an object. Every
-// authorizer that let the request pass must allow it, for the principal it
-// authorized: an application can install AuthorizationMiddleware more than
-// once, each with a policy of its own. Without that middleware every put may
-// overwrite.
+// mayOverwrite reports whether a put or a metadata update may change the object
+// of key. Every authorizer that let the request pass must allow it, for the
+// principal it authorized: an application can install AuthorizationMiddleware
+// more than once, each with a policy of its own. Without that middleware every
+// request may overwrite.
 func mayOverwrite(c *gin.Context, key string) bool {
 	value, _ := c.Get(authzGrantsContextKey)
 	grants, _ := value.([]authzGrant)

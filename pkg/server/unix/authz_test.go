@@ -175,3 +175,68 @@ func TestUnixPutUsesOnePrincipal(t *testing.T) {
 	}
 	conditionaltest.RequireObject(t, storage, "snap", "original", "text/original")
 }
+
+// seededStore returns the facade's default backend with an object at "old".
+func seededStore(t *testing.T) common.Storage {
+	t.Helper()
+	store := servertest.NewLocal(t, t.TempDir())
+	if err := store.PutWithMetadata(context.Background(), "old", strings.NewReader("original"),
+		&common.Metadata{ContentType: "text/original"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	return store
+}
+
+// newMetadataUpdate returns a function that updates the metadata of a key through
+// a handler with authz, and gives back the code and the message of a refusal.
+func newMetadataUpdate(authz adapters.Authorizer) func(key string) string {
+	handler := NewHandler("", &mockLogger{}, readerAuthenticator{}, authz)
+	return func(key string) string {
+		params := json.RawMessage(`{"key":"` + key + `","metadata":{"content_type":"` + servertest.ContentType + `"}}`)
+		resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodUpdateMetadata, Params: params, ID: 1})
+		if resp.Error == nil {
+			return servertest.Stored
+		}
+		return strconv.Itoa(int(resp.Error.Code)) + " " + resp.Error.Message
+	}
+}
+
+// updateForbidden is the answer of the gate to a refused request.
+var updateForbidden = strconv.Itoa(int(ErrCodeForbidden)) + " forbidden"
+
+// TestUpdateMetadata_WriteOnlyRefused: a caller without overwrite cannot change
+// the metadata of an object, and the answer does not tell whether the key has one.
+func TestUpdateMetadata_WriteOnlyRefused(t *testing.T) {
+	store := seededStore(t)
+	update := newMetadataUpdate(servertest.Authorizer(adapters.ActionWrite))
+	for _, key := range []string{"old", "absent"} {
+		if got := update(key); got != updateForbidden {
+			t.Errorf("update of %q = %q, want %q", key, got, updateForbidden)
+		}
+	}
+	conditionaltest.RequireObject(t, store, "old", "original", "text/original")
+	conditionaltest.RequireAbsent(t, store, "absent")
+}
+
+// TestUpdateMetadata_WithOverwrite: write and overwrite together change the
+// metadata, overwrite alone does not.
+func TestUpdateMetadata_WithOverwrite(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		actions             []string
+		answer, contentType string
+	}{
+		{"write and overwrite", []string{adapters.ActionWrite, adapters.ActionOverwrite}, servertest.Stored, servertest.ContentType},
+		{"overwrite alone", []string{adapters.ActionOverwrite}, updateForbidden, "text/original"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := seededStore(t)
+			update := newMetadataUpdate(servertest.Authorizer(tt.actions...))
+			if got := update("old"); got != tt.answer {
+				t.Errorf("update = %q, want %q", got, tt.answer)
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", tt.contentType)
+		})
+	}
+}

@@ -378,14 +378,20 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, key strin
 	}
 }
 
+// mayOverwrite reports whether the principal of the request may change the object
+// of key with a put or a metadata update.
+func (h *Handler) mayOverwrite(ctx context.Context, key string) bool {
+	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
+	return putauth.MayOverwrite(ctx, h.authorizer, principal, key)
+}
+
 // storeObject makes the storage call of a put to key, whose facade reference is
 // ref and whose principal the gate allowed to write. A principal that may
 // overwrite gets the plain put. Any other gets the create-only put (#238): the
 // backend decides whether the key is free, and refuses if it cannot decide that
 // atomically.
 func (h *Handler) storeObject(ctx context.Context, key, ref string, data io.Reader, metadata *common.Metadata) error {
-	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
-	if putauth.MayOverwrite(ctx, h.authorizer, principal, key) {
+	if h.mayOverwrite(ctx, key) {
 		return objstore.PutWithMetadata(ctx, ref, data, metadata)
 	}
 	err := objstore.PutIfAbsent(ctx, ref, data, metadata)
@@ -767,7 +773,10 @@ func (h *Handler) handleExists(w http.ResponseWriter, r *http.Request, key strin
 	}
 }
 
-// handleUpdateMetadata handles PATCH requests to update object metadata.
+// handleUpdateMetadata handles PATCH requests to update object metadata. The gate
+// asked for the write permission. The update changes an existing object and has
+// no create-only form, so it needs the overwrite permission too. A refusal comes
+// before any storage call: it does not tell whether the key has an object.
 func (h *Handler) handleUpdateMetadata(w http.ResponseWriter, r *http.Request, key string) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
@@ -775,6 +784,14 @@ func (h *Handler) handleUpdateMetadata(w http.ResponseWriter, r *http.Request, k
 	ref, err := h.keyRef(key)
 	if err != nil {
 		writeBackendError(ctx, w, err)
+		return
+	}
+
+	if !h.mayOverwrite(ctx, key) {
+		h.logger.Warn(ctx, "QUIC metadata update without the overwrite permission refused",
+			adapters.Field{Key: fieldKey, Value: key},
+		)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 

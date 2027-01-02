@@ -470,8 +470,9 @@ func principalFromContext(ctx context.Context) *adapters.Principal {
 // must run after AuthenticationUnaryInterceptor so the principal is in context.
 // Health and reflection methods are skipped. On denial it returns
 // codes.PermissionDenied. The default authorizer (NoOpAuthorizer) allows all.
-// It also hands authorizer to the handler: Put asks it for the overwrite
-// permission, so a policy installed with this interceptor covers that too.
+// It also hands authorizer to the handler: Put and UpdateMetadata ask it for the
+// overwrite permission, so a policy installed with this interceptor covers that
+// too.
 func AuthorizationUnaryInterceptor(authorizer adapters.Authorizer, logger adapters.Logger) grpc.UnaryServerInterceptor {
 	return authorizationUnaryInterceptor(nil, authorizer, logger)
 }

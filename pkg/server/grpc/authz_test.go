@@ -593,3 +593,94 @@ func TestPut_OwnServerResourcePolicy(t *testing.T) {
 		}
 	}
 }
+
+// seededStore returns the facade's default backend with an object at "old".
+func seededStore(t *testing.T) common.Storage {
+	t.Helper()
+	store := servertest.NewLocal(t, t.TempDir())
+	if err := store.PutWithMetadata(context.Background(), "old", strings.NewReader("original"),
+		&common.Metadata{ContentType: "text/original"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	return store
+}
+
+// updateMetadata updates the metadata of key and returns the code and the message
+// of a refusal.
+func updateMetadata(client objstorepb.ObjectStoreClient, key string) string {
+	_, err := client.UpdateMetadata(context.Background(), &objstorepb.UpdateMetadataRequest{
+		Key: key, Metadata: &objstorepb.Metadata{ContentType: servertest.ContentType},
+	})
+	if err == nil {
+		return servertest.Stored
+	}
+	return status.Code(err).String() + " " + status.Convert(err).Message()
+}
+
+// updateForbidden is the answer of the interceptors to a refused request.
+const updateForbidden = "PermissionDenied authorization denied"
+
+// TestUpdateMetadata_WriteOnlyRefused: a caller without overwrite cannot change
+// the metadata of an object, and the answer does not tell whether the key has one.
+func TestUpdateMetadata_WriteOnlyRefused(t *testing.T) {
+	for name, install := range authzInstalls {
+		t.Run(name, func(t *testing.T) {
+			store := seededStore(t)
+			client := startPutStreamServer(t, store, append(install(servertest.Authorizer(adapters.ActionWrite)),
+				WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}))...)
+			for _, key := range []string{"old", "absent"} {
+				if got := updateMetadata(client, key); got != updateForbidden {
+					t.Errorf("update of %q = %q, want %q", key, got, updateForbidden)
+				}
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", "text/original")
+			conditionaltest.RequireAbsent(t, store, "absent")
+		})
+	}
+}
+
+// TestUpdateMetadata_WithOverwrite: write and overwrite together change the
+// metadata, overwrite alone does not.
+func TestUpdateMetadata_WithOverwrite(t *testing.T) {
+	for name, install := range authzInstalls {
+		for _, tt := range []struct {
+			name                string
+			actions             []string
+			answer, contentType string
+		}{
+			{"write and overwrite", []string{adapters.ActionWrite, adapters.ActionOverwrite}, servertest.Stored, servertest.ContentType},
+			{"overwrite alone", []string{adapters.ActionOverwrite}, updateForbidden, "text/original"},
+		} {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				store := seededStore(t)
+				client := startPutStreamServer(t, store, append(install(servertest.Authorizer(tt.actions...)),
+					WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}))...)
+				if got := updateMetadata(client, "old"); got != tt.answer {
+					t.Errorf("update = %q, want %q", got, tt.answer)
+				}
+				conditionaltest.RequireObject(t, store, "old", "original", tt.contentType)
+			})
+		}
+	}
+}
+
+// TestUpdateMetadata_ServerPolicyRefuses: on an application's own grpc.Server the
+// server's authorizer must allow the write and the overwrite, whatever the
+// installed interceptors allow.
+func TestUpdateMetadata_ServerPolicyRefuses(t *testing.T) {
+	for name, policy := range map[string]adapters.Authorizer{
+		"write only":         servertest.Authorizer(adapters.ActionWrite),
+		"overwrite only":     servertest.Authorizer(adapters.ActionOverwrite),
+		"cannot be compared": uncomparableAuthorizer{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := seededStore(t)
+			client := startOwnServer(t, store, policy, adapters.NewNoOpAuthorizer())
+			if got := updateMetadata(client, "old"); got != updateForbidden {
+				t.Errorf("update = %q, want %q", got, updateForbidden)
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", "text/original")
+		})
+	}
+}
