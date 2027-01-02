@@ -1,6 +1,6 @@
 # Lifecycle Policy Configuration
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 Delete or archive old objects by prefix and age. How each backend enforces a policy: [Lifecycle Management Architecture](../architecture/lifecycle.md).
@@ -15,6 +15,8 @@ Delete or archive old objects by prefix and age. How each backend enforces a pol
 | Action, `delete` or `archive` | `<action>` | `action` | `Action` |
 | Archive destination | `archive-vault-name` setting | `destination_type`, `destination_settings` | `Destination` |
 | Rule only the provider can apply | not set | `provider_only` | set by the backend |
+
+A policy is valid when its identifier is not empty, its action is `delete` or `archive`, and its age is above zero. Every backend and every server refuses another policy as an invalid argument and stores nothing. A policy file changed by hand can still hold one: the store opens and lists it, each pass leaves it out and logs an error with its identifier, and the other policies are applied. See [Policy Validation](../lifecycle/README.md#policy-validation).
 
 A server sets `provider_only` to `true` on a listed policy whose provider rule has conditions that the other fields do not show, such as a tag filter. It refuses to add a policy with `provider_only` set to `true`, under any ID, as an invalid argument. A client from before this field drops it, so a policy that such a client lists and adds again is stored without the restriction.
 
@@ -60,6 +62,10 @@ With the `local` backend, every server binary keeps lifecycle policies in a file
 | `lifecycle.interval` | `-lifecycle-interval` | `1h` | Time between passes; the first pass runs one interval after the start |
 | `lifecycle.manager` | `-lifecycle-manager` | `persistent` | `persistent` or `memory` |
 | `lifecycle.policy_file` | `-lifecycle-policy-file` | not set | Policy file of the persistent manager; not set means `.lifecycle-policies.json` |
+
+The first scheduled pass comes one interval after the server starts, not at the start. A server that always stops before that never runs one.
+
+While a server runs on the directory, change its policies through the server: the CLI with `--server`, or an API request. A change that the CLI makes in local mode is not refused yet; with the persistent manager it takes effect in the running server.
 
 To stop the schedule, set `lifecycle.run` to `false`. An apply request still runs a pass.
 
