@@ -401,6 +401,9 @@ func (c *QUICClient) AddPolicy(ctx context.Context, policy common.LifecyclePolic
 		"retention_seconds": int64(policy.Retention.Seconds()),
 		"action":            policy.Action,
 	}
+	if policy.KeepNewest != 0 {
+		payload["keep_newest"] = policy.KeepNewest
+	}
 
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -486,6 +489,7 @@ func (c *QUICClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
 			ProviderOnly     bool   `json:"provider_only"`
+			KeepNewest       int    `json:"keep_newest"`
 		} `json:"policies"`
 	}
 
@@ -496,6 +500,7 @@ func (c *QUICClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 	policies := make([]common.LifecyclePolicy, len(result.Policies))
 	for i, p := range result.Policies {
 		policies[i] = listedPolicy(p.ID, p.Prefix, p.RetentionSeconds, p.Action, p.ProviderOnly)
+		policies[i].KeepNewest = p.KeepNewest
 	}
 
 	return policies, nil

@@ -262,7 +262,7 @@ func TestAddPolicyCommand(t *testing.T) {
 				Config:  cfg,
 			}
 
-			err := ctx.AddPolicyCommand(tt.id, tt.prefix, tt.retentionDays, tt.action)
+			err := ctx.AddPolicyCommand(tt.id, tt.prefix, tt.retentionDays, tt.action, "0")
 
 			if tt.wantError {
 				if err == nil {
@@ -455,7 +455,7 @@ func TestLifecycleCommandIntegration(t *testing.T) {
 	storage.metadata[key] = &common.Metadata{Size: 12}
 
 	// Add a lifecycle policy
-	err := ctx.AddPolicyCommand("policy1", "test-", "7", "delete")
+	err := ctx.AddPolicyCommand("policy1", "test-", "7", "delete", "0")
 	if err != nil {
 		t.Fatalf("AddPolicyCommand() error = %v", err)
 	}
@@ -494,7 +494,7 @@ func TestLifecycleCommandIntegration(t *testing.T) {
 	}
 
 	// Add another policy (use "delete" action to avoid archiver backend dependency)
-	err = ctx.AddPolicyCommand("policy2", "archive-", "30", "delete")
+	err = ctx.AddPolicyCommand("policy2", "archive-", "30", "delete", "0")
 	if err != nil {
 		t.Fatalf("AddPolicyCommand() error = %v", err)
 	}
@@ -642,7 +642,7 @@ func TestPolicyRetentionConversion(t *testing.T) {
 				Config:  cfg,
 			}
 
-			err := ctx.AddPolicyCommand("test", "test/", tt.retentionDays, "delete")
+			err := ctx.AddPolicyCommand("test", "test/", tt.retentionDays, "delete", "0")
 			if err != nil {
 				t.Fatalf("AddPolicyCommand() error = %v", err)
 			}
