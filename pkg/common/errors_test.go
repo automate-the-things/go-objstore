@@ -55,6 +55,8 @@ func TestClassify(t *testing.T) {
 		{"unauthenticated", ErrUnauthenticated, CodeUnauthenticated},
 		{"resource exhausted", ErrResourceExhausted, CodeResourceExhausted},
 		{"unavailable", ErrUnavailable, CodeUnavailable},
+		{"object changed", ErrObjectChanged, CodeFailedPrecondition},
+		{"wrapped object changed", fmt.Errorf("%w: the bucket was changed: %w", ErrObjectChanged, errors.New("412")), CodeFailedPrecondition},
 		{"canceled", context.Canceled, CodeCanceled},
 		{"deadline", context.DeadlineExceeded, CodeDeadlineExceeded},
 		{"wrapped deadline", fmt.Errorf("op: %w", context.DeadlineExceeded), CodeDeadlineExceeded},

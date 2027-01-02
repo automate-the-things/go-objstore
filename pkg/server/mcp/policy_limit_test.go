@@ -72,6 +72,57 @@ func TestPolicyTools_ArgumentsLimit(t *testing.T) {
 	}
 }
 
+// TestPolicyTools_LimitBeforeDecoding: arguments over the limit are refused for
+// their size whatever they hold and wherever the name of the tool stands, and
+// their values are not decoded. Decoding allocates for each of them.
+func TestPolicyTools_LimitBeforeDecoding(t *testing.T) {
+	handler := NewRPCHandler(createTestServer(t, memory.New(), ModeStdio))
+	elements := strings.Repeat("[1],", policyArgumentsLimit/4)
+	for _, tool := range []string{toolAddPolicy, toolRemovePolicy, toolGetPolicies, toolApplyPolicies} {
+		for name, arguments := range map[string]string{
+			"object": `{"id":"p","note":[` + elements + `1]}`,
+			"array":  `[` + elements + `1]`,
+			"string": `"` + elements + `"`,
+		} {
+			t.Run(tool+"/"+name, func(t *testing.T) {
+				params := json.RawMessage(`{"arguments":` + arguments + `,"name":"` + tool + `"}`)
+				var err error
+				allocs := testing.AllocsPerRun(1, func() {
+					_, err = handler.handleToolsCall(context.Background(), &params)
+				})
+				var rpcErr *jsonrpc2.Error
+				if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeInvalidParams || !strings.Contains(rpcErr.Message, "at most 1 MiB") {
+					t.Errorf("error = %v, want invalid params naming the limit", err)
+				}
+				if allocs > 1000 {
+					t.Errorf("%v allocations, want the values not decoded", allocs)
+				}
+			})
+		}
+	}
+}
+
+// TestToolsCall_ArgumentsNoObject: arguments of another JSON type are invalid
+// parameters for every tool, and the other tools have no text of their own for
+// them.
+func TestToolsCall_ArgumentsNoObject(t *testing.T) {
+	handler := NewRPCHandler(createTestServer(t, memory.New(), ModeStdio))
+	for tool, message := range map[string]string{
+		toolAddPolicy:  "one JSON object",
+		"objstore_put": "invalid call parameters",
+		"no_such_tool": "invalid call parameters",
+	} {
+		for _, arguments := range []string{`[]`, `"x"`, `7`, `true`} {
+			params := json.RawMessage(`{"name":"` + tool + `","arguments":` + arguments + `}`)
+			_, err := handler.handleToolsCall(context.Background(), &params)
+			var rpcErr *jsonrpc2.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeInvalidParams || !strings.Contains(rpcErr.Message, message) {
+				t.Errorf("%s with %s: %v, want invalid params with %q", tool, arguments, err, message)
+			}
+		}
+	}
+}
+
 // TestPolicyTools_RepeatedArguments: a policy call with more than one arguments
 // entry is refused and changes nothing. The entries are merged, so each could
 // pass the checks that the merged arguments do not.
