@@ -40,6 +40,12 @@ const rangeRestarts = 3
 // Size counts the stored bytes, so a range of a gzip-encoded object is a range
 // of its compressed bytes.
 func (g *GCS) GetRange(ctx context.Context, key string, r common.ByteRange) (*common.RangeResult, error) {
+	if g.client == nil {
+		return nil, common.ErrNotConfigured
+	}
+	if err := g.requireBucket(); err != nil {
+		return nil, err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
