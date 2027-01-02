@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -386,6 +387,32 @@ func TestRemovePolicyEndpoint(t *testing.T) {
 
 			if w.Code != tt.wantStatusCode {
 				t.Errorf("RemovePolicy() status = %v, want %v, body: %s", w.Code, tt.wantStatusCode, w.Body.String())
+			}
+		})
+	}
+}
+
+// TestPolicyWriteConflict: a policy write that lost against another change of the
+// bucket's rules answers 412, and is no internal error.
+func TestPolicyWriteConflict(t *testing.T) {
+	conflict := fmt.Errorf("%w: the bucket was changed after its lifecycle rules were read", common.ErrObjectChanged)
+	storage := newMockLifecycleStorage()
+	storage.addPolicyError, storage.removePolicyError = conflict, conflict
+	handler := newTestHandler(t, storage)
+	router := gin.New()
+	router.POST("/policies", handler.AddPolicy)
+	router.DELETE("/policies/:id", handler.RemovePolicy)
+
+	for name, req := range map[string]*http.Request{
+		"add":    httptest.NewRequest(http.MethodPost, "/policies", strings.NewReader(`{"id":"p","prefix":"logs/","retention_seconds":86400,"action":"delete"}`)),
+		"remove": httptest.NewRequest(http.MethodDelete, "/policies/p", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusPreconditionFailed {
+				t.Errorf("status = %d, want %d, body: %s", w.Code, http.StatusPreconditionFailed, w.Body.String())
 			}
 		})
 	}
