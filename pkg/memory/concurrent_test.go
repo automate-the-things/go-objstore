@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -226,6 +227,156 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 // in GetMetadata, UpdateMetadata and Delete itself. One key is seeded and never
 // deleted: GetMetadata and UpdateMetadata must succeed on it, and Exists and
 // both listings must find it.
+// errStale reports a read that returned a value older than one whose write had
+// returned before the read started.
+var errStale = errors.New("stale read")
+
+// errUnknownValue reports a read that returned no value the writer wrote.
+var errUnknownValue = errors.New("unknown value")
+
+// versionedPayload returns the value of write n. Each is distinct.
+func versionedPayload(n int64) string {
+	return strings.Repeat(fmt.Sprintf("%08d|", n), 256)
+}
+
+// readVersion reads key and returns the number of the write it holds.
+func readVersion(ctx context.Context, s common.Storage, key string) (int64, error) {
+	rc, err := s.GetWithContext(ctx, key)
+	if err != nil {
+		return 0, fmt.Errorf("get: %w", err)
+	}
+	b, err := io.ReadAll(rc)
+	if err := errors.Join(err, rc.Close()); err != nil {
+		return 0, fmt.Errorf("read: %w", err)
+	}
+	first, _, _ := strings.Cut(string(b), "|")
+	n, err := strconv.ParseInt(first, 10, 64)
+	if err != nil || string(b) != versionedPayload(n) {
+		return 0, fmt.Errorf("%w of %d bytes", errUnknownValue, len(b))
+	}
+	return n, nil
+}
+
+// checkLatestWrite writes successive distinct values to one key while readers
+// read it, and reports a read that missed a write which had returned before
+// the read started. The last read starts after the last write.
+func checkLatestWrite(ctx context.Context, t *testing.T, s common.Storage) error {
+	t.Helper()
+	const (
+		readers  = 8
+		getsEach = 200
+		key      = "latest/object"
+	)
+	if err := s.PutWithContext(ctx, key, strings.NewReader(versionedPayload(1))); err != nil {
+		return fmt.Errorf("first put: %w", err)
+	}
+
+	errs := make(chan error, readers+1)
+	var (
+		wg       sync.WaitGroup
+		returned atomic.Int64 // number of the last write that has returned
+		active   atomic.Int64 // readers still reading
+		stopped  atomic.Bool  // the writer has ended
+	)
+	returned.Store(1)
+	active.Store(readers)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer stopped.Store(true)
+		for n := int64(2); active.Load() > 0 && ctx.Err() == nil; n++ {
+			if err := s.PutWithContext(ctx, key, strings.NewReader(versionedPayload(n))); err != nil {
+				errs <- fmt.Errorf("put %d: %w", n, err)
+				return
+			}
+			returned.Store(n)
+		}
+	}()
+	for range readers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer active.Add(-1)
+			// Reads that start before the second write returned do not count.
+			for done := 0; done < getsEach && !stopped.Load() && ctx.Err() == nil; {
+				floor := returned.Load()
+				got, err := readVersion(ctx, s, key)
+				if err == nil && got < floor {
+					err = fmt.Errorf("%w: value %d after write %d returned", errStale, got, floor)
+				}
+				if err != nil {
+					errs <- err
+					return
+				}
+				if floor >= 2 {
+					done++
+				}
+			}
+		}()
+	}
+	waitOrTimeout(ctx, t, &wg)
+	close(errs)
+	var all []error
+	for err := range errs {
+		all = append(all, err)
+	}
+
+	last := returned.Load()
+	got, err := readVersion(ctx, s, key)
+	if err == nil && got != last {
+		err = fmt.Errorf("%w: value %d after the last write %d", errStale, got, last)
+	}
+	return errors.Join(append(all, err, ctx.Err())...)
+}
+
+// TestConcurrentReadSeesLatestWrite asserts that a read which starts after a
+// write returned sees the value of that write or of a later one.
+func TestConcurrentReadSeesLatestWrite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), concurrentTimeout)
+	defer cancel()
+	if err := checkLatestWrite(ctx, t, New()); err != nil {
+		t.Error(err)
+	}
+}
+
+// staleStore serves the value before the last one written.
+type staleStore struct {
+	common.Storage
+	mu         sync.Mutex
+	last, prev string
+}
+
+func (s *staleStore) PutWithContext(_ context.Context, _ string, data io.Reader) error {
+	b, err := io.ReadAll(data)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.prev = s.last; s.prev == "" {
+		s.prev = string(b)
+	}
+	s.last = string(b)
+	return nil
+}
+
+func (s *staleStore) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return io.NopCloser(strings.NewReader(s.prev)), nil
+}
+
+// TestLatestWriteCheckRefusesStaleStore shows that the check fails for a store
+// whose reads return a complete but outdated value.
+func TestLatestWriteCheckRefusesStaleStore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), concurrentTimeout)
+	defer cancel()
+	if err := checkLatestWrite(ctx, t, &staleStore{}); !errors.Is(err, errStale) {
+		t.Errorf("checkLatestWrite = %v, want %v", err, errStale)
+	}
+}
+
 func TestConcurrentMixedOperations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), concurrentTimeout)
 	defer cancel()
