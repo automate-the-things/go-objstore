@@ -92,6 +92,55 @@ func sorted(keys []string) []string {
 }
 
 // Run runs the Storage contract tests, each on a fresh store.
+// archived is one Put a recordingArchiver received.
+type archived struct {
+	key, content string
+}
+
+// recordingArchiver is an Archiver that keeps what it is given.
+type recordingArchiver struct {
+	puts []archived
+}
+
+func (a *recordingArchiver) Put(key string, data io.Reader) error {
+	b, err := io.ReadAll(data)
+	if err != nil {
+		return err
+	}
+	a.puts = append(a.puts, archived{key: key, content: string(b)})
+	return nil
+}
+
+// CheckArchive reports how Archive of s breaks the contract: it gives the
+// destination one copy with the key and the bytes of the source, and the
+// source keeps its content.
+func CheckArchive(s common.Storage) error {
+	const key, content = "archive/source.bin", "archived \x00 content"
+	if err := s.Put(key, strings.NewReader(content)); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+	var dst recordingArchiver
+	if err := s.Archive(key, &dst); err != nil {
+		return fmt.Errorf("archive: %w", err)
+	}
+	if want := []archived{{key: key, content: content}}; !reflect.DeepEqual(dst.puts, want) {
+		return fmt.Errorf("the destination received %q, want %q", dst.puts, want)
+	}
+	r, err := s.Get(key)
+	if err != nil {
+		return fmt.Errorf("get the source after archive: %w", err)
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("read the source after archive: %w", err)
+	}
+	if string(b) != content {
+		return fmt.Errorf("source after archive = %q, want %q", b, content)
+	}
+	return nil
+}
+
 func Run(t *testing.T, newStorage StoreFactory) {
 	ctx := context.Background()
 
@@ -241,6 +290,10 @@ func Run(t *testing.T, newStorage StoreFactory) {
 		equal(t, got.Custom, map[string]string{"new": "2"}, "Custom after update")
 		r, err := s.Get("u")
 		equal(t, read(t, r, err), "body", "content after update")
+	})
+
+	t.Run("archive copies and keeps the source", func(t *testing.T) {
+		noErr(t, CheckArchive(newStorage(t)), "Archive")
 	})
 
 	// Which error is returned depends on the backend's SDK.

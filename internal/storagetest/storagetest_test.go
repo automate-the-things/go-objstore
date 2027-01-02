@@ -83,6 +83,56 @@ func TestCloudLikeContract(t *testing.T) {
 }
 
 // TestMemoryExpectations covers what memory does beyond the contract.
+// brokenArchive is memory with another Archive.
+type brokenArchive struct {
+	common.Storage
+	archive func(s common.Storage, key string, dst common.Archiver) error
+}
+
+func (b brokenArchive) Archive(key string, dst common.Archiver) error {
+	return b.archive(b.Storage, key, dst)
+}
+
+// TestCheckArchive shows that the archive contract accepts memory and refuses
+// a provider that breaks one part of it.
+func TestCheckArchive(t *testing.T) {
+	if err := storagetest.CheckArchive(memory.New()); err != nil {
+		t.Errorf("memory: %v", err)
+	}
+	for name, archive := range map[string]func(common.Storage, string, common.Archiver) error{
+		"no copy": func(common.Storage, string, common.Archiver) error { return nil },
+		"source deleted": func(s common.Storage, key string, dst common.Archiver) error {
+			if err := s.Archive(key, dst); err != nil {
+				return err
+			}
+			return s.Delete(key)
+		},
+		"source changed": func(s common.Storage, key string, dst common.Archiver) error {
+			if err := s.Archive(key, dst); err != nil {
+				return err
+			}
+			return s.Put(key, strings.NewReader("stub"))
+		},
+		"other key": func(s common.Storage, key string, dst common.Archiver) error {
+			r, err := s.Get(key)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = r.Close() }()
+			return dst.Put("other/"+key, r)
+		},
+		"other bytes": func(_ common.Storage, key string, dst common.Archiver) error {
+			return dst.Put(key, strings.NewReader("x"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := storagetest.CheckArchive(brokenArchive{memory.New(), archive}); err == nil {
+				t.Error("CheckArchive accepted the provider")
+			}
+		})
+	}
+}
+
 func TestMemoryExpectations(t *testing.T) {
 	ctx := t.Context()
 	s := memory.New()
