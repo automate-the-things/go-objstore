@@ -538,6 +538,7 @@ class UnixClient:
 
         Raises:
             ProviderOnlyPolicyError: If only the storage provider can apply the policy
+            InvalidKeepNewestError: If keep_newest is not a whole number in the int32 range
             ObjectStoreError: On failure
         """
         require_writable(policy)
@@ -547,6 +548,8 @@ class UnixClient:
             "action": policy.action,
             "retention_seconds": policy.retention_seconds or 0,
         }
+        if policy.keep_newest:
+            params["keep_newest"] = policy.keep_newest
         self._send_request("add_policy", params)
         return PolicyResponse(success=True, message="Policy added successfully")
 
@@ -603,6 +606,7 @@ class UnixClient:
                     action=p.get("action", "delete"),
                     retention_seconds=retention,
                     provider_only=bool(p.get("provider_only")),
+                    keep_newest=p.get("keep_newest", 0),
                 )
             )
 

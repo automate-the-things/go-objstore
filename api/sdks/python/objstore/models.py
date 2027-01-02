@@ -71,6 +71,15 @@ class LifecyclePolicy(BaseModel):
             "so only the storage provider can apply it; add_policy refuses it"
         ),
     )
+    keep_newest: int = Field(
+        0,
+        strict=True,
+        description=(
+            "Makes a 'delete' policy act on backup sets: this many of the newest complete "
+            "sets under the prefix are kept at any age, and an older set is removed only as "
+            "a whole. Zero means not set; add_policy refuses a count outside 0 to 2147483647"
+        ),
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Post-initialization to convert days_after_creation to retention_seconds."""

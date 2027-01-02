@@ -22,10 +22,9 @@ from tenacity import (
 
 from objstore._http import build_auth_headers, handle_http_error
 from objstore._jsonrpc import raise_rpc_error
-from objstore._policies import require_writable
+from objstore._policies import REFUSED_POLICY_ERRORS, require_writable
 from objstore.exceptions import (
     ConnectionError,
-    ProviderOnlyPolicyError,
     ServerError,
     TimeoutError,
 )
@@ -510,7 +509,7 @@ class McpClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_not_exception_type(ProviderOnlyPolicyError),
+        retry=retry_if_not_exception_type(REFUSED_POLICY_ERRORS),
         reraise=True,
     )
     def add_policy(self, policy: LifecyclePolicy) -> PolicyResponse:
@@ -524,6 +523,7 @@ class McpClient:
 
         Raises:
             ProviderOnlyPolicyError: If only the storage provider can apply the policy
+            InvalidKeepNewestError: If keep_newest is not a whole number in the int32 range
             ObjectStoreError: On failure
         """
         require_writable(policy)
@@ -533,6 +533,8 @@ class McpClient:
             "retention_seconds": policy.retention_seconds or 0,
             "action": policy.action,
         }
+        if policy.keep_newest:
+            args["keep_newest"] = policy.keep_newest
         if policy.destination_type:
             args["destination_type"] = policy.destination_type
         if policy.destination_settings:
@@ -602,6 +604,7 @@ class McpClient:
                     action=p.get("action", "delete"),
                     retention_seconds=retention,
                     provider_only=bool(p.get("provider_only")),
+                    keep_newest=p.get("keep_newest", 0),
                 )
             )
 

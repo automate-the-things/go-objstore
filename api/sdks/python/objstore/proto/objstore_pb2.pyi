@@ -227,7 +227,7 @@ class ArchiveResponse(_message.Message):
     def __init__(self, success: bool = ..., message: _Optional[str] = ...) -> None: ...
 
 class LifecyclePolicy(_message.Message):
-    __slots__ = ("id", "prefix", "retention_seconds", "action", "destination_type", "destination_settings", "provider_only")
+    __slots__ = ("id", "prefix", "retention_seconds", "action", "destination_type", "destination_settings", "provider_only", "keep_newest")
     class DestinationSettingsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -242,6 +242,7 @@ class LifecyclePolicy(_message.Message):
     DESTINATION_TYPE_FIELD_NUMBER: _ClassVar[int]
     DESTINATION_SETTINGS_FIELD_NUMBER: _ClassVar[int]
     PROVIDER_ONLY_FIELD_NUMBER: _ClassVar[int]
+    KEEP_NEWEST_FIELD_NUMBER: _ClassVar[int]
     id: str
     prefix: str
     retention_seconds: int
@@ -249,7 +250,8 @@ class LifecyclePolicy(_message.Message):
     destination_type: str
     destination_settings: _containers.ScalarMap[str, str]
     provider_only: bool
-    def __init__(self, id: _Optional[str] = ..., prefix: _Optional[str] = ..., retention_seconds: _Optional[int] = ..., action: _Optional[str] = ..., destination_type: _Optional[str] = ..., destination_settings: _Optional[_Mapping[str, str]] = ..., provider_only: bool = ...) -> None: ...
+    keep_newest: int
+    def __init__(self, id: _Optional[str] = ..., prefix: _Optional[str] = ..., retention_seconds: _Optional[int] = ..., action: _Optional[str] = ..., destination_type: _Optional[str] = ..., destination_settings: _Optional[_Mapping[str, str]] = ..., provider_only: bool = ..., keep_newest: _Optional[int] = ...) -> None: ...
 
 class AddPolicyRequest(_message.Message):
     __slots__ = ("policy",)
