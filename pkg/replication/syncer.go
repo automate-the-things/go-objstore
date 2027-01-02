@@ -669,12 +669,12 @@ func (s *Syncer) validateRecordedKey(ctx context.Context, key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	// The store refuses further names, such as the file of its lifecycle policies.
+	// The store refuses further names, such as the file of its lifecycle policies, with
+	// any error that wraps common.ErrInvalidArgument.
 	// Exists checks the key and does not walk the store. Another error of it says
 	// nothing about the key, unless the context ended before the check.
 	_, err := s.source.Exists(ctx, key)
-	var refused *common.ValidationError
-	if errors.As(err, &refused) || err != nil && ctx.Err() != nil {
+	if errors.Is(err, common.ErrInvalidArgument) || err != nil && ctx.Err() != nil {
 		return err
 	}
 	return nil

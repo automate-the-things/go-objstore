@@ -417,6 +417,50 @@ func TestSyncIncrementalKeepsKeyThatSourceRefuses(t *testing.T) {
 	}
 }
 
+// refusingStore refuses one key with an error of its own.
+type refusingStore struct {
+	common.Storage
+	key string
+	err error
+}
+
+func (s refusingStore) Exists(ctx context.Context, key string) (bool, error) {
+	if key == s.key {
+		return false, s.err
+	}
+	return s.Storage.Exists(ctx, key)
+}
+
+// A store of another type in place of the local backend can refuse a key with any error
+// that wraps common.ErrInvalidArgument. Any other error says nothing about the key.
+func TestSyncIncrementalKeepsKeyThatSourceRefusesInItsOwnWords(t *testing.T) {
+	for name, test := range map[string]struct {
+		err     error
+		copied  []string
+		pending []string
+	}{
+		"invalid argument": {fmt.Errorf("the name is taken: %w", common.ErrInvalidArgument), []string{"x"}, []string{"x"}},
+		"other error":      {fmt.Errorf("the name is taken: %w", os.ErrPermission), nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, copied, pending := linkedStores{
+				copied: []string{"x"},
+				log:    []string{oldRecord("delete", "x")},
+				read: func(store common.Storage) common.Storage {
+					return refusingStore{Storage: store, key: "x", err: test.err}
+				},
+			}.sync(t)
+			require.Equal(t, len(test.pending), result.Failed)
+			require.Equal(t, 1-len(test.pending), result.Deleted)
+			require.ElementsMatch(t, test.copied, copied)
+			require.ElementsMatch(t, test.pending, pending)
+			if len(test.pending) > 0 {
+				require.Contains(t, result.Errors[0], "the name is taken")
+			}
+		})
+	}
+}
+
 // The links are those of the directory that the source holds open, also when its path
 // leads to another one by now.
 func TestOldRecordAfterSourceMoved(t *testing.T) {
