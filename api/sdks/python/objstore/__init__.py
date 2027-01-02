@@ -39,6 +39,8 @@ from objstore.exceptions import (
     AuthenticationError,
     AuthorizationError,
     AlreadyExistsError,
+    InvalidKeepNewestError,
+    ProviderOnlyPolicyError,
     RateLimitError,
     ValidationError,
 )
@@ -71,6 +73,8 @@ __all__ = [
     "ObjectNotFoundError",
     "ObjectStoreError",
     "PolicyResponse",
+    "InvalidKeepNewestError",
+    "ProviderOnlyPolicyError",
     "PutResponse",
     "RateLimitError",
     "ReplicationMode",

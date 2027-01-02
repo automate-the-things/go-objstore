@@ -352,6 +352,29 @@ for (const policy of response.policies) {
 }
 ```
 
+`getPolicies` sets `providerOnly` on a policy that does not state its rule in
+full, such as one with a tag or size filter. Only the storage provider can apply
+it, and `addPolicy` refuses it with a `ValidationError`.
+
+`keepNewest` is a number of backup sets, not of objects. A `delete` policy with it
+keeps that many of the newest complete sets below its prefix at any age:
+
+```typescript
+await client.addPolicy({
+  policy: {
+    id: 'expire-backups',
+    prefix: 'backups/db/', // empty or ending in '/'
+    retentionSeconds: 86400 * 5,
+    action: 'delete',
+    keepNewest: 1,
+  },
+});
+```
+
+The code that uploads the backups writes each set and its `_COMPLETE` marker as [Keep the newest backup sets](../../../docs/lifecycle/README.md#keep-the-newest-backup-sets) says.
+On a listed policy without the count `keepNewest` is 0 or absent. `addPolicy` refuses
+a count that is not a whole number from 0 to 2147483647 with a `ValidationError`.
+
 #### Apply Policies
 
 ```typescript

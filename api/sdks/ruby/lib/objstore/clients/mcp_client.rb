@@ -17,6 +17,7 @@ module ObjectStore
     # @api private
     class McpClient
       include JsonRpcHelpers
+      include PolicyHelpers
 
       attr_reader :host, :port, :use_ssl, :timeout
 
@@ -254,7 +255,7 @@ module ObjectStore
       #
       # @raise [ValidationError, ServerError, ConnectionError]
       def add_policy(policy)
-        policy_obj = policy.is_a?(Models::LifecyclePolicy) ? policy : Models::LifecyclePolicy.new(policy)
+        policy_obj = writable_policy(policy)
         args = {
           "id" => policy_obj.id,
           "prefix" => policy_obj.prefix || "",
@@ -263,6 +264,7 @@ module ObjectStore
         }
         args["destination_type"] = policy_obj.destination_type if policy_obj.destination_type
         args["destination_settings"] = policy_obj.destination_settings if policy_obj.destination_settings&.any?
+        args["keep_newest"] = policy_obj.keep_newest if policy_obj.keep_newest&.positive?
 
         call_tool("objstore_add_policy", args) do |result|
           { success: result.fetch("success", true), message: result["message"] }

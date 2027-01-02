@@ -361,6 +361,22 @@ end
 response = client.get_policies(prefix: "logs/")
 ```
 
+`policy.provider_only` is true on a policy that does not state its rule in full, for example one that also filters by tag or size. Only the storage provider can apply it. `add_policy` refuses such a policy with `ObjectStore::ProviderOnlyPolicyError`, a `ValidationError`, because the new rule would match more objects.
+
+`keep_newest` is a number of backup sets, not of objects. A `delete` policy with it keeps that many of the newest complete sets below its prefix at any age:
+
+```ruby
+client.add_policy(ObjectStore::Models::LifecyclePolicy.new(
+  id: "expire-backups",
+  prefix: "backups/db/", # empty or ending in "/"
+  retention_seconds: 86400 * 5,
+  action: "delete",
+  keep_newest: 1
+))
+```
+
+The code that uploads the backups writes each set and its `_COMPLETE` marker as [Keep the newest backup sets](../../../docs/lifecycle/README.md#keep-the-newest-backup-sets) says. A listed policy without the count has `keep_newest` 0. `add_policy` refuses a count that is not a whole number from 0 to 2147483647 with `ObjectStore::InvalidKeepNewestError`, before it sends a request.
+
 #### Remove Policy
 
 ```ruby
@@ -491,6 +507,8 @@ puts "Removed: #{response[:success]}"
 - `ObjectStore::TimeoutError` - Request timeout
 - `ObjectStore::ServerError` - Server error (5xx)
 - `ObjectStore::ConnectionError` - Network connection error
+- `ObjectStore::ProviderOnlyPolicyError` - Only the storage provider can apply the lifecycle policy; a `ValidationError`
+- `ObjectStore::InvalidKeepNewestError` - The `keep_newest` of a lifecycle policy is not a whole number from 0 to 2147483647; a `ValidationError`
 - `ObjectStore::ProtocolError` - Malformed or unexpected wire response
 - `ArgumentError` - Client-side input validation error (Ruby standard)
 

@@ -734,6 +734,9 @@ impl QuicClient {
 
     /// Add a lifecycle policy
     pub async fn add_policy(&self, policy: LifecyclePolicy) -> Result<()> {
+        if let Some(err) = policy.refusal() {
+            return Err(err);
+        }
         let mut body = serde_json::json!({
             "id": policy.id,
             "retention_seconds": policy.retention_seconds,
@@ -747,6 +750,9 @@ impl QuicClient {
         }
         if !policy.destination_settings.is_empty() {
             body["destination_settings"] = serde_json::to_value(&policy.destination_settings)?;
+        }
+        if policy.keep_newest != 0 {
+            body["keep_newest"] = policy.keep_newest.into();
         }
 
         let (status, _) = self
@@ -810,6 +816,10 @@ impl QuicClient {
             destination_type: Option<String>,
             #[serde(default)]
             destination_settings: Option<HashMap<String, String>>,
+            #[serde(default)]
+            provider_only: bool,
+            #[serde(default)]
+            keep_newest: i32,
         }
 
         #[derive(Deserialize)]
@@ -829,6 +839,8 @@ impl QuicClient {
                 action: p.action,
                 destination_type: p.destination_type.filter(|s| !s.is_empty()),
                 destination_settings: p.destination_settings.unwrap_or_default(),
+                provider_only: p.provider_only,
+                keep_newest: p.keep_newest,
             })
             .collect())
     }
@@ -1300,6 +1312,8 @@ mod tests {
         addr: SocketAddr,
         shutdown: Option<oneshot::Sender<()>>,
         handle: Option<tokio::task::JoinHandle<()>>,
+        /// The JSON request bodies, in order.
+        bodies: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     }
 
     impl MockH3Server {
@@ -1329,6 +1343,8 @@ mod tests {
 
             let (tx, mut rx) = oneshot::channel::<()>();
             let routes = Arc::new(routes);
+            let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorder = bodies.clone();
 
             let handle = tokio::spawn(async move {
                 loop {
@@ -1341,6 +1357,7 @@ mod tests {
                         None => break,
                     };
                     let routes = routes.clone();
+                    let recorded = recorder.clone();
                     tokio::spawn(async move {
                         let conn = match connecting.await {
                             Ok(c) => c,
@@ -1362,12 +1379,17 @@ mod tests {
                                 Ok(pair) => pair,
                                 Err(_) => continue,
                             };
-                            // Drain any request body.
+                            // Read any request body, and record a JSON one.
+                            let mut body = Vec::new();
                             while let Ok(Some(mut chunk)) = stream.recv_data().await {
                                 while chunk.has_remaining() {
                                     let n = chunk.chunk().len();
+                                    body.extend_from_slice(chunk.chunk());
                                     chunk.advance(n);
                                 }
+                            }
+                            if let Ok(value) = serde_json::from_slice(&body) {
+                                recorded.lock().unwrap().push(value);
                             }
 
                             let method = req.method().clone();
@@ -1404,6 +1426,7 @@ mod tests {
                 addr: local_addr,
                 shutdown: Some(tx),
                 handle: Some(handle),
+                bodies,
             }
         }
 
@@ -1774,6 +1797,8 @@ mod tests {
             action: "archive".to_string(),
             destination_type: Some("glacier".to_string()),
             destination_settings,
+            provider_only: false,
+            keep_newest: 0,
         };
         client.add_policy(policy).await.unwrap();
     }
@@ -1789,6 +1814,8 @@ mod tests {
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
+            provider_only: false,
+            keep_newest: 0,
         };
         // 400 maps to InvalidArgument per the canonical table.
         assert!(matches!(
@@ -1846,6 +1873,68 @@ mod tests {
         assert_eq!(policies.len(), 2);
         assert_eq!(policies[0].destination_type.as_deref(), Some("glacier"));
         assert_eq!(policies[1].destination_type, None);
+    }
+
+    // A listed policy that only the provider can apply keeps its mark and is
+    // refused before a request is sent; a plain policy can be added again.
+    #[tokio::test]
+    async fn quic_provider_only_policy_round_trip() {
+        let server = MockH3Server::start(routes(vec![
+            (
+                "GET /policies",
+                MockResponse::new(200).body(
+                    r#"{"policies":[{"id":"tagged","prefix":"logs/","retention_seconds":3600,"action":"delete","provider_only":true},{"id":"plain","prefix":"tmp/","retention_seconds":3600,"action":"delete"}]}"#,
+                ),
+            ),
+            ("POST /policies", MockResponse::new(201)),
+        ]))
+        .await;
+        let client = server.client().await;
+        let policies = client.get_policies(None).await.unwrap();
+        let marks: Vec<bool> = policies.iter().map(|p| p.provider_only).collect();
+        assert_eq!(marks, [true, false]);
+        let mut policies = policies.into_iter();
+        let err = client
+            .add_policy(policies.next().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidArgument(m) if m.contains("only the storage provider"))
+        );
+        client.add_policy(policies.next().unwrap()).await.unwrap();
+    }
+
+    // A client lists and sends the count, leaves a zero out, and refuses a
+    // negative count before a request is sent.
+    #[tokio::test]
+    async fn quic_keep_newest_round_trip() {
+        let server = MockH3Server::start(routes(vec![
+            (
+                "GET /policies",
+                MockResponse::new(200).body(
+                    r#"{"policies":[{"id":"sets","prefix":"backups/","retention_seconds":86400,"action":"delete","keep_newest":3},{"id":"plain","prefix":"tmp/","retention_seconds":86400,"action":"delete"}]}"#,
+                ),
+            ),
+            ("POST /policies", MockResponse::new(201)),
+        ]))
+        .await;
+        let client = server.client().await;
+        let policies = client.get_policies(None).await.unwrap();
+        let counts: Vec<i32> = policies.iter().map(|p| p.keep_newest).collect();
+        assert_eq!(counts, [3, 0]);
+        let mut bad = policies[0].clone();
+        bad.keep_newest = -1;
+        let err = client.add_policy(bad).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(m) if m.contains("keep_newest")));
+        for policy in policies {
+            client.add_policy(policy).await.unwrap();
+        }
+
+        // Two adds: the refused policy was never sent.
+        let bodies = server.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["keep_newest"], 3);
+        assert!(bodies[1].get("keep_newest").is_none());
     }
 
     #[tokio::test]

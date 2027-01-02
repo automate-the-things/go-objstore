@@ -271,6 +271,7 @@ export class McpClient implements IObjectStoreClient {
       action: request.policy.action,
       destination_type: request.policy.destinationType,
       destination_settings: request.policy.destinationSettings,
+      keep_newest: request.policy.keepNewest || undefined,
     });
     return { success: true };
   }
@@ -292,6 +293,8 @@ export class McpClient implements IObjectStoreClient {
         retention_seconds?: number;
         destination_type?: string;
         destination_settings?: Record<string, string>;
+        provider_only?: boolean;
+        keep_newest?: number;
       }>;
     };
     return {
@@ -303,6 +306,8 @@ export class McpClient implements IObjectStoreClient {
         retentionSeconds: p.retention_seconds ?? 0,
         destinationType: p.destination_type,
         destinationSettings: p.destination_settings,
+        providerOnly: p.provider_only ?? false,
+        keepNewest: p.keep_newest ?? 0,
       })),
     };
   }

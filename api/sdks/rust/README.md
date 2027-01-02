@@ -149,12 +149,18 @@ client.add_policy(LifecyclePolicy {
     action: "delete".to_string(),
     destination_type: None,
     destination_settings: HashMap::new(),
+    provider_only: false,
+    keep_newest: 0,
 }).await?;
 
 let (policies, objects) = client.apply_policies().await?;
 ```
 
 The server runs policies only when `apply_policies` is called.
+
+`get_policies` sets `provider_only` on a policy that does not state its rule in full, so only the storage provider can apply it; `add_policy` refuses such a policy with `Error::InvalidArgument`, before it sends a request.
+
+`keep_newest` is a number of backup sets, not of objects. A `delete` policy with it above 0 keeps that many of the newest complete sets below its prefix, which must be empty or end in `/`, at any age. The code that uploads the backups writes each set and its `_COMPLETE` marker as [Keep the newest backup sets](../../../docs/lifecycle/README.md#keep-the-newest-backup-sets) says. A listed policy without the count has 0, and `add_policy` refuses a negative count with `Error::InvalidArgument`.
 
 ### Archive
 

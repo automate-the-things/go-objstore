@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using ObjStore.SDK.Models;
 using Xunit;
@@ -97,6 +98,34 @@ public class ModelTests
         policy.Action.Should().Be("delete");
         policy.DestinationType.Should().Be("glacier");
         policy.DestinationSettings.Should().ContainKey("bucket");
+    }
+
+    [Fact]
+    public void LifecyclePolicy_KeepNewest_RoundTripsThroughJson()
+    {
+        var json = JsonSerializer.Serialize(new LifecyclePolicy { Id = "p", KeepNewest = 3 });
+
+        json.Should().Contain("\"keep_newest\":3");
+        JsonSerializer.Deserialize<LifecyclePolicy>(json)!.KeepNewest.Should().Be(3);
+    }
+
+    [Fact]
+    public void LifecyclePolicy_ListingWithoutKeepNewest_ReadsAsZero()
+    {
+        var policy = JsonSerializer.Deserialize<LifecyclePolicy>("""{"id":"p","action":"delete"}""")!;
+
+        policy.KeepNewest.Should().Be(0);
+        JsonSerializer.Serialize(policy).Should().NotContain("keep_newest");
+    }
+
+    [Theory]
+    [InlineData("1.5")]
+    [InlineData("2147483648")]
+    public void LifecyclePolicy_KeepNewest_RefusesACountThatIsNoInt32(string count)
+    {
+        var read = () => JsonSerializer.Deserialize<LifecyclePolicy>($"{{\"keep_newest\":{count}}}");
+
+        read.Should().Throw<JsonException>();
     }
 
     [Fact]

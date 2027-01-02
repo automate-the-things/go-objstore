@@ -348,9 +348,26 @@ func (c *RESTClient) Archive(ctx context.Context, key, destinationType string, d
 
 // AddPolicy adds a lifecycle policy
 func (c *RESTClient) AddPolicy(ctx context.Context, policy common.LifecyclePolicy) error {
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
+	if err := requireWholeSeconds(policy.Retention); err != nil {
+		return err
+	}
+
 	url := fmt.Sprintf("%s/api/v1/policies", c.baseURL)
 
-	data, err := json.Marshal(policy)
+	payload := map[string]any{
+		"id":                policy.ID,
+		"prefix":            policy.Prefix,
+		"retention_seconds": int64(policy.Retention.Seconds()),
+		"action":            policy.Action,
+	}
+	if policy.KeepNewest != 0 {
+		payload["keep_newest"] = policy.KeepNewest
+	}
+
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -436,6 +453,8 @@ func (c *RESTClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
 			DestinationType  string `json:"destination_type"`
+			ProviderOnly     bool   `json:"provider_only"`
+			KeepNewest       int    `json:"keep_newest"`
 		} `json:"policies"`
 		Count int `json:"count"`
 	}
@@ -445,12 +464,9 @@ func (c *RESTClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 
 	policies := make([]common.LifecyclePolicy, 0, len(wrapped.Policies))
 	for _, p := range wrapped.Policies {
-		policies = append(policies, common.LifecyclePolicy{
-			ID:        p.ID,
-			Prefix:    p.Prefix,
-			Retention: time.Duration(p.RetentionSeconds) * time.Second,
-			Action:    p.Action,
-		})
+		policy := listedPolicy(p.ID, p.Prefix, p.RetentionSeconds, p.Action, p.ProviderOnly)
+		policy.KeepNewest = p.KeepNewest
+		policies = append(policies, policy)
 	}
 
 	return policies, nil

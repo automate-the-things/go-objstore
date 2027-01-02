@@ -42,6 +42,9 @@ The gRPC messages are in `api/proto/objstore.proto`; the REST schemas are served
 | Next page in the answer | `next_token`, `truncated` | `next_token`, `truncated` | `next_token`, `truncated` | `next_token`, `truncated` | `next_cursor`, `is_truncated` |
 | Custom metadata on put and get | `X-Object-Metadata` header, a JSON object | `Metadata` message | one `X-Meta-<name>` header per key | `metadata` argument | `metadata` parameter |
 | Object data | body | bytes | body | base64 string | base64 string |
+| Newest backup sets a lifecycle policy keeps | `keep_newest` | `keep_newest` | `keep_newest` | `keep_newest` argument | `keep_newest` parameter |
+
+`keep_newest` is a number of backup sets. It is a whole number from 0 to 2147483647 on every transport, and a listing over JSON leaves it out when it is zero. The rule is in [Keep the newest backup sets](../lifecycle/README.md#keep-the-newest-backup-sets).
 
 QUIC serves the root paths only, without `/api/v1`. Its settings are in [../configuration/quic-server.md](../configuration/quic-server.md).
 

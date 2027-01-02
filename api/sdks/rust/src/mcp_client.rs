@@ -360,6 +360,9 @@ impl McpClient {
 
     /// Add a lifecycle policy.
     pub async fn add_policy(&self, policy: LifecyclePolicy) -> Result<()> {
+        if let Some(err) = policy.refusal() {
+            return Err(err);
+        }
         let mut args = serde_json::json!({
             "id": policy.id,
             "prefix": policy.prefix,
@@ -371,6 +374,9 @@ impl McpClient {
         }
         if !policy.destination_settings.is_empty() {
             args["destination_settings"] = serde_json::to_value(&policy.destination_settings)?;
+        }
+        if policy.keep_newest != 0 {
+            args["keep_newest"] = policy.keep_newest.into();
         }
         self.call_tool("objstore_add_policy", args).await?;
         Ok(())
@@ -411,6 +417,8 @@ impl McpClient {
                     .filter(|s| !s.is_empty())
                     .map(String::from),
                 destination_settings: string_map(&v["destination_settings"]),
+                provider_only: v["provider_only"].as_bool().unwrap_or(false),
+                keep_newest: LifecyclePolicy::listed_keep_newest(&v),
             })
             .collect())
     }
@@ -914,6 +922,8 @@ mod tests {
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
+            provider_only: false,
+            keep_newest: 0,
         })
         .await
         .unwrap();
@@ -946,6 +956,94 @@ mod tests {
         let ps = c.get_policies(None).await.unwrap();
         assert_eq!(ps.len(), 1);
         assert_eq!(ps[0].id, "p1");
+    }
+
+    // A listed policy that only the provider can apply keeps its mark and is
+    // refused before a request is sent; a plain policy can be added again.
+    #[tokio::test]
+    async fn mcp_provider_only_policy_round_trip() {
+        let mut server = Server::new_async().await;
+        let _list = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex("objstore_get_policies".to_string()))
+            .with_body(mcp_ok(serde_json::json!({
+                "success": true,
+                "policies": [
+                { "id": "tagged", "prefix": "logs/", "retention_seconds": 3600, "action": "delete", "provider_only": true },
+                { "id": "plain", "prefix": "tmp/", "retention_seconds": 3600, "action": "delete" }
+                ]
+            })))
+            .create_async()
+            .await;
+        let add = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex("objstore_add_policy".to_string()))
+            .with_body(mcp_ok(serde_json::json!({ "success": true })))
+            .expect(1)
+            .create_async()
+            .await;
+        let client = client(server.url());
+        let policies = client.get_policies(None).await.unwrap();
+        let marks: Vec<bool> = policies.iter().map(|p| p.provider_only).collect();
+        assert_eq!(marks, [true, false]);
+        let mut policies = policies.into_iter();
+        let err = client
+            .add_policy(policies.next().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidArgument(m) if m.contains("only the storage provider"))
+        );
+        client.add_policy(policies.next().unwrap()).await.unwrap();
+        add.assert_async().await;
+    }
+
+    // A client lists and sends the count, leaves a zero out, and refuses a
+    // negative count before a request is sent.
+    #[tokio::test]
+    async fn mcp_keep_newest_round_trip() {
+        let mut server = Server::new_async().await;
+        let _list = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex("objstore_get_policies".to_string()))
+            .with_body(mcp_ok(serde_json::json!({ "policies": [
+                { "id": "sets", "prefix": "backups/", "retention_seconds": 86400, "action": "delete", "keep_newest": 3 },
+                { "id": "plain", "prefix": "tmp/", "retention_seconds": 86400, "action": "delete" }
+            ] })))
+            .create_async()
+            .await;
+        let mut adds = Vec::new();
+        for arguments in [
+            serde_json::json!({ "id": "sets", "prefix": "backups/", "retention_seconds": 86400, "action": "delete", "keep_newest": 3 }),
+            serde_json::json!({ "id": "plain", "prefix": "tmp/", "retention_seconds": 86400, "action": "delete" }),
+        ] {
+            let call = serde_json::json!({ "params": { "name": "objstore_add_policy", "arguments": arguments } });
+            let keep = arguments.get("keep_newest").is_some();
+            let add = server
+                .mock("POST", "/")
+                .match_body(mockito::Matcher::PartialJson(call))
+                .match_request(move |r| {
+                    r.utf8_lossy_body().unwrap().contains("keep_newest") == keep
+                })
+                .with_body(mcp_ok(serde_json::json!({ "success": true })))
+                .expect(1)
+                .create_async();
+            adds.push(add.await);
+        }
+        let client = client(server.url());
+        let policies = client.get_policies(None).await.unwrap();
+        let counts: Vec<i32> = policies.iter().map(|p| p.keep_newest).collect();
+        assert_eq!(counts, [3, 0]);
+        let mut bad = policies[0].clone();
+        bad.keep_newest = -1;
+        let err = client.add_policy(bad).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(m) if m.contains("keep_newest")));
+        for policy in policies {
+            client.add_policy(policy).await.unwrap();
+        }
+        for add in adds {
+            add.assert_async().await;
+        }
     }
 
     #[tokio::test]

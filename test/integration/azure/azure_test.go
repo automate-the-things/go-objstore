@@ -17,9 +17,11 @@ package azure
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	testcommon "github.com/jeremyhahn/go-objstore/test/integration/common"
 )
@@ -117,13 +119,11 @@ func TestAzure_Lifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Get initial policies
-	policies, err := st.GetPolicies()
-	if err != nil {
-		t.Fatalf("GetPolicies failed: %v", err)
+	// The settings name no subscription, so the store has no management client
+	// and says that it cannot read the rules.
+	if policies, err := st.GetPolicies(); !errors.Is(err, common.ErrNotSupported) || len(policies) != 0 {
+		t.Errorf("GetPolicies = %+v, %v, want no policies and ErrNotSupported", policies, err)
 	}
-
-	t.Logf("Azure storage lifecycle methods available, initial policy count: %d", len(policies))
 }
 
 // TestAzure_ComprehensiveSuite runs the complete test suite for all interface methods

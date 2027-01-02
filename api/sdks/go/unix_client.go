@@ -406,6 +406,9 @@ func (c *UnixClient) AddPolicy(ctx context.Context, policy *LifecyclePolicy) err
 		"after_days":        policy.RetentionSeconds / 86400,
 		"retention_seconds": policy.RetentionSeconds,
 	}
+	if policy.KeepNewest != 0 {
+		params["keep_newest"] = policy.KeepNewest
+	}
 
 	return c.call(ctx, "add_policy", params, nil)
 }
@@ -620,6 +623,8 @@ type unixLifecyclePolicy struct {
 	Action           string `json:"action"`
 	AfterDays        int64  `json:"after_days"`
 	RetentionSeconds int64  `json:"retention_seconds"`
+	ProviderOnly     bool   `json:"provider_only"`
+	KeepNewest       int32  `json:"keep_newest"`
 }
 
 // toModel converts the unix wire representation into the SDK LifecyclePolicy
@@ -634,6 +639,8 @@ func (p *unixLifecyclePolicy) toModel() *LifecyclePolicy {
 		Prefix:           p.Prefix,
 		RetentionSeconds: retention,
 		Action:           p.Action,
+		ProviderOnly:     p.ProviderOnly,
+		KeepNewest:       p.KeepNewest,
 	}
 }
 

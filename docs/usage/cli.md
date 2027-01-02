@@ -43,7 +43,7 @@ The backend settings are validated in server mode too, so leave `--backend` at `
 | `list` | `[prefix]` | yes |
 | `exists` | `<key>` | yes |
 | `archive` | `<key> <destination-backend>` | yes |
-| `policy add` | `<id> <prefix> <retention-days> <action>` | yes |
+| `policy add` | `<id> <prefix> <retention-days> <action>`, `--keep-newest n` | yes |
 | `policy remove` | `<id>` | yes |
 | `policy list` | none | yes |
 | `policy apply` | none | `local` backend only |
@@ -115,9 +115,9 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 ### policy
 
-`action` is `delete` or `archive`. Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` fails.
+`action` is `delete` or `archive`. Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` without a server fails if the backend has a policy.
 
-A local `archive` policy needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region.
+Without a server, `policy add` with the action `archive` needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The destination is always AWS Glacier. The policy file of the `local` backend does not keep the destination, so `policy apply` without a server archives nothing for such a policy: its objects stay, and the command applies the other policies and then fails with an error that names it.
 
 ```bash
 objstore policy add cleanup-logs logs/ 30 delete
@@ -125,6 +125,34 @@ objstore policy list
 objstore policy apply
 objstore policy remove cleanup-logs
 ```
+
+| Flag of `policy add` | Default | Meaning |
+|---|---|---|
+| `--keep-newest` | `0` (off) | Number of the newest complete backup sets to keep at any age. |
+
+```bash
+# Five days, and always the newest complete backup set
+objstore policy add expire-backups backups/db/ 5 delete --keep-newest 1
+```
+
+`--keep-newest` counts backup sets, not objects, and an older set goes only as a whole. [Keep the newest backup sets](../lifecycle/README.md#keep-the-newest-backup-sets) says what a set is and when it is complete.
+
+- The count is a whole number from 0 to 2147483647. The command refuses any other value, such as `-1` or `1x`.
+- A policy with a count needs the action `delete` and a prefix that is empty or ends in `/`. Its prefix must not overlap that of another policy with a count.
+- The `s3`, `gcs` and `azure` backends refuse a policy with a count.
+- `policy list` shows a count above zero: `Keep newest: 1` in `text`, the column `Keep newest` in `table` and `keep_newest` in `json`. A policy without one shows nothing about it.
+- With `--server`, the server must know the setting. An older server ignores the count and stores a policy that deletes by age alone. Upgrade the server first, and do not set a count on one that you cannot upgrade.
+
+With `--server`, `policy apply` asks the server to run the pass. Without it, the CLI runs the pass itself. This local pass works as follows:
+
+- It works on the `local` backend only.
+- It goes through the whole listing in pages of 1000 objects, and acts on one page before it lists the next. The page size does not limit how many objects a pass deletes: it deletes every object that is due.
+- It deletes an object only if it is still the one it listed.
+- It archives nothing, because the policy file does not keep the destination of an `archive` policy. It names each such policy in its error and exits with a failure, also when none of the policy's objects is due.
+- If one object cannot be deleted, the pass prints the error, goes on with the next object, and still exits 0.
+- It waits up to ten seconds for the store lock. If another process still holds the lock then, the pass ends with an error. Run it again later. It waits for the archive lock in the same way.
+
+See [How a pass archives](../lifecycle/README.md#how-a-pass-archives) for a pass that has a destination, and [Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory) for the two locks.
 
 ### replication
 

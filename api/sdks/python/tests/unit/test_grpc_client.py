@@ -378,6 +378,8 @@ def test_grpc_get_policies_success(grpc_client: GrpcClient) -> None:
         action="delete",
         destination_type="",
         destination_settings={},
+        provider_only=False,
+        keep_newest=0,
     )
     grpc_client.stub.GetPolicies.return_value = SimpleNamespace(
         policies=[proto_policy], success=True, message="ok"

@@ -18,6 +18,7 @@ import {
   RemoveReplicationPolicyRequest,
   GetReplicationPolicyRequest,
   GetReplicationStatusRequest,
+  LifecyclePolicy,
 } from './types';
 
 /**
@@ -160,6 +161,26 @@ export function validateArchiveRequest(request: ArchiveRequest): void {
   }
 }
 
+/** The largest count of backup sets the servers accept, the int32 maximum. */
+const MAX_KEEP_NEWEST = 2147483647;
+
+/**
+ * Refuses a policy that only the storage provider can apply. It does not state
+ * its rule in full, so the new rule would match more objects. Refuses a
+ * keepNewest that no server accepts as well.
+ */
+export function validateWritablePolicy(policy: LifecyclePolicy): void {
+  if (policy.providerOnly) {
+    throw new ValidationError('only the storage provider can apply this lifecycle policy');
+  }
+  const count = policy.keepNewest ?? 0;
+  if (!Number.isInteger(count) || count < 0 || count > MAX_KEEP_NEWEST) {
+    throw new ValidationError(
+      `policy.keepNewest must be a whole number from 0 to ${MAX_KEEP_NEWEST}`
+    );
+  }
+}
+
 /**
  * Validates an AddPolicyRequest
  */
@@ -172,6 +193,7 @@ export function validateAddPolicyRequest(request: AddPolicyRequest): void {
   }
   const { policy } = request;
   validateKey(policy.id, 'policy.id');
+  validateWritablePolicy(policy);
   if (typeof policy.prefix !== 'string') {
     throw new ValidationError('policy.prefix must be a string');
   }

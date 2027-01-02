@@ -40,6 +40,11 @@ class ObjectStoreStub(object):
                 request_serializer=objstore__pb2.PutRequest.SerializeToString,
                 response_deserializer=objstore__pb2.PutResponse.FromString,
                 _registered_method=True)
+        self.PutStream = channel.stream_unary(
+                '/objstore.v1.ObjectStore/PutStream',
+                request_serializer=objstore__pb2.PutStreamRequest.SerializeToString,
+                response_deserializer=objstore__pb2.PutResponse.FromString,
+                _registered_method=True)
         self.Get = channel.unary_stream(
                 '/objstore.v1.ObjectStore/Get',
                 request_serializer=objstore__pb2.GetRequest.SerializeToString,
@@ -138,6 +143,16 @@ class ObjectStoreServicer(object):
 
     def Put(self, request, context):
         """Put stores an object in the backend.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def PutStream(self, request_iterator, context):
+        """PutStream stores an object sent as a client stream. The first message
+        carries the key and optional metadata (PutStreamHeader); every later
+        message carries a chunk of object data. The object is stored when the
+        client closes the stream; a cancelled stream stores nothing.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -279,6 +294,11 @@ def add_ObjectStoreServicer_to_server(servicer, server):
                     request_deserializer=objstore__pb2.PutRequest.FromString,
                     response_serializer=objstore__pb2.PutResponse.SerializeToString,
             ),
+            'PutStream': grpc.stream_unary_rpc_method_handler(
+                    servicer.PutStream,
+                    request_deserializer=objstore__pb2.PutStreamRequest.FromString,
+                    response_serializer=objstore__pb2.PutResponse.SerializeToString,
+            ),
             'Get': grpc.unary_stream_rpc_method_handler(
                     servicer.Get,
                     request_deserializer=objstore__pb2.GetRequest.FromString,
@@ -397,6 +417,33 @@ class ObjectStore(object):
             target,
             '/objstore.v1.ObjectStore/Put',
             objstore__pb2.PutRequest.SerializeToString,
+            objstore__pb2.PutResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def PutStream(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_unary(
+            request_iterator,
+            target,
+            '/objstore.v1.ObjectStore/PutStream',
+            objstore__pb2.PutStreamRequest.SerializeToString,
             objstore__pb2.PutResponse.FromString,
             options,
             channel_credentials,

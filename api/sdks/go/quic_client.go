@@ -405,12 +405,18 @@ func (c *QUICClient) AddPolicy(ctx context.Context, policy *LifecyclePolicy) err
 	if policy == nil {
 		return ErrInvalidConfig
 	}
+	if err := validateWritable(policy); err != nil {
+		return err
+	}
 
 	reqBody := map[string]interface{}{
 		"id":                policy.ID,
 		"prefix":            policy.Prefix,
 		"retention_seconds": policy.RetentionSeconds,
 		"action":            policy.Action,
+	}
+	if policy.KeepNewest != 0 {
+		reqBody["keep_newest"] = policy.KeepNewest
 	}
 	if policy.DestinationType != "" {
 		reqBody["destination_type"] = policy.DestinationType
@@ -474,6 +480,8 @@ func (c *QUICClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 			Prefix           string `json:"prefix"`
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
+			ProviderOnly     bool   `json:"provider_only"`
+			KeepNewest       int32  `json:"keep_newest"`
 		} `json:"policies"`
 		Count int `json:"count"`
 	}
@@ -489,6 +497,8 @@ func (c *QUICClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 			Prefix:           p.Prefix,
 			RetentionSeconds: p.RetentionSeconds,
 			Action:           p.Action,
+			ProviderOnly:     p.ProviderOnly,
+			KeepNewest:       p.KeepNewest,
 		}
 	}
 

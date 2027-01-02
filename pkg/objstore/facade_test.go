@@ -20,6 +20,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -1055,8 +1056,9 @@ func TestAddPolicy(t *testing.T) {
 			name:        "valid policy default backend",
 			backendName: "",
 			policy: common.LifecyclePolicy{
-				ID:     "policy-1",
-				Prefix: "logs/",
+				ID:        "policy-1",
+				Prefix:    "logs/",
+				Retention: 24 * time.Hour,
 			},
 			wantErr: false,
 		},
@@ -1064,8 +1066,9 @@ func TestAddPolicy(t *testing.T) {
 			name:        "valid policy specific backend",
 			backendName: "local",
 			policy: common.LifecyclePolicy{
-				ID:     "policy-2",
-				Prefix: "data/",
+				ID:        "policy-2",
+				Prefix:    "data/",
+				Retention: 24 * time.Hour,
 			},
 			wantErr: false,
 		},
@@ -1079,8 +1082,9 @@ func TestAddPolicy(t *testing.T) {
 			name:        "invalid policy prefix",
 			backendName: "",
 			policy: common.LifecyclePolicy{
-				ID:     "policy-3",
-				Prefix: "../etc/",
+				ID:        "policy-3",
+				Prefix:    "../etc/",
+				Retention: 24 * time.Hour,
 			},
 			wantErr: true,
 		},

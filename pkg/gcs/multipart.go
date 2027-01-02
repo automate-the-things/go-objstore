@@ -153,13 +153,13 @@ func (g *GCS) liveUpload(ctx context.Context, key, uploadID string) (*manifest, 
 	return m, nil
 }
 
-// writeObject stores data as the object name. The object appears only if the
+// writeObject stores data as the object name, with attrs if not nil. The object appears only if the
 // write completes: a failed write is canceled, so it never replaces what was
 // there.
-func (g *GCS) writeObject(ctx context.Context, name string, fill func(w io.Writer) error) error {
+func (g *GCS) writeObject(ctx context.Context, name string, attrs *storage.ObjectAttrs, fill func(w io.Writer) error) error {
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	w := g.client.Bucket(g.bucket).Object(name).NewWriter(wctx)
+	w := g.client.Bucket(g.bucket).Object(name).NewWriter(wctx, attrs)
 	if err := fill(w); err != nil {
 		cancel()
 		_ = w.Close()
@@ -188,7 +188,7 @@ func (g *GCS) InitiateMultipartUpload(ctx context.Context, key string, metadata 
 	if err != nil {
 		return "", err
 	}
-	err = g.writeObject(ctx, uploadDir(id)+manifestName, func(w io.Writer) error {
+	err = g.writeObject(ctx, uploadDir(id)+manifestName, nil, func(w io.Writer) error {
 		_, werr := w.Write(raw)
 		return werr
 	})
@@ -225,7 +225,7 @@ func (g *GCS) UploadPart(ctx context.Context, key, uploadID string, partNumber i
 	}
 
 	name := uploadDir(uploadID) + strconv.Itoa(partNumber)
-	err := g.writeObject(ctx, name, func(w io.Writer) error {
+	err := g.writeObject(ctx, name, nil, func(w io.Writer) error {
 		_, cerr := multipart.CopyPart(w, data, size)
 		return cerr
 	})
@@ -319,7 +319,7 @@ func (g *GCS) CompleteMultipartUpload(ctx context.Context, key, uploadID string,
 	return nil
 }
 
-// objectAttrs converts the metadata of a manifest to object attributes.
+// objectAttrs converts the metadata of an object to object attributes.
 func objectAttrs(md *common.Metadata) *storage.ObjectAttrs {
 	if md == nil {
 		return nil

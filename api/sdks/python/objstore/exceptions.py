@@ -97,6 +97,37 @@ class ValidationError(ObjectStoreError):
         super().__init__(message, status_code=400)
 
 
+class ProviderOnlyPolicyError(ValidationError):
+    """Raised by add_policy for a policy that does not state its rule in full.
+
+    The new rule would match more objects than the listed one.
+    """
+
+    def __init__(
+        self, message: str = "only the storage provider can apply this lifecycle policy"
+    ) -> None:
+        """Initialize ProviderOnlyPolicyError.
+
+        Args:
+            message: Error message
+        """
+        super().__init__(message)
+
+
+class InvalidKeepNewestError(ValidationError):
+    """Raised by add_policy for a policy with a bad number of backup sets to keep."""
+
+    def __init__(
+        self, message: str = "keep_newest must be a whole number from 0 to 2147483647"
+    ) -> None:
+        """Initialize InvalidKeepNewestError.
+
+        Args:
+            message: Error message
+        """
+        super().__init__(message)
+
+
 class ServerError(ObjectStoreError):
     """Raised when server returns an error."""
 

@@ -19,12 +19,15 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyname"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -43,6 +46,8 @@ type Buckets struct {
 	root     string
 	dirMu    sync.Mutex
 	dir      *os.Root          // root opened as an os.Root; bucket directories are reached only through it (see openDir)
+	realRoot string            // absolute name without symbolic links that root had when dir was opened
+	store    *heldStore        // the directory store beside the buckets; nil means there is none
 	settings map[string]string // settings handed to each bucket's Local
 	now      func() time.Time  // handed to each bucket; nil means time.Now
 
@@ -58,7 +63,10 @@ func (b *Buckets) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
 
 // NewBuckets returns a bucket manager for the settings. The bucketRoot
 // setting is required; the multipartExpiry setting and the settings that
-// configure a Local, other than path, apply to every bucket.
+// configure a Local, other than path, apply to every bucket. When the path
+// setting names a directory, that is the directory store beside the buckets.
+// A bucket root that overlaps it is an error, and nothing is created for it.
+// The same holds for a root that replaces the first one later.
 func NewBuckets(settings map[string]string) (*Buckets, error) {
 	root := settings[settingBucketRoot]
 	if root == "" {
@@ -67,10 +75,7 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	if _, err := multipart.ParseExpiry(settings); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0750); err != nil {
-		return nil, err
-	}
-	dir, err := os.OpenRoot(root)
+	store, err := holdStore(settings["path"])
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +89,160 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	// Each Bucket call returns a new Local; none of them runs a background
 	// goroutine of its own.
 	delete(child, "runLifecycle")
-	return &Buckets{root: root, dir: dir, settings: child}, nil
+	b := &Buckets{root: root, store: store, settings: child}
+	if _, err := b.openDir(true); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// heldStore is the directory of the path setting as it was when the buckets
+// were opened. The store keeps that directory open, so a link that leads
+// elsewhere later does not change where the store is.
+type heldStore struct {
+	dir  string      // absolute name without symbolic links
+	info fs.FileInfo // tells the directory from another one under that name; nil when it did not exist
+}
+
+// holdStore returns the directory store at path, nil when path is empty. The
+// directory does not have to exist: another manager may make it later.
+func holdStore(path string) (*heldStore, error) {
+	if path == "" {
+		return nil, nil
+	}
+	dir, err := realDir(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the path setting: %w", err)
+	}
+	// Opened, because the result of os.Stat may look the directory up by its
+	// name again when it is compared.
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &heldStore{dir: dir}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err := errors.Join(err, root.Close()); err != nil {
+		return nil, err
+	}
+	return &heldStore{dir: dir, info: info}, nil
+}
+
+// requireApart returns an error when a bucket below bucketRoot and the store
+// would hold each other's files, and when the store is no longer where it was,
+// because then nothing tells which directories it is in.
+func (s *heldStore) requireApart(bucketRoot string) error {
+	if s == nil {
+		return nil
+	}
+	if s.info != nil {
+		info, err := os.Stat(s.dir)
+		if err != nil || !os.SameFile(info, s.info) {
+			return fmt.Errorf("%w: the directory %q of the path setting was moved or replaced, so %s %q is not opened",
+				common.ErrUnavailable, s.dir, settingBucketRoot, bucketRoot)
+		}
+	}
+	return requireApart(s.dir, bucketRoot)
+}
+
+// requireApart returns an error when the directory store of the path setting
+// and a bucket below bucketRoot would hold each other's files. The policies of
+// the store would then act on the objects of buckets, under the locks of the
+// store, which the writers of a bucket do not take. The real directories are
+// compared, so a link or a relative path hides nothing. Neither has to exist.
+func requireApart(store, bucketRoot string) error {
+	storeDir, err := realDir(store)
+	if err != nil {
+		return fmt.Errorf("resolving the path setting: %w", err)
+	}
+	rootDir, err := realDir(bucketRoot)
+	if err != nil {
+		return fmt.Errorf("resolving the %s setting: %w", settingBucketRoot, err)
+	}
+	if _, within := childToward(storeDir, rootDir); within {
+		return fmt.Errorf("%w: %s %q is the directory of the path setting %q or below it",
+			common.ErrInvalidArgument, settingBucketRoot, bucketRoot, store)
+	}
+	if child, within := childToward(rootDir, storeDir); within && isBucketDir(rootDir, child) {
+		return fmt.Errorf("%w: the path setting %q is in the bucket %q of %s %q",
+			common.ErrInvalidArgument, store, child, settingBucketRoot, bucketRoot)
+	}
+	return nil
+}
+
+// childToward reports whether dir is below top or is top itself, and returns
+// the name of the directory in top that leads to dir, empty when dir is top.
+func childToward(top, dir string) (child string, within bool) {
+	for {
+		if sameDir(top, dir) {
+			return child, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		child, dir = filepath.Base(dir), parent
+	}
+}
+
+// isBucketDir reports whether the directory child of the bucket root is one
+// that a bucket name leads to. A file system that ignores case finds a name with
+// upper-case letters under the lower-case name, which can be that of a bucket.
+func isBucketDir(root, child string) bool {
+	if common.ValidateBucketName(child) == nil {
+		return true
+	}
+	lower := strings.ToLower(child)
+	return common.ValidateBucketName(lower) == nil && sameDir(filepath.Join(root, lower), filepath.Join(root, child))
+}
+
+// sameDir reports whether two names are equal or lead to one directory.
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	infoB, err := os.Stat(b)
+	return err == nil && os.SameFile(infoA, infoB)
+}
+
+// realDir returns the absolute name of dir without symbolic links. The part of
+// dir that does not exist yet is taken as it is.
+func realDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		// The working directory may be known by a name with links, and
+		// filepath.Abs would take a ".." after one as text.
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if wd, err = filepath.EvalSymlinks(wd); err != nil {
+			return "", err
+		}
+		if filepath.VolumeName(dir) == "" && !os.IsPathSeparator(dir[0]) {
+			dir = wd + string(filepath.Separator) + dir
+		} else if dir, err = filepath.Abs(dir); err != nil {
+			return "", err
+		}
+	}
+	rest := ""
+	for {
+		real, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		// filepath.Split, unlike filepath.Dir, leaves a ".." in what stays.
+		parent, name := filepath.Split(strings.TrimRight(dir, string(filepath.Separator)))
+		if !errors.Is(err, fs.ErrNotExist) || parent == dir {
+			return "", err
+		}
+		dir, rest = parent, filepath.Join(name, rest)
+	}
 }
 
 func (b *Buckets) bucketPath(name string) string {
@@ -103,17 +261,26 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := dir.Mkdir(name, 0750); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: %s", common.ErrBucketAlreadyExists, name)
-		}
+	err = dir.Mkdir(name, 0750)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s", common.ErrBucketAlreadyExists, name)
+	}
+	if err != nil {
+		return err
+	}
+	if err := syncChain(dir, []string{".", name}, 1); err != nil {
+		// The bucket may not survive a power failure, so there is none.
+		_ = dir.Remove(name)
 		return err
 	}
 	return nil
 }
 
 // DeleteBucket removes an empty bucket. A bucket that holds objects or
-// uploads in progress is not empty.
+// uploads in progress, or for which lifecycle policies were saved, is not empty.
+// One whose store lock, archive lock or policy file lock is held, because an
+// object is being published, expired or archived or the policies are being read
+// or saved, is in use: the error wraps common.ErrUnavailable.
 func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
@@ -136,6 +303,21 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	// uploads are gone, are left behind empty. Only those go: os.Remove
 	// refuses a directory that still holds an object, a sidecar or an upload.
 	removeEmptyDirs(dir, name)
+	locks, err := policyLocks(dir, name)
+	if err != nil {
+		return err
+	}
+	release, err := lockPoliciesToRemove(dir, name, locks)
+	if err != nil {
+		return err
+	}
+	err = removeStoreLock(dir, name, locks)
+	release()
+	if err != nil {
+		return err
+	}
+	// The lock file of a policy file with a name of its own had a directory.
+	removeEmptyDirs(dir, name)
 	if err := dir.Remove(name); err != nil {
 		if entries, rerr := fs.ReadDir(dir.FS(), name); rerr == nil && len(entries) > 0 {
 			return fmt.Errorf("%w: %s", common.ErrBucketNotEmpty, name)
@@ -143,6 +325,77 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 		return err
 	}
 	return nil
+}
+
+// policyLockName returns the name of the lock file of policyFile.
+func policyLockName(policyFile string) string {
+	return policyname.Lock(common.TempFilePrefix, policyFile)
+}
+
+// policyLocks returns the names, in the bucket directory dir below root, of the
+// lock files that policy managers left there. Listing the policies makes one,
+// also under a policy file name the settings had before, so the files are looked
+// for and not derived from the settings. See isPolicyLock for what counts.
+func policyLocks(root *os.Root, dir string) ([]string, error) {
+	var names []string
+	add := func(name string, info fs.FileInfo) {
+		if isPolicyLock(name, info) {
+			names = append(names, filepath.FromSlash(name))
+		}
+	}
+
+	name := filepath.ToSlash(policyLockName(common.LifecyclePolicyFile))
+	info, err := root.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
+	if err == nil {
+		add(name, info)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	// Every other policy file is below one reserved directory. A symbolic link
+	// in its place could lead to the locks of another bucket.
+	anyFile, err := common.PolicyFileName("any")
+	if err != nil {
+		return nil, err
+	}
+	policyDir := path.Dir(anyFile)
+	info, err = root.Lstat(filepath.Join(dir, filepath.FromSlash(policyDir)))
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return names, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	bucket := filepath.ToSlash(dir)
+	err = fs.WalkDir(root.FS(), path.Join(bucket, policyDir), func(file string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			info, err = e.Info()
+			if err == nil {
+				add(strings.TrimPrefix(file, bucket+"/"), info)
+			}
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // removed since the directory was read
+		}
+		return err
+	})
+	return names, err
+}
+
+// isPolicyLock reports whether the file name, slash-separated and relative to
+// the store's root, is certainly the lock file of a policy file: an empty
+// regular file, as every lock file is, with the very name the lock of a valid
+// policy file has. No object key can have such a name.
+func isPolicyLock(name string, info fs.FileInfo) bool {
+	if !info.Mode().IsRegular() || info.Size() != 0 {
+		return false
+	}
+	base, ok := strings.CutPrefix(path.Base(name), common.TempFilePrefix)
+	if !ok {
+		return false
+	}
+	policyFile, err := common.PolicyFileName(path.Join(path.Dir(name), strings.TrimSuffix(base, path.Ext(base))))
+	return err == nil && filepath.ToSlash(policyLockName(policyFile)) == name
 }
 
 // removeEmptyDirs removes the directories below dir that hold nothing, deepest
@@ -216,6 +469,11 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 	if err := requireDir(root, name); err != nil {
 		return nil, err
 	}
+	// The call that made the bucket may still be at work, or its process may
+	// have stopped in it.
+	if err := syncDirsAbove(root, name); err != nil {
+		return nil, err
+	}
 
 	settings := make(map[string]string, len(b.settings)+1)
 	for k, v := range b.settings {
@@ -242,13 +500,14 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 	return l, nil
 }
 
-// requireDir reports ErrBucketNotFound unless the bucket is a directory.
 // openDir returns the bucket root as an os.Root. The handle held in b.dir is
-// reused while it still names the directory at b.root. Once that directory
-// has been removed or replaced, the path is opened again, after creating it
+// reused while it still names the directory at b.root. At first, and once that
+// directory has been moved, removed or replaced, the path is opened, after creating it
 // when create is set, so the buckets follow the root rather than a directory
-// that is gone. A handle that is replaced stays open: a call still using it
-// must not see it closed under it.
+// that is gone. The new directory is used only when it does not overlap the
+// directory store beside the buckets, and nothing is created in that store. A
+// handle that is replaced stays open: a call still using it must not see it
+// closed under it.
 func (b *Buckets) openDir(create bool) (*os.Root, error) {
 	b.dirMu.Lock()
 	defer b.dirMu.Unlock()
@@ -256,11 +515,18 @@ func (b *Buckets) openDir(create bool) (*os.Root, error) {
 		held, herr := b.dir.Stat(".")
 		cur, cerr := os.Stat(b.root)
 		if herr == nil && cerr == nil && os.SameFile(held, cur) {
-			return b.dir, nil
+			// The directory may have been moved into the store, with a link
+			// left in its place.
+			if real, err := realDir(b.root); err == nil && real == b.realRoot {
+				return b.dir, nil
+			}
 		}
 	}
 	if create {
-		if err := os.MkdirAll(b.root, 0750); err != nil {
+		if err := b.store.requireApart(b.root); err != nil {
+			return nil, err
+		}
+		if err := makeRootDir(b.root); err != nil {
 			return nil, err
 		}
 	}
@@ -268,10 +534,45 @@ func (b *Buckets) openDir(create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.dir = dir
+	real, err := realOpened(dir, b.root)
+	if err == nil {
+		err = b.store.requireApart(real)
+	}
+	if err == nil && !create {
+		// Another process made this root, and may have stopped before it was
+		// durable.
+		err = syncDirsAbove(osTree{}, real)
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	b.dir, b.realRoot = dir, real
 	return dir, nil
 }
 
+// realOpened returns the absolute name without symbolic links of dir, which was
+// opened under name. It is an error when name leads elsewhere by now.
+func realOpened(dir *os.Root, name string) (string, error) {
+	real, err := realDir(name)
+	if err != nil {
+		return "", err
+	}
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(opened, info) {
+		return "", fmt.Errorf("%w: %s %q was replaced while it was opened", common.ErrUnavailable, settingBucketRoot, name)
+	}
+	return real, nil
+}
+
+// requireDir reports ErrBucketNotFound unless the bucket is a directory.
 func requireDir(root *os.Root, name string) error {
 	info, err := root.Lstat(name)
 	if err != nil {

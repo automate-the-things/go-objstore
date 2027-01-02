@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -32,19 +33,22 @@ func (g *GCS) PutWithContext(ctx context.Context, key string, data io.Reader) er
 	return g.PutWithMetadata(ctx, key, data, nil)
 }
 
-// PutWithMetadata stores an object with associated metadata.
+// PutWithMetadata stores an object with its content type, content encoding and
+// custom metadata, which GetMetadata returns. If data ends with an error,
+// nothing is stored and that error is returned.
 func (g *GCS) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(ctx)
-	if _, err := io.Copy(w, data); err != nil {
-		// Close to release the GCS write stream; ignore close error.
-		_ = w.Close()
-		return err
+	if metadata != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return err
+		}
 	}
-	// Close finalizes the GCS upload; capture its error.
-	return w.Close()
+	return g.writeObject(ctx, key, objectAttrs(metadata), func(w io.Writer) error {
+		_, err := io.Copy(w, data)
+		return err
+	})
 }
 
 // GetWithContext retrieves an object from the backend with context support.
@@ -61,33 +65,35 @@ func (g *GCS) GetWithContext(ctx context.Context, key string) (io.ReadCloser, er
 }
 
 // GetMetadata retrieves only the metadata for an object.
-// It performs a best-effort Attrs call to populate Size and ContentType;
-// callers are guaranteed a non-nil *common.Metadata on success. A missing key
-// returns an error that wraps common.ErrKeyNotFound.
+// A missing key returns an error that wraps common.ErrKeyNotFound, and any other
+// failed read returns its error. The metadata is nil exactly when there is an
+// error.
 func (g *GCS) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
-	meta := &common.Metadata{}
-	obj := g.client.Bucket(g.bucket).Object(key)
-	attrs, err := obj.Attrs(ctx)
-	if errors.Is(err, storage.ErrObjectNotExist) {
+	attrs, err := g.client.Bucket(g.bucket).Object(key).Attrs(ctx)
+	if err != nil {
 		return nil, objectError(err, key)
 	}
-	if err != nil {
-		// Return the empty struct rather than nil so callers never dereference nil.
-		return meta, nil
+	return objectMetadata(attrs), nil
+}
+
+// objectMetadata returns the metadata of an object from its attributes. The
+// ETag and the update time are of the object's revision: an upload changes them,
+// and so does a metadata change.
+func objectMetadata(attrs *storage.ObjectAttrs) *common.Metadata {
+	meta := &common.Metadata{
+		Size:            attrs.Size,
+		ContentType:     attrs.ContentType,
+		ContentEncoding: attrs.ContentEncoding,
+		ETag:            attrs.Etag,
+		LastModified:    attrs.Updated,
 	}
-	meta.Size = attrs.Size
-	meta.ContentType = attrs.ContentType
-	meta.ContentEncoding = attrs.ContentEncoding
 	if len(attrs.Metadata) > 0 {
-		meta.Custom = make(map[string]string, len(attrs.Metadata))
-		for k, v := range attrs.Metadata {
-			meta.Custom[k] = v
-		}
+		meta.Custom = maps.Clone(attrs.Metadata)
 	}
-	return meta, nil
+	return meta
 }
 
 // UpdateMetadata updates the metadata for an existing object.
@@ -171,8 +177,8 @@ func (g *GCS) ListWithContext(ctx context.Context, prefix string) ([]string, err
 	return keys, nil
 }
 
-// ListWithOptions returns a paginated list of objects with full metadata.
-// Note: This is a simplified implementation using the existing List method.
+// ListWithOptions returns a paginated list of objects. Each has the metadata
+// that GetMetadata returns for it.
 func (g *GCS) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	if opts == nil {
 		opts = &common.ListOptions{}
@@ -240,7 +246,7 @@ func (g *GCS) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*c
 
 		objInfo := &common.ObjectInfo{
 			Key:      attrs.Name,
-			Metadata: nil, // Metadata retrieval not fully implemented
+			Metadata: objectMetadata(attrs),
 		}
 		result.Objects = append(result.Objects, objInfo)
 

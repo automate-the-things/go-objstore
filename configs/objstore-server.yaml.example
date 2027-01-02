@@ -73,6 +73,17 @@
 # that names a local (filesystem path) archiver: the client would choose a
 # directory the server's user writes into.
 
+# lifecycle:
+#   run: true
+#   manager: persistent
+#   policy_file: ""
+#   interval: 1h0m0s
+# Every server binary, local backend only (other backends ignore it). With
+# run true a pass applies every lifecycle policy each interval, which must be
+# positive even when run is false. A persistent manager keeps policies across
+# restarts in policy_file: empty means .lifecycle-policies.json in path, any
+# other name is a file below .tmp-lifecycle/ in path. memory loses them on exit.
+
 # replication:
 #   allow_client_local_backends: false
 # Replication policies name their backends and settings, so a "local" backend

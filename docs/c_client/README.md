@@ -244,6 +244,14 @@ if (result != 0) {
 
 ---
 
+### Lifecycle Policies
+
+The library has no call for lifecycle policies. Add them through a server or the `objstore` CLI, as [Lifecycle Policy Configuration](../configuration/lifecycle.md) says. This also holds for the number of backup sets that a policy keeps.
+
+A C program that uploads backups for such a policy writes each run into a set of its own and stores `_COMPLETE` with `ObjstorePut` last. The rules are in [Keep the newest backup sets](../lifecycle/README.md#keep-the-newest-backup-sets).
+
+---
+
 ### Error Handling
 
 #### ObjstoreGetLastError

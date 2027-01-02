@@ -159,6 +159,19 @@ export interface LifecyclePolicy {
   action: string;
   destinationType?: string;
   destinationSettings?: Record<string, string>;
+  /**
+   * Set by getPolicies on a policy that does not state its rule in full, for
+   * example one with a tag or size filter. Only the storage provider can apply
+   * it. addPolicy refuses such a policy with a ValidationError.
+   */
+  providerOnly?: boolean;
+  /**
+   * The number of the newest complete backup sets under the prefix that a
+   * delete policy keeps whatever their age. Zero or absent is off. addPolicy
+   * refuses a count that is not a whole number from 0 to 2147483647 with a
+   * ValidationError. getPolicies always sets it.
+   */
+  keepNewest?: number;
 }
 
 export interface AddPolicyRequest {

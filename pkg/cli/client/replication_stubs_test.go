@@ -748,7 +748,7 @@ func TestRESTClient_AddPolicy_ErrorWithBody(t *testing.T) {
 	defer server.Close()
 
 	client := newRESTClient(server.URL)
-	err := client.AddPolicy(context.Background(), common.LifecyclePolicy{})
+	err := client.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil {
 		t.Error("Expected error, got nil")
 	}

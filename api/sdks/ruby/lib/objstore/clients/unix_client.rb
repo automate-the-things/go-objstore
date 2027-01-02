@@ -21,6 +21,7 @@ module ObjectStore
     # @api private
     class UnixClient
       include JsonRpcHelpers
+      include PolicyHelpers
 
       attr_reader :host, :port, :use_ssl, :timeout
 
@@ -264,7 +265,7 @@ module ObjectStore
       #
       # @raise [ValidationError, ServerError, ConnectionError]
       def add_policy(policy)
-        policy_obj = policy.is_a?(Models::LifecyclePolicy) ? policy : Models::LifecyclePolicy.new(policy)
+        policy_obj = writable_policy(policy)
         retention = policy_obj.retention_seconds || 0
         params = {
           id: policy_obj.id,
@@ -278,6 +279,7 @@ module ObjectStore
         }
         params[:destination_type] = policy_obj.destination_type if policy_obj.destination_type
         params[:destination_settings] = policy_obj.destination_settings if policy_obj.destination_settings&.any?
+        params[:keep_newest] = policy_obj.keep_newest if policy_obj.keep_newest&.positive?
 
         rpc_call("add_policy", params) do |result|
           { success: result.fetch("success", true), message: result["message"] }

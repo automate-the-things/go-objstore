@@ -40,6 +40,20 @@ Every SDK has these 19 operations, in the naming style of its language, and a cl
 - **Lifecycle policies**: AddPolicy, RemovePolicy, GetPolicies, ApplyPolicies
 - **Replication**: AddReplicationPolicy, RemoveReplicationPolicy, GetReplicationPolicies, GetReplicationPolicy, TriggerReplication, GetReplicationStatus
 
+## Keep the newest backup sets
+
+A lifecycle policy of every SDK has the number of newest complete backup sets that it keeps at any age. It is a number of sets, not of objects, and 0 means not set. All five clients send it and read it back.
+
+| SDK | Field |
+|---|---|
+| Go, C# | `KeepNewest` |
+| Python, Ruby, Rust | `keep_newest` |
+| TypeScript | `keepNewest` |
+
+- A client refuses a count that is not a whole number from 0 to 2147483647 before it sends a request.
+- The server refuses the setting on a policy with another action than `delete`, without a retention, or with a prefix that is not empty and does not end in `/`. It also refuses two such policies whose prefixes overlap, and every such policy on `s3`, `gcs` and `azure`.
+- The SDKs do not write the sets. The program that uploads the backups gives each run a new set and writes the marker `_COMPLETE` last, as [Keep the newest backup sets](../../docs/lifecycle/README.md#keep-the-newest-backup-sets) says. Without the marker no set counts as complete, and nothing below the prefix expires.
+
 ## Custom metadata on the wire
 
 Custom metadata is a map of string to string.

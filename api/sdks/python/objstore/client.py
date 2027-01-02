@@ -442,6 +442,8 @@ class ObjectStoreClient:
             PolicyResponse with operation result
 
         Raises:
+            ProviderOnlyPolicyError: If only the storage provider can apply the policy
+            InvalidKeepNewestError: If keep_newest is not a whole number in the int32 range
             ObjectStoreError: On failure
         """
         if self.protocol == Protocol.QUIC:

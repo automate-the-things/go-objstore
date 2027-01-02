@@ -24,6 +24,10 @@ import (
 	"github.com/Azure/azure-storage-blob-go/azblob"
 )
 
+// noRetry makes a request fail at once. These tests have no service to reach and
+// do not check the retries of the SDK.
+var noRetry = azblob.PipelineOptions{Retry: azblob.RetryOptions{MaxTries: 1}}
+
 // TestAzure_FunctionVariables tests the internal function variables
 // These are normally only called through wrappers, but we test them directly
 // to achieve better coverage
@@ -37,13 +41,13 @@ func TestAzure_FunctionVariables(t *testing.T) {
 			t.Fatalf("Cannot create credential: %v", err)
 		}
 
-		pipeline := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+		pipeline := azblob.NewPipeline(credential, noRetry)
 		u, _ := url.Parse("https://account.blob.core.windows.net/container/blob")
 		blobURL := azblob.NewBlockBlobURL(*u, pipeline)
 
 		// Call the function variable
 		// This will likely fail with network error, but that's okay - we're just covering the code
-		_ = azureUploadFn(context.Background(), strings.NewReader("test"), blobURL)
+		_ = azureUploadFn(context.Background(), strings.NewReader("test"), blobURL, azblob.BlobHTTPHeaders{}, nil)
 	})
 
 	t.Run("azureDownloadFn", func(t *testing.T) {
@@ -52,7 +56,7 @@ func TestAzure_FunctionVariables(t *testing.T) {
 			t.Fatalf("Cannot create credential: %v", err)
 		}
 
-		pipeline := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+		pipeline := azblob.NewPipeline(credential, noRetry)
 		u, _ := url.Parse("https://account.blob.core.windows.net/container/blob")
 		blobURL := azblob.NewBlockBlobURL(*u, pipeline)
 
@@ -66,7 +70,7 @@ func TestAzure_FunctionVariables(t *testing.T) {
 			t.Fatalf("Cannot create credential: %v", err)
 		}
 
-		pipeline := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+		pipeline := azblob.NewPipeline(credential, noRetry)
 		u, _ := url.Parse("https://account.blob.core.windows.net/container/blob")
 		blobURL := azblob.NewBlockBlobURL(*u, pipeline)
 
@@ -80,7 +84,7 @@ func TestAzure_FunctionVariables(t *testing.T) {
 			t.Fatalf("Cannot create credential: %v", err)
 		}
 
-		pipeline := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+		pipeline := azblob.NewPipeline(credential, noRetry)
 		u, _ := url.Parse("https://account.blob.core.windows.net/container")
 		containerURL := azblob.NewContainerURL(*u, pipeline)
 
@@ -97,7 +101,7 @@ func TestAzure_WrapperMethods(t *testing.T) {
 		t.Fatalf("Cannot create credential: %v", err)
 	}
 
-	pipeline := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+	pipeline := azblob.NewPipeline(credential, noRetry)
 	u, _ := url.Parse("https://account.blob.core.windows.net/container")
 	containerURL := azblob.NewContainerURL(*u, pipeline)
 
@@ -133,7 +137,7 @@ func TestAzure_DownloadErrorPath(t *testing.T) {
 		t.Fatalf("Cannot create credential: %v", err)
 	}
 
-	pipeline := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+	pipeline := azblob.NewPipeline(credential, noRetry)
 	u, _ := url.Parse("https://account.blob.core.windows.net/container/nonexistent")
 	blobURL := azblob.NewBlockBlobURL(*u, pipeline)
 
@@ -153,7 +157,7 @@ func TestAzure_ListErrorPath(t *testing.T) {
 		t.Fatalf("Cannot create credential: %v", err)
 	}
 
-	pipeline := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+	pipeline := azblob.NewPipeline(credential, noRetry)
 	u, _ := url.Parse("https://account.blob.core.windows.net/invalid")
 	containerURL := azblob.NewContainerURL(*u, pipeline)
 

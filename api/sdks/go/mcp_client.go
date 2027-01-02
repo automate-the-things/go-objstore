@@ -374,6 +374,9 @@ func (c *MCPClient) AddPolicy(ctx context.Context, policy *LifecyclePolicy) erro
 		"retention_seconds": policy.RetentionSeconds,
 		"action":            policy.Action,
 	}
+	if policy.KeepNewest != 0 {
+		args["keep_newest"] = policy.KeepNewest
+	}
 	if policy.DestinationType != "" {
 		args["destination_type"] = policy.DestinationType
 	}
@@ -405,6 +408,8 @@ func (c *MCPClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecycl
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
 			DestinationType  string `json:"destination_type"`
+			ProviderOnly     bool   `json:"provider_only"`
+			KeepNewest       int32  `json:"keep_newest"`
 		} `json:"policies"`
 	}
 
@@ -419,6 +424,8 @@ func (c *MCPClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecycl
 			Prefix:           p.Prefix,
 			RetentionSeconds: p.RetentionSeconds,
 			Action:           p.Action,
+			ProviderOnly:     p.ProviderOnly,
+			KeepNewest:       p.KeepNewest,
 			DestinationType:  p.DestinationType,
 		}
 	}

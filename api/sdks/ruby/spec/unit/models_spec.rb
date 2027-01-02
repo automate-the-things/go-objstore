@@ -160,6 +160,20 @@ RSpec.describe ObjectStore::Models do
       expect(hash[:id]).to eq("p1")
       expect(hash[:prefix]).to eq("test/")
     end
+
+    it "round-trips keep_newest through its hash and its JSON" do
+      policy = described_class.new(id: "p1", prefix: "backups/", action: "delete", keep_newest: 3)
+
+      expect(described_class.new(policy.to_h).keep_newest).to eq(3)
+      expect(described_class.new(JSON.parse(policy.to_json)).keep_newest).to eq(3)
+    end
+
+    it "reads a listing without keep_newest as zero, and its hash has no count" do
+      policy = described_class.new("id" => "p1", "prefix" => "logs/", "action" => "delete")
+
+      expect(policy.keep_newest).to eq(0)
+      expect(policy.to_h).not_to have_key(:keep_newest)
+    end
   end
 
   describe ObjectStore::Models::ReplicationPolicy do
