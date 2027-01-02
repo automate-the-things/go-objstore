@@ -1,6 +1,6 @@
 # Storage Layer Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-26
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 The storage layer provides a unified interface for object storage operations across different backends. This document describes the interface design, backend implementations, and key concepts.
@@ -107,6 +107,8 @@ A context that is already cancelled or past its deadline makes every context-awa
 | `gcs` | by the SDK, for the whole request | matches `context.Canceled` or `context.DeadlineExceeded` |
 | `azure` | by the SDK, for the whole request | matches `context.Canceled` or `context.DeadlineExceeded` |
 
+A `local` write whose context is cancelled during the copy runs to its end: the object and its metadata are stored and the error is nil. Only the encrypter of a store with at-rest encryption, which gets the context too, can stop it earlier.
+
 A caller that must work on every backend checks its own `ctx.Err()` after a failure. The basic operations (`Put`, `Get`, `Delete`, `List`) take no context and cannot be cancelled.
 
 ### Error Handling
@@ -126,7 +128,17 @@ Where a backend normalizes a failure, it returns or wraps a sentinel of `pkg/com
 
 A missing required setting has its own sentinel. `ErrPathNotSet`, `ErrBucketNotSet` and `ErrAccountNotSet` do not match `ErrInvalidArgument`; `ErrBucketRootNotSet` and `ErrProjectNotSet` do.
 
-No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `ErrResourceExhausted` or `ErrUnavailable`. Those, and every other failure, may surface as the SDK or filesystem error: an `s3` `AccessDenied` passes through, and `local` can return an error matching `fs.ErrPermission`. Deleting a missing key is not uniform: `s3` succeeds, `local` and `memory` return `ErrKeyNotFound`, and `gcs` and `azure` return the SDK error. `GetMetadata` on `gcs` reports only a missing object: after any other failure it returns empty metadata and a nil error.
+No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `ErrResourceExhausted` or `ErrUnavailable`. A refused or unavailable service shows up as the error below it:
+
+| Backend | Permission refused | Service or disk not available |
+|---------|--------------------|-------------------------------|
+| `local` | the filesystem error, which matches `fs.ErrPermission` | the filesystem error |
+| `memory` | does not occur | does not occur |
+| `s3` | the SDK error, for example with the code `AccessDenied` | the SDK error, after the SDK's own retries |
+| `gcs` | the SDK error, but `GetMetadata` returns no error | the SDK error, but `GetMetadata` returns no error |
+| `azure` | the SDK error | the SDK error |
+
+Every other failure also surfaces as the SDK or filesystem error. Deleting a missing key is not uniform: `s3` succeeds, `local` and `memory` return `ErrKeyNotFound`, and `gcs` and `azure` return the SDK error. `GetMetadata` on `gcs` reports only a missing object: after any other failure it returns empty metadata and a nil error.
 
 ## Thread Safety
 
