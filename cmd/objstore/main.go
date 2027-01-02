@@ -19,6 +19,7 @@ import (
 	"os"
 	"time"
 
+	enclave "github.com/jeremyhahn/go-enclave"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -807,6 +808,116 @@ var replicationStatusCmd = &cobra.Command{
 	},
 }
 
+// hardenProcess is enclave.HardenProcess, but in a test of a refusal.
+var hardenProcess = enclave.HardenProcess
+
+var s3keysCmd = &cobra.Command{
+	Use:   "s3keys",
+	Short: "Manage the key file of the S3 API",
+	Long: `Manage the key file that holds the access keys of the S3 API.
+
+Every secret in the file is encrypted under a passphrase. The passphrase is read
+from a file, never from an argument or the environment. The key file and the
+passphrase file are regular files of the user who runs the command, with no
+access for the group or others (mode 0600).
+
+The commands work on local files. They open no storage backend, and --server
+does not apply to them.`,
+	Example: `  objstore s3keys init --key-file s3-keys.json --passphrase-file s3-passphrase   # Create the key file
+  objstore s3keys add --key-file s3-keys.json --passphrase-file s3-passphrase    # Add an access key
+  objstore s3keys list --key-file s3-keys.json                                   # List the access key IDs
+  objstore s3keys remove <access-key-id> --key-file s3-keys.json                 # Remove an access key`,
+}
+
+var s3keysInitCmd = &cobra.Command{
+	Use:   "init",
+	Short: "Create a key file with no access key",
+	Long: `Create a key file with no access key, mode 0600. An existing file is left as it
+is.`,
+	Example: `  objstore s3keys init --key-file s3-keys.json --passphrase-file s3-passphrase`,
+	Args:    cobra.ExactArgs(0),
+	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile string, format cli.OutputFormat) error {
+		passphraseFile, _ := cmd.Flags().GetString("passphrase-file")
+		if err := cli.InitS3KeysCommand(cmd.Context(), keyFile, passphraseFile); err != nil {
+			return err
+		}
+		printS3KeysResult(cmd, fmt.Sprintf("Successfully created key file '%s'", keyFile), format)
+		return nil
+	}),
+}
+
+var s3keysAddCmd = &cobra.Command{
+	Use:   "add",
+	Short: "Add a new access key and show its secret once",
+	Long: `Make a new access key, add it to the key file and show its ID and its secret.
+The secret is not shown again.`,
+	Example: `  objstore s3keys add --key-file s3-keys.json --passphrase-file s3-passphrase`,
+	Args:    cobra.ExactArgs(0),
+	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile string, format cli.OutputFormat) error {
+		passphraseFile, _ := cmd.Flags().GetString("passphrase-file")
+		return cli.AddS3KeyCommand(cmd.Context(), cmd.OutOrStdout(), keyFile, passphraseFile, format)
+	}),
+}
+
+var s3keysRemoveCmd = &cobra.Command{
+	Use:     "remove <access-key-id>",
+	Short:   "Remove an access key",
+	Long:    `Remove an access key from the key file. It needs no passphrase.`,
+	Example: `  objstore s3keys remove <access-key-id> --key-file s3-keys.json`,
+	Args:    cobra.ExactArgs(1),
+	RunE: runS3Keys(func(cmd *cobra.Command, args []string, keyFile string, format cli.OutputFormat) error {
+		if err := cli.RemoveS3KeyCommand(keyFile, args[0]); err != nil {
+			return err
+		}
+		printS3KeysResult(cmd, fmt.Sprintf("Successfully removed access key '%s'", args[0]), format)
+		return nil
+	}),
+}
+
+var s3keysListCmd = &cobra.Command{
+	Use:     "list",
+	Short:   "List the access key IDs",
+	Long:    `List the IDs of the access keys in the key file. It needs no passphrase and shows no secret.`,
+	Example: `  objstore s3keys list --key-file s3-keys.json`,
+	Args:    cobra.ExactArgs(0),
+	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile string, format cli.OutputFormat) error {
+		ids, err := cli.ListS3KeysCommand(keyFile)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprint(cmd.OutOrStdout(), cli.FormatS3KeysResult(ids, format))
+		return err
+	}),
+}
+
+// runS3Keys returns the RunE of an s3keys command. It hardens the process
+// before command opens a file, and refuses to go on when that fails.
+func runS3Keys(
+	command func(cmd *cobra.Command, args []string, keyFile string, format cli.OutputFormat) error,
+) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		format := cli.OutputFormat(globalConfig.OutputFormat)
+		keyFile, err := cmd.Flags().GetString("key-file")
+		if err != nil {
+			return err
+		}
+		if _, err = hardenProcess(); err != nil {
+			err = fmt.Errorf("harden the process: %w", err)
+		} else {
+			err = command(cmd, args, keyFile, format)
+		}
+		if err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), cli.FormatError(err, format))
+		}
+		return err
+	}
+}
+
+func printS3KeysResult(cmd *cobra.Command, message string, format cli.OutputFormat) {
+	result := &cli.OperationResult{Success: true, Message: message}
+	fmt.Fprint(cmd.OutOrStdout(), cli.FormatOperationResult(result, format))
+}
+
 func init() {
 	// Set custom usage template to always show examples (even on errors)
 	cobra.AddTemplateFunc("hasExamples", func(cmd *cobra.Command) bool {
@@ -904,6 +1015,20 @@ Use "{{.CommandPath}} [command] --help" for more information about a command.{{e
 	replicationCmd.AddCommand(replicationTriggerCmd)
 	replicationCmd.AddCommand(replicationStatusCmd)
 
+	// S3 key file command flags
+	s3keysCmd.PersistentFlags().String("key-file", "", "key file of the S3 API")
+	_ = s3keysCmd.MarkPersistentFlagRequired("key-file")
+	for _, cmd := range []*cobra.Command{s3keysInitCmd, s3keysAddCmd} {
+		cmd.Flags().String("passphrase-file", "", "file that holds the passphrase of the key file")
+		_ = cmd.MarkFlagRequired("passphrase-file")
+	}
+
+	// Add S3 key file subcommands
+	s3keysCmd.AddCommand(s3keysInitCmd)
+	s3keysCmd.AddCommand(s3keysAddCmd)
+	s3keysCmd.AddCommand(s3keysRemoveCmd)
+	s3keysCmd.AddCommand(s3keysListCmd)
+
 	// Add commands to root
 	rootCmd.AddCommand(putCmd)
 	rootCmd.AddCommand(getCmd)
@@ -914,6 +1039,7 @@ Use "{{.CommandPath}} [command] --help" for more information about a command.{{e
 	rootCmd.AddCommand(archiveCmd)
 	rootCmd.AddCommand(policyCmd)
 	rootCmd.AddCommand(replicationCmd)
+	rootCmd.AddCommand(s3keysCmd)
 	rootCmd.AddCommand(healthCmd)
 
 	// Apply usage template to all commands to ensure examples always show
