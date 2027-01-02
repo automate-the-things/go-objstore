@@ -16,6 +16,7 @@ package local
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,34 @@ func TestPutIfAbsentCancelledBeforeLink(t *testing.T) {
 		t.Fatalf("PutIfAbsent with a new context: %v", err)
 	}
 	conditionaltest.RequireObject(t, l, condKey, "later", "text/later")
+}
+
+// TestPutIfAbsentCancelledDuringNameLookup: a create whose context ends while
+// the name is looked up for the last time makes no link.
+func TestPutIfAbsentCancelledDuringNameLookup(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	staged := false
+	l.beforePublish = func() { staged = true }
+	l.lstat = func(root *os.Root, name string) (fs.FileInfo, error) {
+		if staged && name == rootName(condKey) {
+			cancel()
+		}
+		return root.Lstat(name)
+	}
+	l.linkFile = func(root *os.Root, oldname, newname string) error {
+		t.Error("a link was made after the context ended")
+		return root.Link(oldname, newname)
+	}
+	err := l.PutIfAbsent(ctx, condKey, strings.NewReader("new"), textMeta("text/new"))
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("PutIfAbsent = %v, want %v", err, context.Canceled)
+	}
+	l.lstat = nil
+	conditionaltest.RequireAbsent(t, l, condKey)
+	requireFiles(t, dir)
 }
 
 func TestLinkStopsWithContext(t *testing.T) {
