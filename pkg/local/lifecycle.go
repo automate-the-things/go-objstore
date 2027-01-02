@@ -53,6 +53,8 @@ const (
 
 	// fieldKey names an object key in log fields and validation errors.
 	fieldKey = "key"
+	// fieldPolicyID is the log field for the ID of a policy.
+	fieldPolicyID = "policy_id"
 )
 
 // LifecycleManager is an in-memory lifecycle manager for the local storage backend.
@@ -437,7 +439,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			if !metadataWarned {
 				metadataWarned = true
 				l.logLifecycle(slog.LevelWarn, "lifecycle: objects with metadata not archived for the policy, they stay in the store", err,
-					adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
+					adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: fieldPolicyID, Value: policy.ID})
 			}
 			return nil
 		}
@@ -474,6 +476,9 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 	}
 	l.expireSets(ctx, manager, began, expiring)
 }
+
+// errFewCompleteSets is logged when a keep-newest policy expires nothing.
+var errFewCompleteSets = errors.New("too few complete backup sets")
 
 // planSets lists the store and returns the backup sets of rules that expire. An
 // object whose age cannot be read is logged and added to unknownAge, and no set
@@ -513,7 +518,7 @@ func (l *Local) planSets(ctx context.Context, root *os.Root, rules []keepnewest.
 	for _, rule := range rules {
 		if n := complete[rule.ID]; n < rule.N && !blocked[rule.ID] {
 			l.logLifecycle(slog.LevelWarn, "lifecycle: nothing expires for the keep-newest policy, it has too few complete backup sets",
-				fmt.Errorf("%d complete sets, the policy keeps %d", n, rule.N), adapters.Field{Key: "policy_id", Value: rule.ID})
+				fmt.Errorf("%w: %d, the policy keeps %d", errFewCompleteSets, n, rule.N), adapters.Field{Key: fieldPolicyID, Value: rule.ID})
 		}
 	}
 	return slices.DeleteFunc(expire, func(set keepnewest.Set) bool { return blocked[set.RuleID] }), nil
@@ -530,7 +535,7 @@ func (l *Local) expireSets(ctx context.Context, manager common.LifecycleManager,
 			continue
 		}
 		err := l.expireSet(ctx, manager, &began[at], set)
-		fields := []adapters.Field{{Key: "policy_id", Value: set.RuleID}, {Key: "set", Value: began[at].Policy.Prefix + set.Name}}
+		fields := []adapters.Field{{Key: fieldPolicyID, Value: set.RuleID}, {Key: "set", Value: began[at].Policy.Prefix + set.Name}}
 		var unread *policyReadError
 		var unlocked *storeLockError
 		switch {
@@ -697,7 +702,7 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 		l.logUnknownAge(key, err)
 	default:
 		l.logLifecycle(slog.LevelError, "lifecycle: object not archived, it stays in the store", err,
-			adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.Policy.ID})
+			adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: fieldPolicyID, Value: policy.Policy.ID})
 	}
 	return nil
 }
@@ -1053,7 +1058,7 @@ var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destinat
 // is another store, or the store itself.
 func (l *Local) logNoReadBack(policyID string, err error) {
 	l.logLifecycle(slog.LevelWarn, "lifecycle: archive policy left out, its objects stay in the store", err,
-		adapters.Field{Key: "policy_id", Value: policyID})
+		adapters.Field{Key: fieldPolicyID, Value: policyID})
 }
 
 // errArchiveNotVerified reports a copy that was not read back as it was sent.
