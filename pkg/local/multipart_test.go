@@ -728,6 +728,48 @@ func TestLocal_PartReplacementKeepsOnePartFile(t *testing.T) {
 	}
 }
 
+// A part record that was replaced but not synced names the new file, and after
+// a crash the old record may come back, so both files stay (#243).
+func TestSavePartSyncFailureKeepsBothParts(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"p00001-old", "p00001-new"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	root := openTestRoot(t, dir)
+	if err := writeJSONAtomic(root, partRecordPath(".", 1), partRecord{ETag: "old", File: "p00001-old"}); err != nil {
+		t.Fatalf("save the old record: %v", err)
+	}
+
+	// Without read permission the directory cannot be opened for the sync,
+	// but files in it can still be created, renamed and removed.
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	err := savePart(root, ".", 1, partRecord{ETag: "new", File: "p00001-new"})
+	if cerr := os.Chmod(dir, 0o750); cerr != nil {
+		t.Fatalf("restore mode: %v", cerr)
+	}
+
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("savePart = %v, want the sync error", err)
+	}
+	rec, ok := loadPart(root, ".", 1)
+	if !ok || rec.File != "p00001-new" {
+		t.Fatalf("record = %+v, %v, want p00001-new", rec, ok)
+	}
+	for _, name := range []string{rec.File, "p00001-old"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("part file %s: %v", name, err)
+		}
+	}
+}
+
 func TestLocal_ListMultipartUploads_Filters(t *testing.T) {
 	ctx := context.Background()
 	l, _, dir := newClockedLocal(t, nil)

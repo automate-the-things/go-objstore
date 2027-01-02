@@ -107,6 +107,9 @@ func TestGCS_Delete_ValidateKeyError(t *testing.T) {
 // propagates the error.
 type failingReader struct{ count int }
 
+// Generation reports the generation of the fakeObj it stands in for.
+func (*failingReader) Generation() int64 { return 0 }
+
 func (f *failingReader) Read(p []byte) (int, error) {
 	if f.count > 0 {
 		return 0, errors.New("read failed mid-stream")
@@ -143,7 +146,7 @@ func (c injectableClient) Bucket(_ string) gcsBucket { return c.b }
 func TestGCS_Archive_ReadAllError(t *testing.T) {
 	ic := injectableClient{b: injectableBucket{
 		fakeBucket: fakeBucket{objs: map[string]*fakeObj{}},
-		injected:   map[string]gcsObject{"k": &failAfterOpenObj{}},
+		injected:   map[string]gcsObject{"k": &failAfterOpenObj{fakeObj{data: []byte("x")}}},
 	}}
 	g := &GCS{client: ic, bucket: "b"}
 
@@ -230,8 +233,8 @@ func (s *stubReplicationManager) SetDestinationEncrypterFactory(_ string, _ comm
 }
 func (s *stubReplicationManager) Run(_ context.Context) {}
 
-// TestGCS_GetMetadata_AttrsError covers the Attrs-failure branch of GetMetadata
-// which returns an empty *common.Metadata (not nil) when Attrs fails.
+// TestGCS_GetMetadata_AttrsError: an Attrs failure is returned, not hidden
+// behind empty metadata (#243).
 func TestGCS_GetMetadata_AttrsError(t *testing.T) {
 	objs := map[string]*fakeObj{
 		"key": {attrsErr: true},
@@ -241,11 +244,8 @@ func TestGCS_GetMetadata_AttrsError(t *testing.T) {
 	ctx := context.Background()
 
 	meta, err := g.GetMetadata(ctx, "key")
-	if err != nil {
-		t.Fatalf("expected no error (empty struct returned on attrs failure), got %v", err)
-	}
-	if meta == nil {
-		t.Fatal("expected non-nil metadata even on attrs error")
+	if err == nil {
+		t.Fatalf("expected the Attrs error, got metadata %+v", meta)
 	}
 }
 

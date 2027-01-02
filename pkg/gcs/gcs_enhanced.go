@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -37,9 +38,25 @@ func (g *GCS) PutWithMetadata(ctx context.Context, key string, data io.Reader, m
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(ctx)
+	// The attributes travel with the upload, so the object and its metadata
+	// are created by one request: no reader sees the data without its
+	// encryption metadata (or with an earlier version's), and a failed upload
+	// leaves nothing behind (#243).
+	var attrs storage.ObjectAttrs
+	if metadata != nil {
+		attrs.ContentType = metadata.ContentType
+		attrs.ContentEncoding = metadata.ContentEncoding
+		attrs.Metadata = maps.Clone(metadata.Custom)
+	}
+	// The writer's context is cancelled before Close when the copy fails:
+	// Close on a live context finalizes the upload, which would replace a
+	// valid object with the prefix read so far (#243).
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w := g.client.Bucket(g.bucket).Object(key).NewAttrsWriter(wctx, attrs)
 	if _, err := io.Copy(w, data); err != nil {
-		// Close to release the GCS write stream; ignore close error.
+		cancel()
+		// Close releases the aborted write stream; its error is the cancel.
 		_ = w.Close()
 		return err
 	}
@@ -60,34 +77,42 @@ func (g *GCS) GetWithContext(ctx context.Context, key string) (io.ReadCloser, er
 	return r, nil
 }
 
-// GetMetadata retrieves only the metadata for an object.
-// It performs a best-effort Attrs call to populate Size and ContentType;
-// callers are guaranteed a non-nil *common.Metadata on success. A missing key
-// returns an error that wraps common.ErrKeyNotFound.
+// GetMetadata retrieves only the metadata for an object. A missing key
+// returns an error that wraps common.ErrKeyNotFound (and the SDK's
+// storage.ErrObjectNotExist); any other lookup failure is returned too, never
+// empty metadata, so a caller that merges fields (the encryption wrapper's
+// UpdateMetadata) cannot drop the stored key ID (#243).
 func (g *GCS) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
+	return g.attrsMetadata(ctx, key)
+}
+
+// attrsMetadata reads the metadata held in an object's attributes.
+func (g *GCS) attrsMetadata(ctx context.Context, key string) (*common.Metadata, error) {
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
-	meta := &common.Metadata{}
 	obj := g.client.Bucket(g.bucket).Object(key)
 	attrs, err := obj.Attrs(ctx)
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return nil, objectError(err, key)
 	}
 	if err != nil {
-		// Return the empty struct rather than nil so callers never dereference nil.
-		return meta, nil
+		return nil, fmt.Errorf("failed to read object attributes for %s: %w", key, err)
 	}
-	meta.Size = attrs.Size
-	meta.ContentType = attrs.ContentType
-	meta.ContentEncoding = attrs.ContentEncoding
+	return metadataOf(attrs), nil
+}
+
+// metadataOf returns the metadata held in an object's attributes.
+func metadataOf(attrs *storage.ObjectAttrs) *common.Metadata {
+	meta := &common.Metadata{
+		Size:            attrs.Size,
+		ContentType:     attrs.ContentType,
+		ContentEncoding: attrs.ContentEncoding,
+	}
 	if len(attrs.Metadata) > 0 {
-		meta.Custom = make(map[string]string, len(attrs.Metadata))
-		for k, v := range attrs.Metadata {
-			meta.Custom[k] = v
-		}
+		meta.Custom = maps.Clone(attrs.Metadata)
 	}
-	return meta, nil
+	return meta
 }
 
 // UpdateMetadata updates the metadata for an existing object.
