@@ -20,7 +20,7 @@ import { McpClient } from '../../src/clients/mcp-client';
 import { QuicClient } from '../../src/clients/quic-client';
 import { RestClient } from '../../src/clients/rest-client';
 import { UnixClient } from '../../src/clients/unix-client';
-import { ValidationError } from '../../src/errors';
+import { ServerError, ValidationError } from '../../src/errors';
 import { IObjectStoreClient } from '../../src/types';
 
 const listing = [
@@ -63,16 +63,24 @@ function openQuic(): Harness {
   return { client: new QuicClient({ address: 'localhost:8443', secure: false }), added };
 }
 
+function grpcClient(service: object): GrpcClient {
+  (grpc.loadPackageDefinition as jest.Mock).mockReturnValue({
+    objstore: { v1: { ObjectStore: jest.fn(() => ({ close: () => undefined, ...service })) } },
+  });
+  return new GrpcClient({ address: 'localhost:50051' });
+}
+
 function openGrpc(): Harness {
   const added: string[] = [];
-  const service = {
+  const client = grpcClient({
     getPolicies: (_req: any, _meta: any, callback: any) =>
       callback(null, {
         success: true,
         policies: listing.map((p) => ({
           id: p.id,
           prefix: p.prefix,
-          retentionSeconds: p.retention_seconds,
+          // The proto loader decodes a 64-bit number as a string.
+          retentionSeconds: String(p.retention_seconds),
           action: p.action,
           destinationType: '',
           destinationSettings: {},
@@ -83,12 +91,8 @@ function openGrpc(): Harness {
       added.push(req.policy.id);
       callback(null, { success: true });
     },
-    close: () => undefined,
-  };
-  (grpc.loadPackageDefinition as jest.Mock).mockReturnValue({
-    objstore: { v1: { ObjectStore: jest.fn(() => service) } },
   });
-  return { client: new GrpcClient({ address: 'localhost:50051' }), added };
+  return { client, added };
 }
 
 function openMcp(): Harness {
@@ -175,5 +179,31 @@ describe('provider-only lifecycle policy', () => {
       await client.close();
       await close?.();
     }
+  });
+});
+
+/** The proto loader decodes a 64-bit number as a string; the client returns a number. */
+describe('64-bit fields of the gRPC policy calls', () => {
+  const open = (value: string) => {
+    const answer = (response: object) => (_req: any, _meta: any, callback: any) => callback(null, response);
+    const replication = { id: 'r', checkIntervalSeconds: value };
+    return grpcClient({
+      getPolicies: answer({ success: true, policies: [{ id: 'p', retentionSeconds: value }] }),
+      getReplicationPolicies: answer({ policies: [replication] }),
+      getReplicationPolicy: answer({ policy: replication }),
+    });
+  };
+  const calls: [string, (client: GrpcClient) => Promise<number>][] = [
+    ['getPolicies', async (c) => (await c.getPolicies()).policies[0].retentionSeconds],
+    ['getReplicationPolicies', async (c) => (await c.getReplicationPolicies()).policies[0].checkIntervalSeconds],
+    ['getReplicationPolicy', async (c) => (await c.getReplicationPolicy({ id: 'r' })).policy!.checkIntervalSeconds],
+  ];
+
+  it.each(calls)('%s_returns_a_number', async (_name, read) => {
+    await expect(read(open('9007199254740991'))).resolves.toBe(9007199254740991);
+  });
+
+  it.each(calls)('%s_refuses_a_number_out_of_the_safe_range', async (_name, read) => {
+    await expect(read(open('9007199254740993'))).rejects.toThrow(ServerError);
   });
 });
