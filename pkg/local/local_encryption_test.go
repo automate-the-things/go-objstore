@@ -161,6 +161,78 @@ func TestLocalAtRestEncryption(t *testing.T) {
 }
 
 // TestLocalWithoutEncryption tests that without encryption factory, data is stored in plaintext
+// openEncryptedStore returns a store that encrypts at rest with key1.
+func openEncryptedStore(t *testing.T) *Local {
+	t.Helper()
+	store := New().(*Local)
+	if err := store.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	store.SetAtRestEncrypterFactory(&mockEncrypterFactory{
+		defaultKeyID: "key1",
+		encrypters: map[string]common.Encrypter{
+			"key1": &mockEncrypter{keyID: "key1", algorithm: "AES256-TEST"},
+		},
+	})
+	return store
+}
+
+// An encrypted put names the key and the algorithm in the metadata the caller
+// gave, so an update with the same value keeps them.
+func TestEncryptedPutThenUpdateKeepsKey(t *testing.T) {
+	ctx := context.Background()
+	store := openEncryptedStore(t)
+	expectKey := func(where string, custom map[string]string) {
+		t.Helper()
+		if custom["at_rest_encryption_key_id"] != "key1" || custom["at_rest_encryption_algorithm"] != "AES256-TEST" {
+			t.Errorf("%s: custom metadata = %v, want the key and the algorithm", where, custom)
+		}
+	}
+	for name, given := range map[string]*common.Metadata{
+		"with-custom":    {Custom: map[string]string{"owner": "a"}},
+		"without-custom": {ContentType: "text/plain"},
+	} {
+		owner := given.Custom["owner"]
+		if err := store.PutWithMetadata(ctx, name, strings.NewReader("content"), given); err != nil {
+			t.Fatalf("PutWithMetadata: %v", err)
+		}
+		expectKey(name+" after the put", given.Custom)
+		if err := store.UpdateMetadata(ctx, name, given); err != nil {
+			t.Fatalf("UpdateMetadata: %v", err)
+		}
+		md, err := store.GetMetadata(ctx, name)
+		if err != nil {
+			t.Fatalf("GetMetadata: %v", err)
+		}
+		expectKey(name+" after the update", md.Custom)
+		if md.Custom["owner"] != owner {
+			t.Errorf("%s: owner = %q, want %q", name, md.Custom["owner"], owner)
+		}
+	}
+}
+
+// A put that fails changes nothing in the caller's metadata, and a put without
+// encryption gives the caller no custom metadata.
+func TestPutLeavesCallerCustomAlone(t *testing.T) {
+	ctx := context.Background()
+	refused := &common.Metadata{Custom: map[string]string{"owner": "a\x00b"}}
+	if err := openEncryptedStore(t).PutWithMetadata(ctx, "refused", strings.NewReader("content"), refused); err == nil {
+		t.Error("PutWithMetadata accepted a control character in the custom metadata")
+	}
+	if len(refused.Custom) != 1 || refused.Size != 0 || refused.ETag != "" || !refused.LastModified.IsZero() {
+		t.Errorf("the failed put changed the caller's metadata: %+v", refused)
+	}
+
+	store, _ := openVersionIDStore(t)
+	plain := &common.Metadata{}
+	if err := store.PutWithMetadata(ctx, "plain", strings.NewReader("content"), plain); err != nil {
+		t.Fatalf("PutWithMetadata: %v", err)
+	}
+	if plain.Custom != nil {
+		t.Errorf("the plain put gave the caller custom metadata: %v", plain.Custom)
+	}
+}
+
 func TestLocalWithoutEncryption(t *testing.T) {
 	tmpDir := t.TempDir()
 	storage := New().(*Local)

@@ -436,8 +436,8 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		if md.Custom == nil {
 			md.Custom = make(map[string]string)
 		}
-		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
-		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
+		md.Custom[atRestAlgorithmField] = enc.Algorithm()
+		md.Custom[atRestKeyIDField] = enc.KeyID()
 	}
 	if err := l.saveMetadata(key, md); err != nil {
 		return err

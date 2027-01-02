@@ -36,6 +36,12 @@ import (
 
 const metadataSuffix = common.MetadataSuffix
 
+// Custom metadata fields that name the encryption at rest of an object.
+const (
+	atRestAlgorithmField = "at_rest_encryption_algorithm"
+	atRestKeyIDField     = "at_rest_encryption_key_id"
+)
+
 // Local is a storage backend that stores files on the local disk.
 type Local struct {
 	path                   string
@@ -384,8 +390,8 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		if metadata.Custom == nil {
 			metadata.Custom = make(map[string]string)
 		}
-		metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
-		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
+		metadata.Custom[atRestAlgorithmField] = encrypter.Algorithm()
+		metadata.Custom[atRestKeyIDField] = encrypter.KeyID()
 	}
 
 	if err := l.saveMetadata(key, metadata); err != nil {
@@ -393,8 +399,18 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		return err
 	}
 	if given != nil {
-		// Callers read what the store measured from the metadata they gave.
+		// Callers read what the store measured, and the key that encrypted
+		// the object, from the metadata they gave. A caller that passes the
+		// same value to UpdateMetadata so keeps the key.
 		given.Size, given.LastModified, given.ETag = metadata.Size, metadata.LastModified, metadata.ETag
+		if encrypter != nil {
+			if given.Custom == nil {
+				given.Custom = make(map[string]string)
+			}
+			for _, k := range []string{atRestAlgorithmField, atRestKeyIDField} {
+				given.Custom[k] = metadata.Custom[k]
+			}
+		}
 	}
 
 	// Log successful operation with details
