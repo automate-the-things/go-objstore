@@ -65,7 +65,7 @@ With the `local` backend, every server binary keeps lifecycle policies in a file
 
 The first scheduled pass comes one interval after the server starts, not at the start. A server that always stops before that never runs one.
 
-While a server runs on the directory, change its policies through the server: the CLI with `--server`, or an API request. A change that the CLI makes in local mode is not refused yet; with the persistent manager it takes effect in the running server.
+While a server runs on the directory, change its policies through the server: the CLI with `--server`, or an API request. In local mode the CLI refuses to add or remove a policy then; see [A server holds its store](../lifecycle/README.md#a-server-holds-its-store) for the cases in which it cannot see the server.
 
 To stop the schedule, set `lifecycle.run` to `false`. An apply request still runs a pass.
 
