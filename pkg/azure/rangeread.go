@@ -59,7 +59,7 @@ var errGzipRange = fmt.Errorf("%w: ranged read of a gzip-encoded blob", common.E
 // A blob with gzip among its content encodings is refused with an error
 // wrapping common.ErrNotSupported: most HTTP clients decompress it, and a part
 // of it cannot be decompressed. So is a blob whose properties name no size or
-// no ETag, and an answer that is not the range asked for.
+// no ETag, and an answer that is not the range asked for or has another ETag.
 func (a *Azure) GetRange(ctx context.Context, key string, r common.ByteRange) (*common.RangeResult, error) {
 	if err := a.requireContainer(); err != nil {
 		return nil, err
@@ -143,13 +143,20 @@ func hasGzip(contentEncoding string) bool {
 	return false
 }
 
+// contentEncodings returns the content encodings of an answer as one list, also
+// when it names them in more than one header field.
+func contentEncodings(resp *http.Response) string {
+	return strings.Join(resp.Header.Values("Content-Encoding"), ", ")
+}
+
 // checkRangeAnswer returns an error wrapping common.ErrNotSupported unless the
-// answer carries the count stored bytes from offset on of a blob of size bytes.
-func checkRangeAnswer(resp *http.Response, offset, count, size int64) error {
+// answer carries the count stored bytes from offset on of a blob of size bytes
+// with the ETag etag.
+func checkRangeAnswer(resp *http.Response, offset, count, size int64, etag string) error {
 	// The HTTP client decompresses an answer with the content encoding gzip,
 	// also where the blob's properties do not name it. The range counts the
 	// stored bytes.
-	if resp.Uncompressed || hasGzip(resp.Header.Get("Content-Encoding")) {
+	if resp.Uncompressed || hasGzip(contentEncodings(resp)) {
 		return errGzipRange
 	}
 	got := resp.Header.Get("Content-Range")
@@ -160,20 +167,34 @@ func checkRangeAnswer(resp *http.Response, offset, count, size int64) error {
 		return fmt.Errorf("%w: the endpoint answers the range %q with status %d, Content-Range %q and length %d",
 			common.ErrNotSupported, want, resp.StatusCode, got, resp.ContentLength)
 	}
+	// An endpoint that ignores If-Match can answer with another revision.
+	if got := resp.Header.Get("ETag"); got != etag {
+		return fmt.Errorf("%w: the endpoint answers a range of the blob with the ETag %s with the ETag %q",
+			common.ErrNotSupported, etag, got)
+	}
 	return nil
 }
 
 // exactBody hands on exactly the bytes of the range. An answer without a
-// Content-Length can carry more, which are not read, or fewer, which is an
-// error wrapping io.ErrUnexpectedEOF.
+// Content-Length can carry fewer, which is an error wrapping
+// io.ErrUnexpectedEOF, or more, which is an error wrapping
+// common.ErrNotSupported.
+//
+// The Read after the last byte of the range looks for a further one. The Read
+// that returns the last byte does not, so a caller that reads the length of the
+// range and closes the body never waits for the end of the answer.
 type exactBody struct {
 	body io.ReadCloser
 	left int64
+	end  error // what follows the range, once it is known
 }
 
 func (b *exactBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if b.left == 0 {
-		return 0, io.EOF
+		return 0, b.readEnd()
 	}
 	if int64(len(p)) > b.left {
 		p = p[:b.left]
@@ -184,6 +205,20 @@ func (b *exactBody) Read(p []byte) (int, error) {
 		return n, fmt.Errorf("%w: the answer ends %d bytes before the end of the range", io.ErrUnexpectedEOF, b.left)
 	}
 	return n, err
+}
+
+// readEnd returns io.EOF when the answer ends with the range.
+func (b *exactBody) readEnd() error {
+	if b.end != nil {
+		return b.end
+	}
+	var next [1]byte
+	n, err := b.body.Read(next[:])
+	if n > 0 {
+		err = fmt.Errorf("%w: the answer carries more bytes than the range", common.ErrNotSupported)
+	}
+	b.end = err
+	return err
 }
 
 func (b *exactBody) Close() error { return b.body.Close() }

@@ -73,6 +73,7 @@ func TestGetRange_SendsIfMatch(t *testing.T) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
+		w.Header().Set("ETag", req.Header.Get("If-Match"))
 		w.Header().Set("Content-Range", "bytes 2-5/10")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = io.WriteString(w, "2345")
@@ -113,19 +114,21 @@ func TestGetRange_SendsIfMatch(t *testing.T) {
 func TestGetRange_GzipEncodedBlob(t *testing.T) {
 	tests := []struct {
 		name       string
-		properties string // the content encoding in the blob's properties
-		answer     string // the content encoding the HTTP client sees in the answer
+		properties []string // the Content-Encoding fields of the blob's properties
+		answer     []string // the Content-Encoding fields the HTTP client sees in the answer
 		wantReads  int
 	}{
-		{"decompressed on the way", "gzip", "gzip", 0},
+		{"decompressed on the way", []string{"gzip"}, []string{"gzip"}, 0},
 		// Without the header the client hands the body on as it is, as one
 		// with decompression disabled does.
-		{"decompression disabled", "gzip", "", 0},
-		{"other case", "GZIP", "", 0},
-		{"first of two encodings", "gzip, br", "gzip, br", 0},
-		{"last of two encodings", "br,GZip", "br,GZip", 0},
-		{"one of two named by the answer only", "", "gzip, br", 1},
-		{"named by the answer only", "", "gzip", 1},
+		{"decompression disabled", []string{"gzip"}, nil, 0},
+		{"other case", []string{"GZIP"}, nil, 0},
+		{"first of two encodings", []string{"gzip, br"}, []string{"gzip, br"}, 0},
+		{"last of two encodings", []string{"br,GZip"}, []string{"br,GZip"}, 0},
+		{"last of two fields", []string{"br", "gzip"}, nil, 0},
+		{"one of two named by the answer only", nil, []string{"gzip, br"}, 1},
+		{"named by the answer only", nil, []string{"gzip"}, 1},
+		{"last of two fields of the answer only", nil, []string{"br", "gzip"}, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,14 +136,12 @@ func TestGetRange_GzipEncodedBlob(t *testing.T) {
 			a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("ETag", `"tag-1"`)
 				if req.Method == http.MethodHead {
-					w.Header().Set("Content-Encoding", tt.properties)
+					w.Header()["Content-Encoding"] = tt.properties
 					w.Header().Set("Content-Length", "10")
 					return
 				}
 				reads++
-				if tt.answer != "" {
-					w.Header().Set("Content-Encoding", tt.answer)
-				}
+				w.Header()["Content-Encoding"] = tt.answer
 				w.Header().Set("Content-Range", "bytes 2-5/10")
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = io.WriteString(w, "2345")
@@ -250,7 +251,7 @@ func TestGetRange_NoContentLength(t *testing.T) {
 		wantErr          error
 	}{
 		{"all bytes", "2345", "2345", nil},
-		{"too many bytes", "23456789", "2345", nil},
+		{"too many bytes", "23456789", "2345", common.ErrNotSupported},
 		{"too few bytes", "23", "23", io.ErrUnexpectedEOF},
 	}
 	for _, tt := range tests {
@@ -282,6 +283,75 @@ func TestGetRange_NoContentLength(t *testing.T) {
 
 // TestGetRange_IncompleteProperties checks that no byte is asked for when the
 // properties do not name the revision or its size.
+// TestGetRange_ETagOfAnswer checks that an answer of another revision than the
+// one of the properties is refused, as one of an endpoint that ignores If-Match.
+func TestGetRange_ETagOfAnswer(t *testing.T) {
+	for name, tag := range map[string]string{
+		"other ETag":        `"tag-2"`,
+		"no ETag":           "",
+		"empty quoted ETag": `""`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodHead {
+					w.Header().Set("ETag", `"tag-1"`)
+					w.Header().Set("Content-Length", "10")
+					return
+				}
+				if tag != "" {
+					w.Header().Set("ETag", tag)
+				}
+				w.Header().Set("Content-Range", "bytes 2-5/10")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = io.WriteString(w, "2345")
+			})
+			res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+			if res != nil {
+				_ = res.Body.Close()
+				t.Errorf("result %+v, want none", res)
+			}
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+		})
+	}
+}
+
+// TestGetRange_ExactReadDoesNotWait reads the bytes of the range and closes the
+// body while the endpoint holds the answer open.
+func TestGetRange_ExactReadDoesNotWait(t *testing.T) {
+	a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("ETag", `"tag-1"`)
+		if req.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "10")
+			return
+		}
+		w.Header().Set("Content-Range", "bytes 2-5/10")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "2345")
+		_ = http.NewResponseController(w).Flush()
+		<-req.Context().Done()
+	})
+	res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	got := make([]byte, res.Length)
+	go func() {
+		_, err := io.ReadFull(res.Body, got)
+		done <- errors.Join(err, res.Body.Close())
+	}()
+	select {
+	case err := <-done:
+		if err != nil || string(got) != "2345" {
+			t.Errorf("body = %q, %v, want 2345", got, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read of the range waits for the end of the answer")
+	}
+}
+
 func TestGetRange_IncompleteProperties(t *testing.T) {
 	tests := []struct{ name, etag, length string }{
 		{"no ETag", "", "10"},
