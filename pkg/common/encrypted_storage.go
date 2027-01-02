@@ -17,6 +17,8 @@ import (
 	"context"
 	"io"
 	"strings"
+
+	"github.com/jeremyhahn/go-objstore/internal/metamerge"
 )
 
 // readCloser combines an io.Reader with a list of Closers to be closed when Close is called.
@@ -169,22 +171,32 @@ func (e *encryptedStorage) GetMetadata(ctx context.Context, key string) (*Metada
 	return e.underlying.GetMetadata(ctx, key)
 }
 
-// UpdateMetadata updates metadata for an object (metadata is not encrypted)
-// UpdateMetadata replaces the object's metadata but keeps every
-// "encryption_*" entry of the stored metadata: backends replace the whole
-// record, so without this an update would drop encryption_key_id and the
-// object would no longer decrypt after the default key changes. Caller
-// supplied "encryption_*" entries are ignored. The caller's metadata is not
-// modified.
+// UpdateMetadata replaces the object's metadata, which is not encrypted, but
+// keeps every "encryption_*" entry of the stored metadata: backends replace the
+// whole record, so without this an update would drop encryption_key_id and the
+// object would no longer decrypt after the default key changes. Nil metadata
+// clears everything else. Caller supplied "encryption_*" entries are ignored.
+// The caller's metadata is not modified. A backend that merges metadata itself
+// reads and writes in one operation, so an object that is replaced meanwhile
+// fails the update.
 func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metadata *Metadata) error {
-	if metadata == nil {
-		return e.underlying.UpdateMetadata(ctx, key, metadata)
+	merge := func(stored *Metadata) *Metadata { return keepEncryptionFields(stored, metadata) }
+	if update, ok := metamerge.For[Metadata](e.underlying); ok {
+		return update(ctx, key, merge)
 	}
-	existing, err := e.underlying.GetMetadata(ctx, key)
+	stored, err := e.underlying.GetMetadata(ctx, key)
 	if err != nil {
 		return err
 	}
+	return e.underlying.UpdateMetadata(ctx, key, merge(stored))
+}
 
+// keepEncryptionFields returns a copy of metadata that has the "encryption_*"
+// entries of stored instead of its own.
+func keepEncryptionFields(stored, metadata *Metadata) *Metadata {
+	if metadata == nil {
+		metadata = &Metadata{}
+	}
 	updated := *metadata
 	updated.Custom = make(map[string]string, len(metadata.Custom))
 	for k, v := range metadata.Custom {
@@ -192,8 +204,8 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 			updated.Custom[k] = v
 		}
 	}
-	if existing != nil {
-		for k, v := range existing.Custom {
+	if stored != nil {
+		for k, v := range stored.Custom {
 			if isEncryptionField(k) {
 				updated.Custom[k] = v
 			}
@@ -202,7 +214,7 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 	if len(updated.Custom) == 0 {
 		updated.Custom = nil
 	}
-	return e.underlying.UpdateMetadata(ctx, key, &updated)
+	return &updated
 }
 
 // isEncryptionField reports whether a custom metadata key is owned by the

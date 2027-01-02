@@ -26,12 +26,13 @@ import (
 
 func TestS3_BasicOps(t *testing.T) {
 	bucket := "objstore-test"
+	endpoint := s3Endpoint(t)
 	testcommon.CreateS3Bucket(t, bucket)
 
 	st, err := factory.NewStorage("s3", map[string]string{
 		"bucket":         bucket,
 		"region":         "us-east-1",
-		"endpoint":       "http://floci:4566",
+		"endpoint":       endpoint,
 		"forcePathStyle": "true",
 	}, testcommon.Creds(t, "test", "test"))
 	if err != nil {
@@ -59,12 +60,13 @@ func TestS3_BasicOps(t *testing.T) {
 
 func TestS3_EmptyFile(t *testing.T) {
 	bucket := "objstore-s3-empty"
+	endpoint := s3Endpoint(t)
 	testcommon.CreateS3Bucket(t, bucket)
 
 	st, err := factory.NewStorage("s3", map[string]string{
 		"bucket":         bucket,
 		"region":         "us-east-1",
-		"endpoint":       "http://floci:4566",
+		"endpoint":       endpoint,
 		"forcePathStyle": "true",
 	}, testcommon.Creds(t, "test", "test"))
 	if err != nil {
@@ -89,12 +91,13 @@ func TestS3_EmptyFile(t *testing.T) {
 
 func TestS3_SpecialCharacters(t *testing.T) {
 	bucket := "objstore-s3-special"
+	endpoint := s3Endpoint(t)
 	testcommon.CreateS3Bucket(t, bucket)
 
 	st, err := factory.NewStorage("s3", map[string]string{
 		"bucket":         bucket,
 		"region":         "us-east-1",
-		"endpoint":       "http://floci:4566",
+		"endpoint":       endpoint,
 		"forcePathStyle": "true",
 	}, testcommon.Creds(t, "test", "test"))
 	if err != nil {
@@ -126,12 +129,13 @@ func TestS3_SpecialCharacters(t *testing.T) {
 
 func TestS3_ErrorHandling(t *testing.T) {
 	bucket := "objstore-s3-errors"
+	endpoint := s3Endpoint(t)
 	testcommon.CreateS3Bucket(t, bucket)
 
 	st, err := factory.NewStorage("s3", map[string]string{
 		"bucket":         bucket,
 		"region":         "us-east-1",
-		"endpoint":       "http://floci:4566",
+		"endpoint":       endpoint,
 		"forcePathStyle": "true",
 	}, testcommon.Creds(t, "test", "test"))
 	if err != nil {
@@ -152,12 +156,13 @@ func TestS3_ErrorHandling(t *testing.T) {
 
 func TestS3_Lifecycle(t *testing.T) {
 	bucket := "objstore-s3-lifecycle"
+	endpoint := s3Endpoint(t)
 	testcommon.CreateS3Bucket(t, bucket)
 
 	st, err := factory.NewStorage("s3", map[string]string{
 		"bucket":         bucket,
 		"region":         "us-east-1",
-		"endpoint":       "http://floci:4566",
+		"endpoint":       endpoint,
 		"forcePathStyle": "true",
 	}, testcommon.Creds(t, "test", "test"))
 	if err != nil {
@@ -176,12 +181,13 @@ func TestS3_Lifecycle(t *testing.T) {
 // TestS3_ComprehensiveSuite runs the complete test suite for all interface methods
 func TestS3_ComprehensiveSuite(t *testing.T) {
 	bucket := "objstore-s3-comprehensive"
+	endpoint := s3Endpoint(t)
 	testcommon.CreateS3Bucket(t, bucket)
 
 	st, err := factory.NewStorage("s3", map[string]string{
 		"bucket":         bucket,
 		"region":         "us-east-1",
-		"endpoint":       "http://floci:4566",
+		"endpoint":       endpoint,
 		"forcePathStyle": "true",
 	}, testcommon.Creds(t, "test", "test"))
 	if err != nil {
