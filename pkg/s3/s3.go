@@ -18,6 +18,7 @@
 package s3
 
 import (
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -40,6 +41,12 @@ const (
 	actionArchive = "archive"
 )
 
+// ConditionalPutSetting is the setting with which the operator states that a
+// custom endpoint honours If-None-Match: * on PutObject, also between requests
+// that run at the same time. Its values are "true" and "false", the default.
+// PutIfAbsent is refused on an endpoint without the statement.
+const ConditionalPutSetting = "endpointConditionalPut"
+
 type s3Uploader interface {
 	Upload(input *s3manager.UploadInput, options ...func(*s3manager.Uploader)) (*s3manager.UploadOutput, error)
 }
@@ -54,6 +61,7 @@ type S3 struct {
 	bucket             string
 	region             string
 	multipartExpiry    time.Duration // zero means multipart.DefaultExpiry
+	putIfAbsentAllowed bool          // no custom endpoint, or one stated to honour the condition
 	policiesMutex      sync.RWMutex
 	replicationManager common.ReplicationManager
 }
@@ -92,15 +100,21 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 }
 
 // configureClient builds the client from the region and endpoint settings and
-// the credential handles, and reads the multipartExpiry setting. The handles
-// are opened only to build the SDK credential and are not retained.
+// the credential handles, and reads the multipartExpiry and
+// endpointConditionalPut settings. The handles are opened only to build the SDK
+// credential and are not retained.
 func (s *S3) configureClient(settings map[string]string, creds common.Credentials) error {
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
 	}
+	stated, err := parseConditionalPut(settings)
+	if err != nil {
+		return err
+	}
 	s.region = settings["region"]
 	s.multipartExpiry = expiry
+	s.putIfAbsentAllowed = settings["endpoint"] == "" || stated
 
 	cfg := &aws.Config{
 		Region: aws.String(settings["region"]),
@@ -132,6 +146,20 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 
 	s.svc = s3.New(sess)
 	return nil
+}
+
+// parseConditionalPut reads ConditionalPutSetting. A missing or empty value is
+// false; a value other than "true" and "false" is an error that wraps
+// common.ErrInvalidArgument.
+func parseConditionalPut(settings map[string]string) (bool, error) {
+	switch raw := settings[ConditionalPutSetting]; raw {
+	case "true":
+		return true, nil
+	case "false", "":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w: %s must be \"true\" or \"false\", got %q", common.ErrInvalidArgument, ConditionalPutSetting, raw)
+	}
 }
 
 // Put stores an object in the backend.
