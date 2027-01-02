@@ -52,9 +52,13 @@ type Local struct {
 	changeLog              ChangeLog
 	logger                 adapters.Logger
 	auditLog               auditlog.AuditLogger
-	lifecycleCancel        context.CancelFunc // stops the background lifecycle goroutine
-	lifecycleDone          chan struct{}      // closed when that goroutine has ended
-	lifecycleInterval      time.Duration      // time between scheduled lifecycle passes
+	lifecycleInterval      time.Duration // time between scheduled lifecycle passes
+
+	// workerMu guards the two fields below it. It is never held while the
+	// worker is waited for.
+	workerMu        sync.Mutex
+	lifecycleCancel context.CancelFunc // stops the background lifecycle goroutine; nil before the first
+	lifecycleDone   chan struct{}      // closed when that goroutine has ended
 
 	// lifecyclePassHook, when set, is called after each scheduled
 	// lifecycle pass completes. It lets tests observe a pass instead of
@@ -308,7 +312,9 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 	if settings["runLifecycle"] == "true" {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
+		l.workerMu.Lock()
 		l.lifecycleCancel, l.lifecycleDone = cancel, done
+		l.workerMu.Unlock()
 		go func() {
 			defer close(done)
 			l.runLifecycle(ctx, interval)
@@ -319,14 +325,17 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 }
 
 // stopLifecycle cancels the scheduled lifecycle passes and waits until the one
-// under way, if any, has ended.
+// under way, if any, has ended. Every caller waits, also one that comes while
+// another does.
 func (l *Local) stopLifecycle() {
-	if l.lifecycleCancel == nil {
+	l.workerMu.Lock()
+	cancel, done := l.lifecycleCancel, l.lifecycleDone
+	l.workerMu.Unlock()
+	if cancel == nil {
 		return
 	}
-	l.lifecycleCancel()
-	<-l.lifecycleDone
-	l.lifecycleCancel, l.lifecycleDone = nil, nil
+	cancel()
+	<-done
 }
 
 // errFormerPolicyFileIsObject is logged when an object has the name that
@@ -436,27 +445,88 @@ func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (c
 	return &localFile{File: file}, nil
 }
 
+// openFile opens a policy file, its staging file or its lock file, and makes
+// the directory it is in. A symlink in the place of the file is refused at every
+// open: the file it leads to can be an object, and a client writes those.
 func (lfs *localFileSystem) openFile(name string, flag int, perm os.FileMode) (*os.File, error) {
 	name = rootName(name)
-	// Ensure parent directory exists
-	var file *os.File
 	for attempt := 1; ; attempt++ {
 		release := holdDirs(lfs.pruneMu)
 		if err := lfs.makePolicyFileDir(filepath.Dir(name)); err != nil {
 			release()
 			return nil, err
 		}
-		var err error
-		file, err = lfs.root.OpenFile(name, flag, perm)
+		file, err := lfs.openNamed(name, flag, perm)
 		release()
 		if err == nil {
-			break
+			return file, nil
 		}
-		if flag&os.O_CREATE == 0 || !errors.Is(err, fs.ErrNotExist) || attempt == pruneRetryAttempts {
+		// The directory was pruned, or the file was replaced, during the open.
+		again := errors.Is(err, errPolicyFileReplaced) || flag&os.O_CREATE != 0 && errors.Is(err, fs.ErrNotExist)
+		if !again || attempt == pruneRetryAttempts {
 			return nil, err
 		}
 	}
+}
+
+// errPolicyFileReplaced is the answer when a name has another file after the
+// open than the one that was opened.
+var errPolicyFileReplaced = fmt.Errorf("%w: the lifecycle policy file was replaced while it was opened", common.ErrUnavailable)
+
+// openNamed opens the file that has the name itself. The root follows a symlink
+// that stays in it, on every platform, so the name is looked at before the open,
+// which creates nothing through a link then, and again after it, which tells
+// that the open file is the one with the name. Only then is the file truncated.
+func (lfs *localFileSystem) openNamed(name string, flag int, perm os.FileMode) (*os.File, error) {
+	if _, err := lfs.lstatNoLink(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	file, err := lfs.root.OpenFile(name, flag&^os.O_TRUNC, perm)
+	if err != nil {
+		return nil, err
+	}
+	if err := lfs.requireNamed(name, file); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	if flag&os.O_TRUNC != 0 {
+		if err := file.Truncate(0); err != nil {
+			return nil, errors.Join(err, file.Close())
+		}
+	}
 	return file, nil
+}
+
+// requireNamed returns an error when the open file is not the one that has the
+// name, or when the name is a symlink.
+func (lfs *localFileSystem) requireNamed(name string, file *os.File) error {
+	named, err := lfs.lstatNoLink(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errPolicyFileReplaced
+	}
+	if err != nil {
+		return err
+	}
+	opened, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(named, opened) {
+		return errPolicyFileReplaced
+	}
+	return nil
+}
+
+// lstatNoLink returns the file info of name, and an error when it is a symlink.
+func (lfs *localFileSystem) lstatNoLink(name string) (fs.FileInfo, error) {
+	info, err := lfs.root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: the lifecycle policy file %q is a symbolic link: put the file itself there",
+			common.ErrInvalidArgument, filepath.ToSlash(name))
+	}
+	return info, nil
 }
 
 func (lfs *localFileSystem) Remove(name string) error {
@@ -2242,12 +2312,13 @@ func (l *Local) GetAuditLogger() auditlog.AuditLogger {
 	return l.auditLog
 }
 
-// Close stops any background goroutines started by Configure (e.g. the lifecycle
-// ticker). It is safe to call multiple times.
+// Close stops the scheduled lifecycle passes that Configure started, waits until
+// the one under way has ended, and then releases the store's directory. It is
+// safe to call more than once and from several goroutines, and each call returns
+// only when the pass has stopped. The pass waits for its current call of an
+// archive destination, a logger or a change log, so none of those may call Close.
 func (l *Local) Close() {
-	if l.lifecycleCancel != nil {
-		l.lifecycleCancel()
-	}
+	l.stopLifecycle()
 	// A later call reopens the root on the configured path.
 	l.setRoot(nil)
 }
