@@ -48,9 +48,9 @@ A backend can offer a ranged read, `common.RangeReader`, beside `Storage`. It is
 
 `local`, `memory`, `s3`, `gcs` and `azure` offer it. In every answer the bytes, the size and the ETag are of one revision of the object:
 
-- `s3` serves a range with one `GetObject` that carries a `Range` header; offset, length, size and ETag come from that same answer. When the range cannot be met, the size in the error comes from a `HeadObject`; if the object was replaced between the two requests, the call returns `ErrUnavailable`. An S3 endpoint that ignores the header, or answers with another range, gives `ErrNotSupported`; its bytes are never handed on.
+- `s3` serves a range with one `GetObject` that carries a `Range` header; offset, length, size and ETag come from that same answer. When the range cannot be met, the size in the error comes from a `HeadObject`, and is the size of the revision that request finds. If the range can be met at that size, the object was replaced between the two requests and the call returns `ErrUnavailable`. A replacement that the range does not fit either gives `RangeNotSatisfiableError` with the size of the replacement. An S3 endpoint that ignores the header, answers with another range or sends no ETag gives `ErrNotSupported`; its bytes are never handed on. When an answer names no `Content-Length`, the body still ends after the range, and one that ends earlier fails with `io.ErrUnexpectedEOF`.
 - `gcs` takes the size and the ETag from the object's attributes and reads the bytes on the condition that the generation and metageneration are unchanged. If the object changed in between, it starts again, at most three times, and then returns an error wrapping `ErrUnavailable`. The range counts stored bytes, so a range of a gzip-encoded object is a range of its compressed bytes.
-- `azure` takes the size and the ETag from the blob's properties and downloads the range with `If-Match` on that ETag. If the blob changed in between, it starts again as `gcs` does. A blob with the content encoding gzip is refused with `ErrNotSupported`.
+- `azure` takes the size and the ETag from the blob's properties and downloads the range with `If-Match` on that ETag. If the blob changed in between, it starts again as `gcs` does. A blob with the content encoding gzip is refused with `ErrNotSupported`, before its bytes are asked for.
 
 ### The range
 
@@ -66,7 +66,8 @@ A backend can offer a ranged read, `common.RangeReader`, beside `Storage`. It is
 - An end past the size is cut to the size. A suffix longer than the object is the whole object.
 - A negative `Offset` or `Length`, and a suffix with an `Offset` or without a `Length`, is `ErrInvalidArgument`. The object is not looked up.
 - An `Offset` at or past the size cannot be satisfied, and neither can any range of an empty object. The error is `*RangeNotSatisfiableError`, which carries the object size and unwraps to `ErrRangeNotSatisfiable`.
-- A missing key is `ErrKeyNotFound`.
+- A missing key is `ErrKeyNotFound`. On `local` that includes a key below an existing object, `a/b` where `a` is an object.
+- A backend that is not configured is `ErrNotConfigured`, and a manager that is bound to no bucket is `ErrBucketNotSet`.
 - `ErrNotSupported` can also concern one object. A caller treats it as a storage without the capability.
 
 ### The result
@@ -74,6 +75,7 @@ A backend can offer a ranged read, `common.RangeReader`, beside `Storage`. It is
 - `RangeResult` has the body, the `Offset` and `Length` served, the total `Size` and the `ETag`. The caller closes the body.
 - The bytes, `Size` and `ETag` are of one revision, also when the object is overwritten or deleted while the body is read. The body can then fail, but it never mixes two revisions.
 - Two calls are not tied together. A caller that reads an object in several ranges compares `ETag` between the results and starts over when it differs.
+- `GetMetadata` and the listing of `local` take the size and the ETag from the object file, as the ranged read does, so they agree with it after overlapping puts.
 - On `local` and `memory` the ETag is built from whole seconds and the size. Two writes of the same size within one second share an ETag.
 - `local` with an at-rest encrypter refuses every object with `ErrNotSupported`, because each object is encrypted as one stream.
 
