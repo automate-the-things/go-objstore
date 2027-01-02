@@ -18,13 +18,16 @@ package gcs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/googleapi"
@@ -77,6 +80,8 @@ func TestGetRange_PinsGeneration(t *testing.T) {
 		}
 		reads = append(reads, req.Header.Clone())
 		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("X-Goog-Generation", "1234")
+		w.Header().Set("X-Goog-Metageneration", "7")
 		w.Header().Set("Content-Range", "bytes 2-5/10")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = io.WriteString(w, "2345")
@@ -123,6 +128,192 @@ func TestGetRange_PinsGeneration(t *testing.T) {
 
 // changingClient runs change before each conditional read, which is between
 // the read of the attributes and the read of the bytes.
+// rangeAttrs are the attributes of the ten-byte object servedGCS serves.
+var rangeAttrs = map[string]string{"size": "10", "etag": "tag-1", "generation": "1234", "metageneration": "7"}
+
+// servedGCS returns a backend over the client of the SDK. A read of the
+// attributes is answered with attrs, and a read of the bytes by handler.
+func servedGCS(t *testing.T, attrs map[string]string, handler http.HandlerFunc) *GCS {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.Path, "/b/bucket-one/o/") {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(attrs); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		handler(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("STORAGE_EMULATOR_HOST", srv.URL)
+	client, err := storage.NewClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return &GCS{client: clientWrapper{client}, bucket: "bucket-one"}
+}
+
+// rangeAnswer answers a read with status, body and the header fields given as
+// name and value in turn. The fields replace the ones of the revision of
+// rangeAttrs, and an empty value removes one.
+func rangeAnswer(status int, body string, fields ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Goog-Generation", "1234")
+		w.Header().Set("X-Goog-Metageneration", "7")
+		for i := 0; i < len(fields); i += 2 {
+			w.Header().Set(fields[i], fields[i+1])
+			if fields[i+1] == "" {
+				w.Header().Del(fields[i])
+			}
+		}
+		w.WriteHeader(status)
+		// A flush before the first byte makes an answer without a
+		// Content-Length a chunked one.
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// TestGetRange_IncompleteAttributes checks that no byte is asked for when the
+// attributes do not name the revision.
+func TestGetRange_IncompleteAttributes(t *testing.T) {
+	tests := []struct{ name, field, value string }{
+		{"no generation", "generation", ""},
+		{"negative generation", "generation", "-1"},
+		{"no metageneration", "metageneration", ""},
+		{"negative metageneration", "metageneration", "-1"},
+		{"no ETag", "etag", ""},
+		{"empty quoted ETag", "etag", `""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attrs := maps.Clone(rangeAttrs)
+			attrs[tt.field] = tt.value
+			if tt.value == "" {
+				delete(attrs, tt.field)
+			}
+			reads := 0
+			g := servedGCS(t, attrs, func(w http.ResponseWriter, req *http.Request) {
+				reads++
+				rangeAnswer(http.StatusPartialContent, "2345", "Content-Range", "bytes 2-5/10")(w, req)
+			})
+			res, err := g.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+			if res != nil {
+				_ = res.Body.Close()
+				t.Error("a result came with incomplete attributes")
+			}
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if reads != 0 {
+				t.Errorf("%d reads of the object, want none", reads)
+			}
+		})
+	}
+}
+
+// TestGetRange_AnswerRefused checks that an answer which is not the range asked
+// for, or is of another revision than the attributes, is refused.
+func TestGetRange_AnswerRefused(t *testing.T) {
+	const object, asked = "0123456789", "bytes 2-5/10"
+	tail := common.ByteRange{Offset: 2, Length: 4}
+	tests := []struct {
+		name   string
+		r      common.ByteRange
+		answer http.HandlerFunc
+	}{
+		{"whole object, chunked", common.ByteRange{Length: 4}, rangeAnswer(http.StatusOK, object)},
+		{"whole object", common.ByteRange{Length: 4}, rangeAnswer(http.StatusOK, object, "Content-Length", "10")},
+		{"whole object with the range named", common.ByteRange{Length: 4}, rangeAnswer(http.StatusOK, object, "Content-Range", "bytes 0-3/10")},
+		{"other first byte", tail, rangeAnswer(http.StatusPartialContent, "0123", "Content-Range", "bytes 0-3/10")},
+		{"other size", tail, rangeAnswer(http.StatusPartialContent, "2345", "Content-Range", "bytes 2-5/11")},
+		{"other length", tail, rangeAnswer(http.StatusPartialContent, "234", "Content-Range", "bytes 2-4/10", "Content-Length", "3")},
+		{"other generation", tail, rangeAnswer(http.StatusPartialContent, "2345", "Content-Range", asked, "X-Goog-Generation", "1235")},
+		{"no generation", tail, rangeAnswer(http.StatusPartialContent, "2345", "Content-Range", asked, "X-Goog-Generation", "")},
+		{"other metageneration", tail, rangeAnswer(http.StatusPartialContent, "2345", "Content-Range", asked, "X-Goog-Metageneration", "8")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := servedGCS(t, rangeAttrs, tt.answer).GetRange(context.Background(), "k", tt.r)
+			if res != nil {
+				_ = res.Body.Close()
+				t.Errorf("result %+v, want none", res)
+			}
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+		})
+	}
+}
+
+// TestGetRange_NoMetagenerationInAnswer checks that an answer which names only
+// the generation is taken: not every endpoint sends the metageneration.
+func TestGetRange_NoMetagenerationInAnswer(t *testing.T) {
+	g := servedGCS(t, rangeAttrs, rangeAnswer(http.StatusPartialContent, "2345",
+		"Content-Range", "bytes 2-5/10", "X-Goog-Metageneration", ""))
+	res, err := g.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+}
+
+// TestGetRange_NoContentLength checks the body of a chunked answer.
+func TestGetRange_NoContentLength(t *testing.T) {
+	tests := []struct {
+		name, sent, want string
+		wantErr          error
+	}{
+		{"all bytes", "2345", "2345", nil},
+		{"too many bytes", "23456789", "2345", common.ErrNotSupported},
+		{"too few bytes", "23", "23", io.ErrUnexpectedEOF},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := servedGCS(t, rangeAttrs, rangeAnswer(http.StatusPartialContent, tt.sent, "Content-Range", "bytes 2-5/10"))
+			res, err := g.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			got, err := io.ReadAll(res.Body)
+			if string(got) != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("body = %q, %v, want %q, %v", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestGetRange_ExactReadDoesNotWait reads the bytes of the range and closes the
+// body while the endpoint holds the answer open.
+func TestGetRange_ExactReadDoesNotWait(t *testing.T) {
+	g := servedGCS(t, rangeAttrs, func(w http.ResponseWriter, req *http.Request) {
+		rangeAnswer(http.StatusPartialContent, "2345", "Content-Range", "bytes 2-5/10")(w, req)
+		_ = http.NewResponseController(w).Flush()
+		<-req.Context().Done()
+	})
+	res, err := g.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	got := make([]byte, res.Length)
+	go func() {
+		_, err := io.ReadFull(res.Body, got)
+		done <- errors.Join(err, res.Body.Close())
+	}()
+	select {
+	case err := <-done:
+		if err != nil || string(got) != "2345" {
+			t.Errorf("body = %q, %v, want 2345", got, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read of the range waits for the end of the answer")
+	}
+}
+
 type changingClient struct {
 	gcsClient
 	change func()
