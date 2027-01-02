@@ -14,7 +14,9 @@
 package local
 
 import (
+	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -71,4 +73,43 @@ func TestLockPolicyFile_OneHolder(t *testing.T) {
 	if err := b.DeleteBucket(ctx, "bucket"); err != nil {
 		t.Errorf("DeleteBucket() = %v after the release", err)
 	}
+}
+
+// TestLockPolicyFileContext_SameLock: the lock a lifecycle pass takes is the one
+// a policy change holds. The wait for it ends with the context.
+func TestLockPolicyFileContext_SameLock(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	policies := &localFileSystem{root: root}
+	name := policyLockName(common.LifecyclePolicyFile)
+	release, err := policies.LockPolicyFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if unlock, err := policies.LockPolicyFileContext(ctx, name); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("LockPolicyFileContext() = %v while a change holds the lock, want DeadlineExceeded", err)
+		if err == nil {
+			unlock()
+		}
+	}
+	release()
+
+	unlock, err := policies.LockPolicyFileContext(t.Context(), name)
+	if err != nil {
+		t.Fatalf("LockPolicyFileContext() = %v after the release", err)
+	}
+	file, err := root.OpenFile(rootName(name), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if locked, err := tryLockPolicyFile(file); locked || err != nil {
+		t.Errorf("tryLockPolicyFile() = %v, %v while a pass holds the lock, want false", locked, err)
+	}
+	unlock()
 }

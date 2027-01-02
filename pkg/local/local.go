@@ -557,18 +557,29 @@ func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
 
 // LockPolicyFileContext is LockPolicyFile with a wait that ends with ctx, or
 // after storeLockWait. A lifecycle pass takes the lock with it, since the pass
-// may hold the store lock at that time.
+// may hold the store lock at that time. It is the same lock, also on Windows,
+// where the stores have none, and the same error on a platform without it.
 func (lfs *localFileSystem) LockPolicyFileContext(ctx context.Context, name string) (func(), error) {
 	deadline := time.Now().Add(storeLockWait)
 	return lfs.lockPolicyFile(name, func(file *os.File) error {
-		err := waitFileLock(ctx, file, true, deadline, errPolicyFileBusy)
-		switch {
-		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-			return context.Cause(ctx)
-		case errors.Is(err, common.ErrNotSupported):
-			return nil // no such lock on this platform, as for lockFile
+		for {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			locked, err := tryLockPolicyFile(file)
+			switch {
+			case err != nil:
+				return fmt.Errorf("locking %s: %w", file.Name(), err)
+			case locked:
+				return nil
+			case !time.Now().Before(deadline):
+				return errPolicyFileBusy
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(storeLockRetry):
+			}
 		}
-		return err
 	})
 }
 

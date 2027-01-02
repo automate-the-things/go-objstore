@@ -50,6 +50,16 @@ func lockFileEx(file *os.File, flags uint32) error {
 	return nil
 }
 
+// tryLockPolicyFile makes one attempt to take the lock that lockFile waits for,
+// and does not wait: a lock someone else holds is false with no error.
+func tryLockPolicyFile(file *os.File) (locked bool, err error) {
+	err = lockFileEx(file, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // lockPoliciesToRemove takes the locks of the policy lock files names in dir, a
 // directory below root, before they are removed. It does not wait: when someone
 // holds one, the error wraps common.ErrUnavailable. removeStoreLock does not
@@ -76,12 +86,12 @@ func lockPoliciesToRemove(root *os.Root, dir string, names []string) (release fu
 			return nil, err
 		}
 		files = append(files, file)
-		err = lockFileEx(file, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY)
-		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-			return nil, fmt.Errorf("%w: the store in %q is in use", common.ErrUnavailable, dir)
-		}
+		locked, err := tryLockPolicyFile(file)
 		if err != nil {
 			return nil, err
+		}
+		if !locked {
+			return nil, fmt.Errorf("%w: the store in %q is in use", common.ErrUnavailable, dir)
 		}
 		// Another call may have removed this file meanwhile; the one that has
 		// the name now is then not the one locked here.
