@@ -156,6 +156,8 @@ Every method is `async` and returns `go_objstore::Result<T>`.
 
 The first eight are on the `ObjectStore` trait. The rest are on `ObjectStoreClient`.
 
+**Check every key before you pass it to an object call.** The rules are in [Check keys](../README.md#check-keys).
+
 ### List by page
 
 ```rust

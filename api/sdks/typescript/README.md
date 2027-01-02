@@ -263,6 +263,8 @@ const grpc = new GrpcClient({
 
 ### Object Operations
 
+**Check every key before you pass it to an object call.** The rules are in [Check keys](../README.md#check-keys).
+
 #### Put
 
 Store an object in the backend:
