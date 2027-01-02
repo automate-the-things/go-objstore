@@ -1304,7 +1304,11 @@ components:
         bytes_total:
           type: integer
           format: int64
-          description: Number of bytes copied
+          description: >-
+            Sum of the sizes of the synced objects. For a `local` or `memory`
+            destination, the size is the number of bytes stored there. For any
+            other destination, it is the size in the metadata of the source
+            object. It is not a measure of the bytes transferred.
           example: 1048576
         duration:
           type: string
@@ -1363,7 +1367,12 @@ components:
         total_bytes_synced:
           type: integer
           format: int64
-          description: Number of bytes copied since the server started
+          description: >-
+            Sum of the sizes of the objects synced since the server started. An
+            object counts each time it is synced. For a `local` or `memory`
+            destination, the size is the number of bytes stored there. For any
+            other destination, it is the size in the metadata of the source
+            object. It is not a measure of the bytes transferred.
           example: 10485760
         total_errors:
           type: integer
