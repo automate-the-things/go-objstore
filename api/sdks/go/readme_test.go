@@ -89,7 +89,9 @@ func (r *headerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // TestBackupGuide_QUICHeaders makes the calls of the backup agent's store with
 // the QUIC client: the token and the tenant go out with an upload and a
-// download only, as the guide of the agent says.
+// download only, as the guide of the agent says. The text of the guide is
+// checked by TestGuides_BackupAgentQUICHeaders in pkg/server/rest, because the
+// image that runs these tests has no docs directory.
 func TestBackupGuide_QUICHeaders(t *testing.T) {
 	recorder := &headerRecorder{}
 	client := &QUICClient{
@@ -113,10 +115,4 @@ func TestBackupGuide_QUICHeaders(t *testing.T) {
 		assert.Equal(t, tt.sent, recorder.last.Get("Authorization") != "", "%s: token", name)
 		assert.Equal(t, tt.sent, recorder.last.Get("X-Tenant-ID") != "", "%s: tenant", name)
 	}
-
-	guide, err := os.ReadFile("../../../docs/backup-agent/README.md")
-	require.NoError(t, err)
-	assert.Contains(t, string(guide), "with uploads and downloads only over `quic`")
-	assert.Contains(t, string(guide), "**Do not use `quic` where a proxy or server depends on the token or the tenant.**")
-	assert.NotContains(t, string(guide), "Tenant ID sent with each request")
 }

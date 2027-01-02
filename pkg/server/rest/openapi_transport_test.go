@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"math/big"
@@ -30,6 +31,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -38,12 +40,21 @@ import (
 	"github.com/gin-gonic/gin/binding"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
+	"github.com/jeremyhahn/go-objstore/pkg/cli"
+	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
+	"github.com/jeremyhahn/go-objstore/pkg/replication"
+	"github.com/jeremyhahn/go-objstore/pkg/server/quic"
 	"github.com/jeremyhahn/go-objstore/pkg/storagefs"
+	"github.com/jeremyhahn/go-objstore/pkg/validation"
 )
 
 // openAPIGet is the part of a GET operation that these tests read.
@@ -287,6 +298,218 @@ func TestGuides_GoSDKAuthAndRetry(t *testing.T) {
 	assert.Contains(t, guide, "| `Delete`, `List`, `Exists`, `GetMetadata`, `UpdateMetadata`, `Health` | not sent |")
 	assert.Contains(t, guide, "`PutStream` sends the body with `Put`, and that `Put` follows the `Retry` setting")
 	assert.NotContains(t, guide, "`GetStream` and `PutStream` are never retried")
+}
+
+// TestGuides_BackupAgentQUICHeaders holds what the backup agent's guide says of
+// the token and the tenant over QUIC. TestBackupGuide_QUICHeaders in api/sdks/go
+// makes the calls.
+func TestGuides_BackupAgentQUICHeaders(t *testing.T) {
+	raw, err := os.ReadFile("../../../docs/backup-agent/README.md")
+	require.NoError(t, err)
+	guide := string(raw)
+	assert.Contains(t, guide, "with uploads and downloads only over `quic`")
+	assert.Contains(t, guide, "**Do not use `quic` where a proxy or server depends on the token or the tenant.**")
+	assert.NotContains(t, guide, "Tenant ID sent with each request")
+}
+
+// TestGuides_SDKKeyRules compares the key rules of the SDK page with the
+// server's validation, and looks for the link to them in the guides that do not
+// repeat them.
+func TestGuides_SDKKeyRules(t *testing.T) {
+	raw, err := os.ReadFile("../../../api/sdks/README.md")
+	require.NoError(t, err)
+	_, rules, found := strings.Cut(string(raw), "\n## Check keys\n")
+	require.True(t, found, "the SDK page has no key rules")
+	rules, _, _ = strings.Cut(rules, "\n## ")
+	assert.Contains(t, rules, "**Check every key before you pass it to an object call**")
+
+	assert.Contains(t, rules, "at most 1024 bytes")
+	require.NoError(t, validation.ValidateKey(strings.Repeat("a", 1024)))
+	require.Error(t, validation.ValidateKey(strings.Repeat("a", 1025)))
+	assert.Contains(t, rules, "only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/`")
+	const allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./"
+	for c := range rune(128) {
+		key := "a" + string(c) + "b"
+		assert.Equal(t, strings.ContainsRune(allowed, c), validation.ValidateKey(key) == nil, "key %q", key)
+	}
+	assert.Contains(t, rules, "no `..` path component")
+	require.Error(t, validation.ValidateKey("a/../b"))
+
+	for _, sdk := range []string{"rust", "typescript", "csharp"} {
+		guide, err := os.ReadFile("../../../api/sdks/" + sdk + "/README.md")
+		require.NoError(t, err)
+		assert.Contains(t, string(guide), "**Check every key before you pass it to an object call.** The rules are in [Check keys](../README.md#check-keys).", sdk)
+	}
+}
+
+var (
+	markdownLink    = regexp.MustCompile(`\]\(([^()\s]+)\)`)
+	markdownHeading = regexp.MustCompile(`(?m)^#+ +(.+?) *$`)
+	notInAnchor     = regexp.MustCompile(`[^a-z0-9 _-]`)
+)
+
+// TestGuides_LinksResolve follows the relative links of the SDK pages, the
+// encryption guide and the specification to a file or directory, and to the heading a link
+// names.
+func TestGuides_LinksResolve(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	for _, page := range []string{
+		"api/sdks/README.md", "api/sdks/rust/README.md", "api/sdks/typescript/README.md", "api/sdks/csharp/README.md",
+		"docs/encryption/engineering.md", "docs/SPEC.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, page))
+		require.NoError(t, err)
+		for _, link := range markdownLink.FindAllStringSubmatch(string(raw), -1) {
+			if strings.Contains(link[1], "://") {
+				continue
+			}
+			target, anchor, _ := strings.Cut(link[1], "#")
+			path := filepath.Join(root, page)
+			if target != "" {
+				path = filepath.Join(filepath.Dir(path), target)
+			}
+			_, err := os.Stat(path)
+			if !assert.NoError(t, err, "%s links to %s", page, link[1]) || anchor == "" {
+				continue
+			}
+			text, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var anchors []string
+			for _, heading := range markdownHeading.FindAllStringSubmatch(string(text), -1) {
+				anchors = append(anchors, strings.ReplaceAll(notInAnchor.ReplaceAllString(strings.ToLower(heading[1]), ""), " ", "-"))
+			}
+			assert.Contains(t, anchors, anchor, "%s links to %s", page, link[1])
+		}
+	}
+}
+
+// policyRecorder is a gRPC server that keeps the last replication policy.
+type policyRecorder struct {
+	objstorepb.UnimplementedObjectStoreServer
+	last *objstorepb.ReplicationPolicy
+}
+
+func (r *policyRecorder) AddReplicationPolicy(_ context.Context, req *objstorepb.AddReplicationPolicyRequest) (*objstorepb.AddReplicationPolicyResponse, error) {
+	r.last = req.GetPolicy()
+	return &objstorepb.AddReplicationPolicyResponse{Success: true}, nil
+}
+
+// TestGuides_EncryptionKeyIDs adds a policy with key IDs in the ways the
+// encryption guide lists and looks for the IDs in the stored policy.
+func TestGuides_EncryptionKeyIDs(t *testing.T) {
+	const interval = 5 * time.Minute
+	encryption := &common.EncryptionPolicy{Source: &common.EncryptionConfig{Enabled: true, Provider: "custom", DefaultKey: "key-1"}}
+	add := func(config *client.Config) error {
+		remote, err := client.NewClient(config)
+		require.NoError(t, err)
+		defer func() { _ = remote.Close() }()
+		ctx := &cli.CommandContext{Client: remote}
+		return ctx.AddReplicationPolicyCommand("cli", "local", "s3", nil, nil, "", interval, "transparent", "", "key-1", "")
+	}
+
+	// The REST API stores the block. It refuses the policy of the CLI, which
+	// names the interval differently.
+	storage := NewMockStorageWithReplication()
+	router, _ := setupTestRouter(t, storage)
+	require.Equal(t, http.StatusCreated, postReplicationPolicyTo(t, storage, map[string]any{
+		"id": "api", "source_backend": "local", "destination_backend": "s3",
+		"check_interval_seconds": 300, "encryption": encryption,
+	}))
+	assert.Equal(t, encryption, storage.replicationMgr.policies["api"].Encryption)
+	server := httptest.NewServer(router)
+	defer server.Close()
+	require.ErrorContains(t, add(&client.Config{ServerURL: server.URL, Protocol: "rest"}), "CheckIntervalSeconds")
+	assert.NotContains(t, storage.replicationMgr.policies, "cli")
+
+	// The CLI sends the policy without the block over gRPC.
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	recorder := &policyRecorder{}
+	grpcServer := grpc.NewServer()
+	objstorepb.RegisterObjectStoreServer(grpcServer, recorder)
+	go func() { _ = grpcServer.Serve(listener) }()
+	defer grpcServer.Stop()
+	require.NoError(t, add(&client.Config{ServerURL: listener.Addr().String(), Protocol: "grpc"}))
+	require.Equal(t, "cli", recorder.last.GetId())
+	assert.Nil(t, recorder.last.GetEncryption())
+
+	// Over QUIC the CLI sends the policy as JSON, with the interval in
+	// nanoseconds where the server reads seconds.
+	handler, err := quic.NewHandler("", 1<<20, time.Minute, time.Minute, adapters.NewNoOpLogger(), adapters.NewNoOpAuthenticator(), nil, nil)
+	require.NoError(t, err)
+	body, err := json.Marshal(common.ReplicationPolicy{
+		ID: "quic", SourceBackend: "local", DestinationBackend: "s3", CheckInterval: interval, Encryption: encryption,
+	})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/replication/policies", bytes.NewReader(body)))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Equal(t, encryption, storage.replicationMgr.policies["quic"].Encryption)
+	assert.NotEqual(t, interval, storage.replicationMgr.policies["quic"].CheckInterval)
+
+	raw, err := os.ReadFile("../../../docs/encryption/engineering.md")
+	require.NoError(t, err)
+	guide := string(raw)
+	assert.Contains(t, guide, "| `objstore replication add` over `grpc` | Not stored: the CLI leaves out `--backend-key`, `--source-dek` and `--dest-dek` |")
+	assert.Contains(t, guide, "| `objstore replication add` over `rest` | Not stored: the server refuses the policy |")
+	assert.Contains(t, guide, "| `objstore replication add` over `quic` | Stored, in a policy with a wrong check interval |")
+	assert.Contains(t, guide, "To store the key IDs, send the policy to the [REST API](../replication/README.md#rest).")
+}
+
+// metadataKeeper leaves the caller's metadata as it is, as the cloud backends
+// do. The local backend writes the stored size into it.
+type metadataKeeper struct{ common.Storage }
+
+func (k metadataKeeper) PutWithMetadata(ctx context.Context, key string, data io.Reader, _ *common.Metadata) error {
+	return k.Storage.PutWithMetadata(ctx, key, data, nil)
+}
+
+// TestReplicationBytes_AreObjectSizes syncs an object of 11 bytes whose metadata
+// states 4, and looks at the sizes that the reply and the status count.
+func TestReplicationBytes_AreObjectSizes(t *testing.T) {
+	factory.RegisterStorage("metadata-keeper", func(settings map[string]string, creds common.Credentials) (common.Storage, error) {
+		storage := local.New()
+		return metadataKeeper{storage}, storage.Configure(settings, creds)
+	})
+	for destination, size := range map[string]string{"local": "11", "metadata-keeper": "4"} {
+		t.Run(destination, func(t *testing.T) {
+			sourcePath, copyPath := t.TempDir(), t.TempDir()
+			source := local.New()
+			require.NoError(t, source.Configure(map[string]string{"path": sourcePath}, common.Credentials{}))
+			require.NoError(t, source.PutWithContext(t.Context(), "a", strings.NewReader("data")))
+			require.NoError(t, os.WriteFile(filepath.Join(sourcePath, "a"), []byte("longer data"), 0o600))
+			manager, err := replication.NewPersistentReplicationManager(nil, filepath.Join(t.TempDir(), "policies.json"),
+				time.Hour, adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger(), replication.WithClientLocalBackends(true))
+			require.NoError(t, err)
+			require.NoError(t, manager.AddPolicy(common.ReplicationPolicy{
+				ID: "to-dr", SourceBackend: "local", SourceSettings: map[string]string{"path": sourcePath},
+				DestinationBackend: destination, DestinationSettings: map[string]string{"path": copyPath},
+				CheckInterval: time.Hour, ReplicationMode: common.ReplicationModeTransparent, Enabled: true,
+			}))
+			router, _ := setupTestRouter(t, &managedStorage{NewMockStorageWithReplication(), manager})
+			request := func(method, path, body string) string {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/replication/"+path, strings.NewReader(body)))
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				return w.Body.String()
+			}
+			assert.Contains(t, request(http.MethodPost, "trigger", `{"policy_id": "to-dr"}`), `"bytes_total":`+size+",")
+			assert.Contains(t, request(http.MethodGet, "status/to-dr", ""), `"total_bytes_synced":`+size+",")
+			copied, err := os.ReadFile(filepath.Join(copyPath, "a"))
+			require.NoError(t, err)
+			assert.Equal(t, "longer data", string(copied))
+		})
+	}
+
+	for schema, field := range map[string]string{
+		"SyncResultResponse":        "bytes_total",
+		"ReplicationStatusResponse": "total_bytes_synced",
+	} {
+		assert.Contains(t, openAPISchemaNamed(t, schema).Properties[field].Description,
+			"For a `local` or `memory` destination, the size is the number of bytes stored there. "+
+				"For any other destination, it is the size in the metadata of the source object. "+
+				"It is not a measure of the bytes transferred.", field)
+	}
 }
 
 // tagEncrypter stands for an authenticated cipher: its ciphertext is longer
