@@ -18,12 +18,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
@@ -61,6 +63,15 @@ type Buckets struct {
 	// bucketMu holds a lock per bucket name. It is held while the store of the
 	// bucket is looked up or opened, and while the bucket is deleted.
 	bucketMu keyLocks
+
+	// The scheduled pass over the buckets, see runLifecycle. Both are nil when
+	// the runLifecycle setting is off, and neither changes after NewBuckets.
+	lifecycleCancel context.CancelFunc // stops the pass
+	lifecycleDone   chan struct{}      // closed when its goroutine has ended
+
+	// lifecyclePassHook, when set, is called after each scheduled pass over
+	// the buckets. It lets tests observe a pass instead of sleeping for one.
+	lifecyclePassHook atomic.Pointer[func()]
 }
 
 // bucketStore is the one store of a bucket.
@@ -90,10 +101,18 @@ func (b *Buckets) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
 	b.stores = nil
 }
 
-// Close closes the stores of the buckets and the bucket root. A caller that
-// still uses such a store gets os.ErrClosed. It is safe to call Close more than
-// once. A later call of Bucket opens a new store, for another Close to close.
+// Close stops the scheduled lifecycle pass, waits until the one under way has
+// ended, and then closes the stores of the buckets and the bucket root. A caller
+// that still uses such a store gets os.ErrClosed. It is safe to call Close more
+// than once. A later call of Bucket opens a new store, for another Close to
+// close, and no pass runs in it. The pass waits for its current call of an
+// archive destination, so that may not call Close.
 func (b *Buckets) Close() {
+	if b.lifecycleCancel != nil {
+		b.lifecycleCancel()
+		<-b.lifecycleDone
+	}
+
 	b.storesMu.Lock()
 	stores := b.stores
 	b.stores = nil
@@ -113,7 +132,8 @@ func (b *Buckets) Close() {
 // NewBuckets returns a bucket manager for the settings. The bucketRoot
 // setting is required; the multipartExpiry setting and the settings that
 // configure a Local, other than path, runLifecycle and holdStore, apply to every
-// bucket. When the path
+// bucket. With runLifecycle "true" one scheduled pass every lifecycleInterval
+// applies the policies of each bucket, until Close. When the path
 // setting names a directory, that is the directory store beside the buckets.
 // A bucket root that overlaps it is an error, and nothing is created for it.
 // The same holds for a root that replaces the first one later.
@@ -123,6 +143,10 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 		return nil, common.ErrBucketRootNotSet
 	}
 	if _, err := multipart.ParseExpiry(settings); err != nil {
+		return nil, err
+	}
+	interval, err := parseLifecycleInterval(settings)
+	if err != nil {
 		return nil, err
 	}
 	store, err := holdStore(settings["path"])
@@ -136,7 +160,8 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	}
 	delete(child, settingBucketRoot)
 	delete(child, "path")
-	// The store of a bucket runs no background goroutine of its own.
+	// The store of a bucket runs no background goroutine of its own: one pass
+	// goes over all of them.
 	delete(child, "runLifecycle")
 	// It takes no hold on the bucket's directory either.
 	delete(child, settingHoldStore)
@@ -144,7 +169,60 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	if _, err := b.openDir(true); err != nil {
 		return nil, err
 	}
+	if settings["runLifecycle"] == "true" {
+		ctx, cancel := context.WithCancel(context.Background())
+		b.lifecycleCancel, b.lifecycleDone = cancel, make(chan struct{})
+		go func() {
+			defer close(b.lifecycleDone)
+			b.runLifecycle(ctx, interval)
+		}()
+	}
 	return b, nil
+}
+
+// runLifecycle runs a lifecycle pass over the buckets every interval until ctx
+// is done. One goroutine runs them all, so no two passes overlap.
+func (b *Buckets) runLifecycle(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			b.processLifecycle(ctx)
+			if hook := b.lifecyclePassHook.Load(); hook != nil {
+				(*hook)()
+			}
+		}
+	}
+}
+
+// processLifecycle runs one lifecycle pass in each bucket there is now, in the
+// order of their names and in the store that Bucket returns. A bucket that does
+// not open, for example because its policy file is damaged, is logged and left
+// out, and the pass goes on with the others.
+func (b *Buckets) processLifecycle(ctx context.Context) {
+	buckets, err := b.ListBuckets(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "lifecycle: listing the buckets failed, no policy was applied", "error", err)
+		}
+		return
+	}
+	for _, bucket := range buckets {
+		l, err := b.openBucket(ctx, bucket.Name)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case errors.Is(err, common.ErrBucketNotFound):
+			// Deleted since the buckets were listed.
+		case err != nil:
+			slog.ErrorContext(ctx, "lifecycle: bucket not opened, its policies were not applied", "bucket", bucket.Name, "error", err)
+		default:
+			l.processLifecycle(ctx)
+		}
+	}
 }
 
 // heldStore is the directory of the path setting as it was when the buckets
