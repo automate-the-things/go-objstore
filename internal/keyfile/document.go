@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/cipher"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -116,15 +117,20 @@ func (d *document) openFileKey(ctx context.Context, p Provider) (*keyseam.DataKe
 
 // seal returns the entry of an access key with secret sealed under aead.
 func seal(aead cipher.AEAD, version uint32, accessKeyID string, secret enclave.ByteAccess) (entry, error) {
+	// The gcm AEAD's NonceSize is 0: it draws the 96-bit nonce itself and puts
+	// it in front of the sealed secret.
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return entry{}, err
+	}
 	var sealed []byte
 	err := secret.WithBytes(func(b []byte) error {
-		sealed = aead.Seal(nil, nil, b, additionalData(version, accessKeyID))
+		sealed = aead.Seal(nil, nonce, b, additionalData(version, accessKeyID))
 		return nil
 	})
 	if err != nil {
 		return entry{}, err
 	}
-	// The gcm AEAD draws the nonce and puts it in front of the sealed secret.
 	return entry{
 		AccessKeyID: accessKeyID,
 		Nonce:       sealed[:nonceSize:nonceSize],
