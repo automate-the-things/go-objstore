@@ -419,12 +419,15 @@ impl UnixClient {
         if let Some(err) = policy.refusal() {
             return Err(err);
         }
-        let params = serde_json::json!({
+        let mut params = serde_json::json!({
             "id": policy.id,
             "prefix": policy.prefix,
             "action": policy.action,
             "retention_seconds": policy.retention_seconds,
         });
+        if policy.keep_newest != 0 {
+            params["keep_newest"] = policy.keep_newest.into();
+        }
         self.call("add_policy", params).await?;
         Ok(())
     }
@@ -467,6 +470,7 @@ impl UnixClient {
                 destination_type: None,
                 destination_settings: HashMap::new(),
                 provider_only: v["provider_only"].as_bool().unwrap_or(false),
+                keep_newest: LifecyclePolicy::listed_keep_newest(&v),
             })
             .collect())
     }
@@ -911,6 +915,7 @@ mod tests {
                 destination_type: None,
                 destination_settings: HashMap::new(),
                 provider_only: false,
+                keep_newest: 0,
             })
             .await
             .unwrap();
@@ -1160,6 +1165,7 @@ mod tests {
                 destination_type: None,
                 destination_settings: HashMap::new(),
                 provider_only: false,
+                keep_newest: 0,
             })
             .await
             .unwrap();
@@ -1216,6 +1222,33 @@ mod tests {
         let requests = server.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1]["params"]["id"], "plain");
+    }
+
+    // A client lists and sends the count, leaves a zero out, and refuses a
+    // negative count before a request is sent.
+    #[tokio::test]
+    async fn unix_keep_newest_round_trip() {
+        let server = spawn_mock_server(make_result(serde_json::json!([
+                { "id": "sets", "prefix": "backups/", "retention_seconds": 86400, "action": "delete", "keep_newest": 3 },
+                { "id": "plain", "prefix": "tmp/", "retention_seconds": 86400, "action": "delete" }
+        ])));
+        let client = UnixClient::new(&server.path).unwrap();
+        let policies = client.get_policies(None).await.unwrap();
+        let counts: Vec<i32> = policies.iter().map(|p| p.keep_newest).collect();
+        assert_eq!(counts, [3, 0]);
+        let mut bad = policies[0].clone();
+        bad.keep_newest = -1;
+        let err = client.add_policy(bad).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(m) if m.contains("keep_newest")));
+        for policy in policies {
+            client.add_policy(policy).await.unwrap();
+        }
+
+        // One list and two adds: the refused policy was never sent.
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1]["params"]["keep_newest"], 3);
+        assert!(requests[2]["params"].get("keep_newest").is_none());
     }
 
     #[tokio::test]

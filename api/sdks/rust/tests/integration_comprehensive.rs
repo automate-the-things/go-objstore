@@ -483,6 +483,7 @@ async fn test_add_policy(
         destination_type: None,
         destination_settings: HashMap::new(),
         provider_only: false,
+        keep_newest: 0,
     };
 
     client.add_policy(policy).await?;
@@ -515,6 +516,7 @@ async fn test_get_policies(
                 destination_type: None,
                 destination_settings: HashMap::new(),
                 provider_only: false,
+                keep_newest: 0,
             })
             .await?;
     }
@@ -552,6 +554,7 @@ async fn test_remove_policy(
             destination_type: None,
             destination_settings: HashMap::new(),
             provider_only: false,
+            keep_newest: 0,
         })
         .await?;
 
@@ -591,6 +594,7 @@ async fn test_apply_policies(
             destination_type: None,
             destination_settings: HashMap::new(),
             provider_only: false,
+            keep_newest: 0,
         })
         .await?;
 

@@ -73,6 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         destination_type: None,
         destination_settings: HashMap::new(),
         provider_only: false,
+        keep_newest: 0,
     };
 
     client.add_policy(policy).await?;
