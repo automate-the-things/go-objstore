@@ -53,7 +53,7 @@ func (s *waitingStore) Held(ctx context.Context) ([]policyrev.Held[common.Lifecy
 	}
 }
 
-func (s *waitingStore) WhileHeld(context.Context, []policyrev.Held[common.LifecyclePolicy], func()) (bool, error) {
+func (s *waitingStore) WhileHeld(context.Context, []policyrev.Held[common.LifecyclePolicy], func([]policyrev.Held[common.LifecyclePolicy])) (bool, error) {
 	return false, errLockHeld
 }
 

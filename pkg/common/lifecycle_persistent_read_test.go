@@ -93,7 +93,7 @@ func TestPersistentHolder_BlockedFileEndsAtTheLimit(t *testing.T) {
 				if _, err := holder.Held(t.Context()); !errors.Is(err, ErrUnavailable) {
 					t.Errorf("attempt %d: Held() = %v, want ErrUnavailable", i, err)
 				}
-				held, err := holder.WhileHeld(t.Context(), want, func() { removed.Add(1) })
+				held, err := holder.WhileHeld(t.Context(), want, func([]policyrev.Held[LifecyclePolicy]) { removed.Add(1) })
 				if held || !errors.Is(err, ErrUnavailable) {
 					t.Errorf("attempt %d: WhileHeld() = %t, %v, want ErrUnavailable", i, held, err)
 				}
@@ -105,7 +105,7 @@ func TestPersistentHolder_BlockedFileEndsAtTheLimit(t *testing.T) {
 			fs.blocked.Store(false)
 			close(fs.release)
 			policyLockWait = time.Minute
-			held, err := holder.WhileHeld(t.Context(), want, func() {
+			held, err := holder.WhileHeld(t.Context(), want, func([]policyrev.Held[LifecyclePolicy]) {
 				removed.Add(1)
 				if locks := fs.locked.Load(); locks != 1 {
 					t.Errorf("%d locks are held during the removal, want 1", locks)
@@ -131,7 +131,7 @@ func TestPersistentHolder_LateReadAuthorizesNothing(t *testing.T) {
 	fs := &cancelingPolicyFS{mockFileSystem: newMockFileSystem(), cancel: func() {}}
 	manager := mustManager(t, fs)
 	fs.cancel = cancel
-	held, err := policyrev.Of[LifecyclePolicy](manager).WhileHeld(ctx, nil, func() {
+	held, err := policyrev.Of[LifecyclePolicy](manager).WhileHeld(ctx, nil, func([]policyrev.Held[LifecyclePolicy]) {
 		t.Error("the removal ran after the end of the context")
 	})
 	if held || !errors.Is(err, context.Canceled) {

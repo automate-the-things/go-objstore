@@ -83,7 +83,7 @@ func TestPersistentHolder_WaitIsBounded(t *testing.T) {
 			lm := mustManager(t, &lockingFS{mockFileSystem: newMockFileSystem(), locks: locks})
 			holder := policyrev.Of[LifecyclePolicy](lm)
 			unlock := lock(lm, locks)
-			if _, err := holder.WhileHeld(t.Context(), nil, func() { t.Error("acted without the lock") }); !errors.Is(err, ErrUnavailable) {
+			if _, err := holder.WhileHeld(t.Context(), nil, func([]policyrev.Held[LifecyclePolicy]) { t.Error("acted without the lock") }); !errors.Is(err, ErrUnavailable) {
 				t.Errorf("WhileHeld() = %v, want ErrUnavailable", err)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
@@ -93,7 +93,7 @@ func TestPersistentHolder_WaitIsBounded(t *testing.T) {
 			}
 			unlock()
 			// The lock an ended wait still got is free again.
-			if held, err := holder.WhileHeld(t.Context(), nil, func() {}); err != nil || !held {
+			if held, err := holder.WhileHeld(t.Context(), nil, func([]policyrev.Held[LifecyclePolicy]) {}); err != nil || !held {
 				t.Errorf("WhileHeld() after the unlock = %v, %v", held, err)
 			}
 		})

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -65,6 +66,80 @@ func putDays(t *testing.T, m *Memory, days int, keys ...string) {
 			t.Fatal(err)
 		}
 		m.objects[key].metadata.LastModified = time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+	}
+}
+
+// TestProcess_HoldsPoliciesThroughRemoval: a count raised while the pass waits
+// for the objects takes effect after the pass. AddPolicy does not return before
+// the sets selected by the old count are gone.
+func TestProcess_HoldsPoliciesThroughRemoval(t *testing.T) {
+	m, ok := New().(*Memory)
+	if !ok {
+		t.Fatal("New() is not a *Memory")
+	}
+	lm := NewLifecycleManager()
+	if err := lm.AddPolicy(keepPolicy("keep", "db/", 1)); err != nil {
+		t.Fatal(err)
+	}
+	putDays(t, m, 9, "db/1/a", "db/1/_COMPLETE")
+	putDays(t, m, 8, "db/2/a", "db/2/_COMPLETE")
+
+	m.mu.Lock()
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		lm.Process(m)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for lm.mutex.TryLock() {
+		lm.mutex.Unlock()
+		if time.Now().After(deadline) {
+			m.mu.Unlock()
+			t.Fatal("the pass waits for the objects without holding the policies")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	raised := make(chan []string, 1)
+	go func() {
+		if err := lm.AddPolicy(keepPolicy("keep", "db/", 2)); err != nil {
+			t.Error(err)
+		}
+		keys, err := m.List("")
+		if err != nil {
+			t.Error(err)
+		}
+		raised <- keys
+	}()
+	m.mu.Unlock()
+	if got := <-raised; len(got) != 2 {
+		t.Errorf("objects left when AddPolicy returned: %q, want the newest set only", got)
+	}
+	<-passed
+}
+
+// TestDeleteIfUnmodified_PolicyAddedDuringPass: a pass that began with an
+// age-only policy leaves the sets of a keep-newest policy added since.
+func TestDeleteIfUnmodified_PolicyAddedDuringPass(t *testing.T) {
+	m, ok := New().(*Memory)
+	if !ok {
+		t.Fatal("New() is not a *Memory")
+	}
+	if err := m.AddPolicy(common.LifecyclePolicy{ID: "age", Retention: time.Hour, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+	putDays(t, m, 9, "db/1/a", "db/1/_COMPLETE", "elsewhere")
+	rules, err := lifecycle.ReadRules(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AddPolicy(keepPolicy("keep", "db/", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lifecycle.Apply(t.Context(), m, rules, lifecycle.Options{}); err != nil {
+		t.Error(err)
+	}
+	if got, want := slices.Sorted(maps.Keys(m.objects)), []string{"db/1/_COMPLETE", "db/1/a"}; !slices.Equal(got, want) {
+		t.Errorf("objects left: %q, want %q", got, want)
 	}
 }
 

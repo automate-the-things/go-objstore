@@ -60,7 +60,7 @@ func (s *revisionStore) Held(context.Context) ([]Held, error) {
 	return held, nil
 }
 
-func (s *revisionStore) WhileHeld(context.Context, []Held, func()) (bool, error) {
+func (s *revisionStore) WhileHeld(context.Context, []Held, func([]Held)) (bool, error) {
 	return false, errors.New("not called by a pass")
 }
 

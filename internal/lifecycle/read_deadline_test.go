@@ -51,7 +51,7 @@ func stall(ctx context.Context, slow bool) error {
 
 func (s *stalledStore) Held(ctx context.Context) ([]Held, error) { return nil, stall(ctx, s.revisions) }
 
-func (s *stalledStore) WhileHeld(context.Context, []Held, func()) (bool, error) {
+func (s *stalledStore) WhileHeld(context.Context, []Held, func([]Held)) (bool, error) {
 	return false, errors.New("not called for a read")
 }
 

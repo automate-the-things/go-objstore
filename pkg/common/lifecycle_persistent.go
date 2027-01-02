@@ -602,7 +602,7 @@ func (h persistentHolder) Held(ctx context.Context) (policies []policyrev.Held[L
 
 // WhileHeld implements policyrev.Holder. A call of AddPolicy or RemovePolicy
 // waits for act, here and, on a policyLockFileSystem, in every other process.
-func (h persistentHolder) WhileHeld(ctx context.Context, want []policyrev.Held[LifecyclePolicy], act func()) (all bool, err error) {
+func (h persistentHolder) WhileHeld(ctx context.Context, want []policyrev.Held[LifecyclePolicy], act func(now []policyrev.Held[LifecyclePolicy])) (all bool, err error) {
 	err = h.locked(ctx, func(held []heldPolicy) {
 		for i := range want {
 			if _, ok := policyrev.Match(held, &want[i], (*LifecyclePolicy).sameRule); !ok {
@@ -610,7 +610,7 @@ func (h persistentHolder) WhileHeld(ctx context.Context, want []policyrev.Held[L
 			}
 		}
 		all = true
-		act()
+		act(held)
 	})
 	return all, err
 }

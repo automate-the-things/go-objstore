@@ -167,7 +167,7 @@ func TestPersistentHolder_AttemptsTakeTurns(t *testing.T) {
 				ctx, cancel = context.WithTimeout(t.Context(), time.Duration(i)*50*time.Microsecond)
 			}
 			defer cancel()
-			held, err := holder.WhileHeld(ctx, nil, func() {
+			held, err := holder.WhileHeld(ctx, nil, func([]policyrev.Held[LifecyclePolicy]) {
 				if !acting.TryLock() {
 					t.Error("two attempts act at the same time")
 					return

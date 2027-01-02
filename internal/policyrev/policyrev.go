@@ -39,9 +39,11 @@ type Holder[P any] interface {
 	// Held returns the policies with their revisions.
 	Held(ctx context.Context) ([]Held[P], error)
 	// WhileHeld calls act if every one of want is still held at its revision,
-	// and reports whether it did. No policy changes until act has returned, so
-	// act must not call the holder. An error means that act was not called.
-	WhileHeld(ctx context.Context, want []Held[P], act func()) (held bool, err error)
+	// and reports whether it did. act gets all the policies held then, for a
+	// rule that came after want was read. No policy changes until act has
+	// returned, so act must not call the holder. An error means that act was
+	// not called.
+	WhileHeld(ctx context.Context, want []Held[P], act func(now []Held[P])) (held bool, err error)
 }
 
 var (

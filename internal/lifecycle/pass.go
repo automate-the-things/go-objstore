@@ -478,7 +478,7 @@ func (p *pass) runWithSets(ctx context.Context, policies []common.LifecyclePolic
 	var entries []keepnewest.Entry
 	var unknown error
 	blocked := make(map[string]bool) // by rule ID
-	err := p.eachPage(ctx, func(page *common.ListResult) error {
+	err := p.eachPage(forListing(ctx, held), func(page *common.ListResult) error {
 		var outside []*common.ObjectInfo // of every set
 		for _, obj := range page.Objects {
 			if obj == nil {
@@ -512,30 +512,41 @@ func (p *pass) runWithSets(ctx context.Context, policies []common.LifecyclePolic
 	rules = slices.DeleteFunc(rules, func(rule keepnewest.Rule) bool { return blocked[rule.ID] })
 	for _, set := range ExpiredSets(ctx, entries, rules, now) {
 		at := slices.IndexFunc(policies, func(policy common.LifecyclePolicy) bool { return policy.ID == set.RuleID })
-		if err := p.removeSet(ctx, &policies[at], set); err != nil {
+		if err := p.removeSet(ctx, &policies[at], &set); err != nil {
 			return err
 		}
 	}
 	return errors.Join(ctx.Err(), unknown)
 }
 
-// removeSet removes the objects of an expired set in their order, up to the
-// first that stays. The error it returns stops the pass.
-func (p *pass) removeSet(ctx context.Context, policy *common.LifecyclePolicy, set keepnewest.Set) error {
-	for _, object := range set.Objects {
-		gone, err := p.step(ctx, &action{key: object.Key, policy: policy, seen: common.Metadata{LastModified: object.Modified}})
-		if err != nil {
-			return err
-		}
-		if !gone {
-			if !p.ended[policy.ID] {
-				slog.WarnContext(ctx, "The rest of an expired backup set stays, an object of it was not removed",
-					slog.String("policy_id", policy.ID), slog.String("key", object.Key))
-			}
-			return nil
+// removeSet removes the objects of an expired set as RemoveSet describes. The
+// error it returns stops the pass.
+func (p *pass) removeSet(ctx context.Context, policy *common.LifecyclePolicy, set *keepnewest.Set) error {
+	stays := func(key, reason string) {
+		if !p.ended[policy.ID] {
+			slog.WarnContext(ctx, "The rest of an expired backup set stays, "+reason,
+				slog.String("policy_id", policy.ID), slog.String("key", key))
 		}
 	}
-	return nil
+	err := RemoveSet(set, func(object keepnewest.Entry, guard SetGuard) (bool, error) {
+		gone, err := p.step(WithSetGuard(ctx, guard),
+			&action{key: object.Key, policy: policy, seen: common.Metadata{LastModified: object.Modified}})
+		if err == nil && !gone {
+			stays(object.Key, "an object of it was not removed")
+		}
+		return gone, err
+	}, func(key string) (time.Time, error) {
+		metadata, err := p.storage.GetMetadata(ctx, key)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return metadata.LastModified, nil
+	})
+	if errors.Is(err, ErrSetMarked) {
+		stays(set.Marker, "its marker was written")
+		return nil
+	}
+	return err
 }
 
 // action is an object a policy is due to act on. It keeps the revision the
@@ -698,6 +709,11 @@ func (p *pass) step(ctx context.Context, a *action) (gone bool, err error) {
 		if policy.Action == "archive" && p.revisions.holder == nil && AuthorizedBy(actCtx).Revision == "" {
 			p.unverified = append(p.unverified, a.policy.ID)
 		}
+	case errors.Is(err, ErrSetMarked):
+		return false, err
+	case errors.Is(err, ErrProtected):
+		slog.WarnContext(ctx, "Object not removed, a keep-newest policy added since the pass began holds it",
+			slog.String("policy_id", a.policy.ID), slog.String("key", a.key))
 	case errors.Is(err, ErrPolicyUnread):
 		return false, fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
 	case errors.Is(err, errNoAction), errors.Is(err, common.ErrObjectChanged):

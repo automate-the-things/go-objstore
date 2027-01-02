@@ -64,7 +64,7 @@ func (s *lockedStore) Held(ctx context.Context) ([]Held, error) {
 	return s.held, s.err
 }
 
-func (s *lockedStore) WhileHeld(context.Context, []Held, func()) (bool, error) {
+func (s *lockedStore) WhileHeld(context.Context, []Held, func([]Held)) (bool, error) {
 	return false, errors.New("not called for a read")
 }
 
