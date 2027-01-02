@@ -245,7 +245,78 @@ func TestPutIfAbsentHeaderIsSigned(t *testing.T) {
 	}
 }
 
-// optionsS3 records the request options of each put.
+// TestPutIfAbsentThroughManager checks that the store of a bucket keeps the
+// statement its manager was made with.
+func TestPutIfAbsentThroughManager(t *testing.T) {
+	managedStore := func(t *testing.T, srv *objectServer, extra map[string]string) common.ConditionalPutter {
+		t.Helper()
+		settings := map[string]string{"region": "us-east-1", "endpoint": srv.url, "forcePathStyle": "true"}
+		maps.Copy(settings, extra)
+		manager, err := NewManager(settings, common.Credentials{Key: credHandle(t, "AKIDEXAMPLE"), Secret: credHandle(t, "example-secret-access-key")})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		store, err := manager.Bucket(context.Background(), createBucket)
+		if err != nil {
+			t.Fatalf("Bucket: %v", err)
+		}
+		creator, ok := store.(common.ConditionalPutter)
+		if !ok {
+			t.Fatalf("%T has no atomic create", store)
+		}
+		return creator
+	}
+	puts := func(srv *objectServer) []objectRequest {
+		return slices.DeleteFunc(srv.requests(), func(r objectRequest) bool { return r.method != http.MethodPut })
+	}
+
+	t.Run("Stated", func(t *testing.T) {
+		srv := newObjectServer(t)
+		store := managedStore(t, srv, map[string]string{ConditionalPutSetting: "true"})
+		if err := store.PutIfAbsent(context.Background(), "key", strings.NewReader("body"), nil); err != nil {
+			t.Fatalf("PutIfAbsent: %v", err)
+		}
+		if got := puts(srv); len(got) != 1 || got[0].body != "body" || got[0].header.Get("If-None-Match") != "*" {
+			t.Errorf("puts = %+v, want one with the body and If-None-Match: *", got)
+		}
+		err := store.PutIfAbsent(context.Background(), "key", strings.NewReader("other"), nil)
+		if !errors.Is(err, common.ErrAlreadyExists) {
+			t.Errorf("second PutIfAbsent = %v, want %v", err, common.ErrAlreadyExists)
+		}
+	})
+
+	t.Run("Unstated", func(t *testing.T) {
+		srv := newObjectServer(t)
+		err := managedStore(t, srv, nil).PutIfAbsent(context.Background(), "key", conditionaltest.UnreadReader(t), nil)
+		if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), ConditionalPutSetting) {
+			t.Errorf("PutIfAbsent = %v, want %v and the name of the setting", err, common.ErrNotSupported)
+		}
+		if got := puts(srv); len(got) != 0 {
+			t.Errorf("the refused create sent %+v", got)
+		}
+	})
+
+	t.Run("NoEndpoint", func(t *testing.T) {
+		manager, err := NewManager(map[string]string{"region": "us-east-1"}, common.Credentials{})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		fake := &optionsS3{}
+		manager.svc = fake
+		store, err := manager.Bucket(context.Background(), createBucket)
+		if err != nil {
+			t.Fatalf("Bucket: %v", err)
+		}
+		if err := store.(common.ConditionalPutter).PutIfAbsent(context.Background(), "key", strings.NewReader("body"), nil); err != nil {
+			t.Fatalf("PutIfAbsent: %v", err)
+		}
+		if len(fake.puts) != 1 {
+			t.Errorf("PutObjectWithContext ran %d times, want once", len(fake.puts))
+		}
+	})
+}
+
+// optionsS3 records the request options of each put and has every bucket.
 type optionsS3 struct {
 	s3iface.S3API
 	puts [][]request.Option
@@ -254,6 +325,10 @@ type optionsS3 struct {
 func (o *optionsS3) PutObjectWithContext(_ aws.Context, _ *awss3.PutObjectInput, opts ...request.Option) (*awss3.PutObjectOutput, error) {
 	o.puts = append(o.puts, opts)
 	return &awss3.PutObjectOutput{}, nil
+}
+
+func (*optionsS3) HeadBucketWithContext(aws.Context, *awss3.HeadBucketInput, ...request.Option) (*awss3.HeadBucketOutput, error) {
+	return &awss3.HeadBucketOutput{}, nil
 }
 
 func TestPutIfAbsentNoEndpointNeedsNoStatement(t *testing.T) {
