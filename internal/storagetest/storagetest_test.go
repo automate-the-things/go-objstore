@@ -99,35 +99,40 @@ func TestCheckArchive(t *testing.T) {
 	if err := storagetest.CheckArchive(memory.New()); err != nil {
 		t.Errorf("memory: %v", err)
 	}
-	for name, archive := range map[string]func(common.Storage, string, common.Archiver) error{
-		"no copy": func(common.Storage, string, common.Archiver) error { return nil },
-		"source deleted": func(s common.Storage, key string, dst common.Archiver) error {
+	type archiveFunc func(common.Storage, string, common.Archiver) error
+	for name, tc := range map[string]struct {
+		want    error
+		archive archiveFunc
+	}{
+		"no copy": {storagetest.ErrArchiveCopy, func(common.Storage, string, common.Archiver) error { return nil }},
+		"source deleted": {storagetest.ErrArchiveSource, func(s common.Storage, key string, dst common.Archiver) error {
 			if err := s.Archive(key, dst); err != nil {
 				return err
 			}
 			return s.Delete(key)
-		},
-		"source changed": func(s common.Storage, key string, dst common.Archiver) error {
+		}},
+		"source changed": {storagetest.ErrArchiveSource, func(s common.Storage, key string, dst common.Archiver) error {
 			if err := s.Archive(key, dst); err != nil {
 				return err
 			}
 			return s.Put(key, strings.NewReader("stub"))
-		},
-		"other key": func(s common.Storage, key string, dst common.Archiver) error {
+		}},
+		"other key": {storagetest.ErrArchiveCopy, func(s common.Storage, key string, dst common.Archiver) error {
 			r, err := s.Get(key)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = r.Close() }()
 			return dst.Put("other/"+key, r)
-		},
-		"other bytes": func(_ common.Storage, key string, dst common.Archiver) error {
+		}},
+		"other bytes": {storagetest.ErrArchiveCopy, func(_ common.Storage, key string, dst common.Archiver) error {
 			return dst.Put(key, strings.NewReader("x"))
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := storagetest.CheckArchive(brokenArchive{memory.New(), archive}); err == nil {
-				t.Error("CheckArchive accepted the provider")
+			err := storagetest.CheckArchive(brokenArchive{memory.New(), tc.archive})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("CheckArchive = %v, want %v", err, tc.want)
 			}
 		})
 	}

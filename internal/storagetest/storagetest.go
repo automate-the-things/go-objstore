@@ -92,6 +92,14 @@ func sorted(keys []string) []string {
 }
 
 // Run runs the Storage contract tests, each on a fresh store.
+var (
+	// ErrArchiveCopy reports that the destination of Archive did not receive
+	// exactly one copy with the key and the bytes of the source.
+	ErrArchiveCopy = errors.New("archive: wrong copy at the destination")
+	// ErrArchiveSource reports that Archive did not keep the source.
+	ErrArchiveSource = errors.New("archive: source not kept")
+)
+
 // archived is one Put a recordingArchiver received.
 type archived struct {
 	key, content string
@@ -124,19 +132,19 @@ func CheckArchive(s common.Storage) error {
 		return fmt.Errorf("archive: %w", err)
 	}
 	if want := []archived{{key: key, content: content}}; !reflect.DeepEqual(dst.puts, want) {
-		return fmt.Errorf("the destination received %q, want %q", dst.puts, want)
+		return fmt.Errorf("%w: received %q, want %q", ErrArchiveCopy, dst.puts, want)
 	}
 	r, err := s.Get(key)
 	if err != nil {
-		return fmt.Errorf("get the source after archive: %w", err)
+		return fmt.Errorf("%w: get: %w", ErrArchiveSource, err)
 	}
 	defer func() { _ = r.Close() }()
 	b, err := io.ReadAll(r)
 	if err != nil {
-		return fmt.Errorf("read the source after archive: %w", err)
+		return fmt.Errorf("%w: read: %w", ErrArchiveSource, err)
 	}
 	if string(b) != content {
-		return fmt.Errorf("source after archive = %q, want %q", b, content)
+		return fmt.Errorf("%w: content = %q, want %q", ErrArchiveSource, b, content)
 	}
 	return nil
 }
