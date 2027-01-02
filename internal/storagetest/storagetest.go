@@ -226,12 +226,18 @@ func Run(t *testing.T, newStorage StoreFactory) {
 
 	t.Run("update metadata replaces custom", func(t *testing.T) {
 		s := newStorage(t)
-		md := &common.Metadata{ContentType: "text/plain", Custom: map[string]string{"old": "1"}}
-		noErr(t, s.PutWithMetadata(ctx, "u", strings.NewReader("body"), md), "PutWithMetadata")
-		upd := &common.Metadata{ContentType: "text/plain", Custom: map[string]string{"new": "2"}}
-		noErr(t, s.UpdateMetadata(ctx, "u", upd), "UpdateMetadata")
+		noErr(t, s.Put("u", strings.NewReader("body")), "Put")
+		// The old pair must be stored before the update that replaces it, or a
+		// backend that merges would pass.
+		old := &common.Metadata{ContentType: "text/plain", Custom: map[string]string{"old": "1"}}
+		noErr(t, s.UpdateMetadata(ctx, "u", old), "UpdateMetadata old")
 		got, err := s.GetMetadata(ctx, "u")
-		noErr(t, err, "GetMetadata")
+		noErr(t, err, "GetMetadata old")
+		equal(t, got.Custom, map[string]string{"old": "1"}, "Custom before update")
+		upd := &common.Metadata{ContentType: "text/plain", Custom: map[string]string{"new": "2"}}
+		noErr(t, s.UpdateMetadata(ctx, "u", upd), "UpdateMetadata new")
+		got, err = s.GetMetadata(ctx, "u")
+		noErr(t, err, "GetMetadata new")
 		equal(t, got.Custom, map[string]string{"new": "2"}, "Custom after update")
 		r, err := s.Get("u")
 		equal(t, read(t, r, err), "body", "content after update")
