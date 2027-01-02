@@ -594,7 +594,7 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 		wantStatusCode int
 		wantProcessed  int
 		wantMessage    string
-		wantNamed      string // policy ID the error message holds
+		wantError      string // text the error message holds
 		wantKept       string // key that is still in the store
 	}{
 		{
@@ -670,9 +670,9 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 					metadata: nil, // no metadata
 				},
 			},
-			wantStatusCode: http.StatusOK,
-			wantProcessed:  0,
-			wantMessage:    "Lifecycle policies applied successfully",
+			wantStatusCode: http.StatusNotImplemented,
+			wantError:      "left these objects alone: 1",
+			wantKept:       "no-meta.txt",
 		},
 		{
 			name: "archive without destination is named",
@@ -694,7 +694,7 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 				},
 			},
 			wantStatusCode: http.StatusNotImplemented,
-			wantNamed:      "archive-no-dest",
+			wantError:      `"archive-no-dest"`,
 			wantKept:       "file.txt",
 		},
 		{
@@ -757,13 +757,13 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 				}
 			}
 
-			if tt.wantNamed != "" {
+			if tt.wantError != "" {
 				var response ErrorResponse
 				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 					t.Fatalf("Failed to unmarshal response: %v", err)
 				}
-				if !strings.Contains(response.Message, `"`+tt.wantNamed+`"`) {
-					t.Errorf("ApplyPolicies() message = %q, does not name policy %q", response.Message, tt.wantNamed)
+				if !strings.Contains(response.Message, tt.wantError) {
+					t.Errorf("ApplyPolicies() message = %q, does not hold %q", response.Message, tt.wantError)
 				}
 			}
 			if tt.wantKept != "" {

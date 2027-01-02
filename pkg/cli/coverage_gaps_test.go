@@ -557,8 +557,9 @@ func TestApplyLocalPolicies_ArchiveDestinationNil(t *testing.T) {
 }
 
 func TestApplyLocalPolicies_ObjectWithNilMetadata(t *testing.T) {
-	// Objects with nil metadata must be skipped without error. metadataStorage
-	// returns nil Metadata for keys that have no entry in the metadata map.
+	// An object listed without a modification time is left alone and counted in
+	// the error at the end of the pass. metadataStorage returns nil Metadata for
+	// keys that have no entry in the metadata map.
 	st := newMetadataStorage()
 	st.data["test/noMeta.txt"] = []byte("x")
 	// Deliberately do not set st.metadata["test/noMeta.txt"]
@@ -573,8 +574,12 @@ func TestApplyLocalPolicies_ObjectWithNilMetadata(t *testing.T) {
 			Action:    "delete",
 		},
 	}
-	if err := cmdCtx.applyPolicies(policies); err != nil {
-		t.Errorf("applyLocalPolicies with nil metadata failed: %v", err)
+	err := cmdCtx.applyPolicies(policies)
+	if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), "left these objects alone: 1") {
+		t.Errorf("applyPolicies with nil metadata = %v, want ErrNotSupported with a count of 1", err)
+	}
+	if _, exists := st.data["test/noMeta.txt"]; !exists {
+		t.Error("an object without a modification time was deleted")
 	}
 }
 

@@ -1365,16 +1365,14 @@ func TestHandleApplyPoliciesNilMetadataInListResult(t *testing.T) {
 	handler := NewHandler("", &mockLogger{}, nil, nil)
 
 	resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodApplyPolicies, ID: 1})
-	if resp.Error != nil {
-		t.Fatalf("unexpected error: %+v", resp.Error)
+	if resp.Error == nil {
+		t.Fatalf("result = %+v, want an error", resp.Result)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
-	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+	if resp.Error.Code != ErrCodeUnimplemented || !strings.Contains(resp.Error.Message, "left these objects alone: 1") {
+		t.Errorf("error = %+v, want code %d with a count of 1", resp.Error, ErrCodeUnimplemented)
 	}
-	// nil metadata → skipped, so 0 objects processed.
-	if result.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 processed (nil metadata), got %d", result.ObjectsProcessed)
+	if _, exists := storage.objects["logs/no-meta.txt"]; !exists {
+		t.Error("an object without a modification time was deleted")
 	}
 }
 

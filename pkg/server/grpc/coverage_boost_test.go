@@ -1256,7 +1256,7 @@ type nilMetadataListStorage struct {
 func (s *nilMetadataListStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	return &common.ListResult{
 		Objects: []*common.ObjectInfo{
-			{Key: "orphan.txt", Metadata: nil}, // nil metadata — should be skipped
+			{Key: "orphan.txt", Metadata: nil}, // no time, so it is left alone
 		},
 	}, nil
 }
@@ -1268,6 +1268,7 @@ func TestApplyPolicies_ObjectWithNilMetadataSkipped(t *testing.T) {
 		Action:    "delete",
 		Retention: time.Millisecond,
 	})
+	base.data["orphan.txt"] = []byte("data")
 	storage := &nilMetadataListStorage{mockLifecycleStorage: base}
 
 	server, err := newTestServer(t, storage)
@@ -1275,12 +1276,12 @@ func TestApplyPolicies_ObjectWithNilMetadataSkipped(t *testing.T) {
 		t.Fatalf("NewServer failed: %v", err)
 	}
 
-	resp, err := server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
-	if err != nil {
-		t.Fatalf("ApplyPolicies failed: %v", err)
+	_, err = server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
+	if status.Code(err) != codes.Unimplemented || !strings.Contains(status.Convert(err).Message(), "left these objects alone: 1") {
+		t.Errorf("ApplyPolicies = %v, want Unimplemented with a count of 1", err)
 	}
-	if resp.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 processed (nil metadata), got %d", resp.ObjectsProcessed)
+	if _, exists := base.data["orphan.txt"]; !exists {
+		t.Error("an object without a modification time was deleted")
 	}
 }
 
