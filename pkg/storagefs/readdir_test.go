@@ -690,10 +690,10 @@ func TestReaddir_PageErrors(t *testing.T) {
 		}, errPage, 2},
 		{"token repeats", func(int, *common.ListOptions) (*common.ListResult, error) {
 			return page("t1"), nil
-		}, ErrListingStalled, 2},
+		}, errListingStalled, 2},
 		{"token is empty", func(int, *common.ListOptions) (*common.ListResult, error) {
 			return page(""), nil
-		}, ErrListingStalled, 1},
+		}, errListingStalled, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
