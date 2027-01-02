@@ -1020,7 +1020,8 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 // lastModified, checking and deleting under the key's lock and the exclusive
 // store lock, so a PUT or metadata update cannot land in between, from this
 // process or another. When a lifecycle pass calls it, the object goes only while
-// the policy the pass acts for is held; see heldPolicy and whileHeld. On a
+// the policy the pass acts for is held; see heldPolicy and whileHeld. A pass over
+// a wrapper with policies of its own asks that first, see lifecycle.StillGiven. On a
 // platform without the store lock it deletes nothing and returns an error that
 // wraps common.ErrNotSupported. It implements common.ConditionalDeleter.
 func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
@@ -1028,6 +1029,10 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The wrapper may read its policies from this store, so no lock is held.
+	if err := lifecycle.StillGiven(ctx, l); err != nil {
 		return err
 	}
 	unlock, err := l.keyMu.lockCtx(ctx, key)
