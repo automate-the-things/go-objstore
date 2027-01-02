@@ -68,7 +68,7 @@ func (s *S3) GetRange(ctx context.Context, key string, r common.ByteRange) (*com
 	res, err := rangeResult(out, r)
 	if err != nil {
 		_ = out.Body.Close()
-		if emptyObject(out) {
+		if noBytes(out) {
 			return nil, s.rangeNotSatisfiable(ctx, key, r)
 		}
 		return nil, err
@@ -138,10 +138,11 @@ func isRangeNotSatisfiable(err error) bool {
 	return errors.As(err, &rf) && rf.StatusCode() == http.StatusRequestedRangeNotSatisfiable
 }
 
-// emptyObject reports whether out is a whole object of no bytes: an endpoint
-// may answer a range of an empty object with it in place of a 416.
-func emptyObject(out *s3.GetObjectOutput) bool {
-	return aws.StringValue(out.ContentRange) == "" && out.ContentLength != nil && *out.ContentLength == 0
+// noBytes reports whether out carries no byte. A range that can be satisfied
+// holds at least one, so the object is empty: an endpoint may answer a range of
+// an empty object with a 200 or a 206 in place of a 416.
+func noBytes(out *s3.GetObjectOutput) bool {
+	return out.ContentLength != nil && *out.ContentLength == 0
 }
 
 // rangeNotSatisfiable returns the error for a range the service could not
