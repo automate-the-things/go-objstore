@@ -664,10 +664,11 @@ func (l *Local) publishNew(ctx context.Context, root *os.Root, key, staged strin
 // attempt once ctx is done.
 func (l *Local) linkNew(ctx context.Context, root *os.Root, key, staged, name string) error {
 	for attempt := 1; ; attempt++ {
-		if err := ctx.Err(); err != nil {
+		if err := l.checkWriteName(root, name); err != nil {
 			return err
 		}
-		if err := l.checkWriteName(root, name); err != nil {
+		// Last, so that a context that ends during the lookup stops the link.
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		err := l.link(root, staged, name)
