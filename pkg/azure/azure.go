@@ -536,12 +536,7 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 		}
 	}
 
-	// Convert retention duration to days (minimum 1 day)
-	days := float64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
-	}
-	daysAfterModification := float32(days)
+	daysAfterModification := ruleDays(policy.Retention)
 
 	// Create new lifecycle rule
 	enabled := true
@@ -870,8 +865,15 @@ func ruleScope(filters *armstorage.ManagementPolicyFilter, containerPrefix strin
 	return prefix, reaches, whole && blockOnly && reflect.ValueOf(rest).IsZero()
 }
 
+// ruleDays returns the age in days that AddPolicy writes for a retention, at
+// least one day.
+func ruleDays(retention time.Duration) float32 {
+	return float32(max(retention.Hours()/24, 1))
+}
+
 // retentionFromAge returns the age since modification of a rule, and whether
-// that is the rule's whole age condition and fits a duration.
+// that is the rule's whole age condition and AddPolicy writes the same age for
+// it: it writes no age below one day.
 func retentionFromAge(after armstorage.DateAfterModification) (retention time.Duration, whole bool) {
 	days := after.DaysAfterModificationGreaterThan
 	if days == nil {
@@ -881,8 +883,9 @@ func retentionFromAge(after armstorage.DateAfterModification) (retention time.Du
 	if !(age >= 1 && age < math.MaxInt64) {
 		return 0, false
 	}
+	retention = time.Duration(age)
 	after.DaysAfterModificationGreaterThan = nil
-	return time.Duration(age), reflect.ValueOf(after).IsZero()
+	return retention, ruleDays(retention) == *days && reflect.ValueOf(after).IsZero()
 }
 
 // GetReplicationManager returns the replication manager for this backend.
