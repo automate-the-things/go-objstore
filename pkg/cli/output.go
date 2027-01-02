@@ -16,6 +16,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -295,6 +297,9 @@ func formatPoliciesText(policies []common.LifecyclePolicy) string {
 		output += fmt.Sprintf("  Prefix: %s\n", policy.Prefix)
 		output += fmt.Sprintf("  Retention: %s\n", formatDuration(policy.Retention))
 		output += fmt.Sprintf("  Action: %s\n", policy.Action)
+		if policy.KeepNewest > 0 {
+			output += fmt.Sprintf("  Keep newest: %d\n", policy.KeepNewest)
+		}
 		output += "\n"
 	}
 	return output
@@ -305,20 +310,35 @@ func formatPoliciesTable(policies []common.LifecyclePolicy) string {
 		return "No lifecycle policies found\n"
 	}
 
+	// The last column is there only when a policy has a keep-newest count.
+	top, head, middle, bottom := "┐", "│", "┤", "┘"
+	withCount := slices.ContainsFunc(policies, func(p common.LifecyclePolicy) bool { return p.KeepNewest > 0 })
+	if withCount {
+		top, head, middle, bottom = "┬─────────────┐", "│ Keep newest │", "┼─────────────┤", "┴─────────────┘"
+	}
+
 	var output string
-	output += "┌──────────────────┬──────────────────┬──────────────┬──────────┐\n"
-	output += "│ ID               │ Prefix           │ Retention    │ Action   │\n"
-	output += "├──────────────────┼──────────────────┼──────────────┼──────────┤\n"
+	output += "┌──────────────────┬──────────────────┬──────────────┬──────────" + top + "\n"
+	output += "│ ID               │ Prefix           │ Retention    │ Action   " + head + "\n"
+	output += "├──────────────────┼──────────────────┼──────────────┼──────────" + middle + "\n"
 
 	for _, policy := range policies {
 		id := truncate(policy.ID, 16)
 		prefix := truncate(policy.Prefix, 16)
 		retention := formatDuration(policy.Retention)
 		action := truncate(policy.Action, 8)
-		output += fmt.Sprintf("│ %-16s │ %-16s │ %-12s │ %-8s │\n", id, prefix, retention, action)
+		output += fmt.Sprintf("│ %-16s │ %-16s │ %-12s │ %-8s │", id, prefix, retention, action)
+		if withCount {
+			var count string
+			if policy.KeepNewest > 0 {
+				count = strconv.Itoa(policy.KeepNewest)
+			}
+			output += fmt.Sprintf(" %-11s │", count)
+		}
+		output += "\n"
 	}
 
-	output += "└──────────────────┴──────────────────┴──────────────┴──────────┘\n"
+	output += "└──────────────────┴──────────────────┴──────────────┴──────────" + bottom + "\n"
 	output += fmt.Sprintf("Total: %d policy(ies)\n", len(policies))
 	return output
 }
@@ -326,19 +346,21 @@ func formatPoliciesTable(policies []common.LifecyclePolicy) string {
 func formatPoliciesJSON(policies []common.LifecyclePolicy) string {
 	// Convert policies to a JSON-friendly format
 	type policyJSON struct {
-		ID        string `json:"id"`
-		Prefix    string `json:"prefix"`
-		Retention string `json:"retention"`
-		Action    string `json:"action"`
+		ID         string `json:"id"`
+		Prefix     string `json:"prefix"`
+		Retention  string `json:"retention"`
+		Action     string `json:"action"`
+		KeepNewest int    `json:"keep_newest,omitempty"`
 	}
 
 	jsonPolicies := make([]policyJSON, len(policies))
 	for i, policy := range policies {
 		jsonPolicies[i] = policyJSON{
-			ID:        policy.ID,
-			Prefix:    policy.Prefix,
-			Retention: formatDuration(policy.Retention),
-			Action:    policy.Action,
+			ID:         policy.ID,
+			Prefix:     policy.Prefix,
+			Retention:  formatDuration(policy.Retention),
+			Action:     policy.Action,
+			KeepNewest: policy.KeepNewest,
 		}
 	}
 
