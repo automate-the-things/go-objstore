@@ -16,6 +16,7 @@ package surface
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -25,9 +26,18 @@ import (
 // CommandFile is the command baseline's path from the repository root.
 const CommandFile = "api/surface/command.txt"
 
-// maxArguments is the largest number of positional arguments that is listed
-// by itself. It is more than any command takes.
-const maxArguments = 8
+const (
+	// maxArguments is the largest number of positional arguments that has a line of
+	// its own in any case. A larger number has one when the command has a maximum.
+	maxArguments = 8
+
+	// manyArguments is more than a call can have: Linux, which takes the most, has room
+	// for fewer pointers to them. A command that accepts so many has no maximum.
+	manyArguments = 1 << 20
+
+	kindAccepts   = "accepts"
+	moreArguments = " " + kindAccepts + " more arguments"
+)
 
 // The kinds of the lines for the flag groups of a command.
 const (
@@ -58,6 +68,13 @@ var flagGroups = []struct{ kind, annotation string }{
 // A flag is listed at the command that defines it, and a persistent flag has
 // its own kind. The positional arguments come from the usage text, and the
 // accepted numbers from the command's validator, which is what refuses a call.
+// A command without a maximum has the line
+//
+//	objstore/help accepts more arguments
+//
+// after the numbers to maxArguments. Any other has a line for each number up to its
+// maximum, so that a new maximum and a lower one both remove a line.
+//
 // Hidden and deprecated entries are listed too: scripts can use
 // them. So is the help flag, which cobra adds to every command without one of
 // its own.
@@ -131,11 +148,16 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 		add(" runs")
 		for n := range maxArguments + 1 {
 			if acceptsArguments(cmd, n) {
-				add(" accepts %d arguments", n)
+				add(" %s %d arguments", kindAccepts, n)
 			}
 		}
-		if acceptsArguments(cmd, maxArguments+1) {
-			add(" accepts more arguments")
+		next := maxArguments + 1
+		if acceptsArguments(cmd, next) && acceptsArguments(cmd, manyArguments) {
+			add(moreArguments)
+		} else {
+			for ; acceptsArguments(cmd, next); next++ {
+				add(" %s %d arguments", kindAccepts, next)
+			}
 		}
 		if cmd.DisableFlagParsing {
 			add(groupSymbol+" %sas-arguments", requiredPrefix)
@@ -227,8 +249,9 @@ func CommandGuard(what string, root *cobra.Command) Guard {
 // CommandDiff is the difference between two lists of Commands.
 type CommandDiff struct {
 	LineDiff
-	// Relaxed holds the lines of flag groups that are gone. Every call that
-	// they accepted still runs.
+	// Relaxed holds the lines of flag groups that are gone, and those of numbers of
+	// arguments when the command no longer has a maximum. Every call that they
+	// accepted still runs.
 	Relaxed []string
 }
 
@@ -251,7 +274,15 @@ func (d CommandDiff) String() string {
 func CompareCommands(old, current []string) CommandDiff {
 	oldGroups, oldRest := splitGroups(old)
 	currentGroups, currentRest := splitGroups(current)
-	d := CommandDiff{LineDiff: CompareLines(oldRest, currentRest)}
+	var relaxed []string
+	oldRest = slices.DeleteFunc(oldRest, func(line string) bool {
+		lifted := maximumLifted(line, currentRest)
+		if lifted {
+			relaxed = append(relaxed, line)
+		}
+		return lifted
+	})
+	d := CommandDiff{LineDiff: CompareLines(oldRest, currentRest), Relaxed: relaxed}
 	for _, line := range oldGroups {
 		if !slices.Contains(currentGroups, line) {
 			d.Relaxed = append(d.Relaxed, line)
@@ -269,6 +300,16 @@ func CompareCommands(old, current []string) CommandDiff {
 	slices.Sort(d.Required)
 	slices.Sort(d.Added)
 	return d
+}
+
+// maximumLifted reports whether line is the one of a number of arguments above
+// maxArguments for a command that has no maximum in current.
+func maximumLifted(line string, current []string) bool {
+	if kindOf(line) != kindAccepts {
+		return false
+	}
+	n, err := strconv.Atoi(strings.Fields(line)[2])
+	return err == nil && n > maxArguments && slices.Contains(current, symbolOf(line)+moreArguments)
 }
 
 // splitGroups separates the lines of the flag groups from the others.

@@ -27,6 +27,12 @@ func isDiskFull(err error) bool {
 	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
 }
 
+// isNameTooLong reports whether the error says that the file system takes no name of
+// this length.
+func isNameTooLong(err error) bool {
+	return errors.Is(err, syscall.ENAMETOOLONG)
+}
+
 // identifyDirectory returns the identity of an open directory: its device and
 // its inode.
 func identifyDirectory(dir *os.Root) (directoryID, error) {

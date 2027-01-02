@@ -29,47 +29,62 @@ type directoryName struct {
 	nanoseconds  uint32
 }
 
+// directoryPlace is the entry of a directory in its parent. A move keeps the identity of
+// the directory and changes its place, and then another parent has to be flushed.
+type directoryPlace struct {
+	parent directoryName
+	entry  string
+}
+
 // flushedNames holds the directories whose names this process has flushed. Like the
 // object locks it belongs to the process, because two roots can overlap.
 var flushedNames = nameMemory{limit: 1 << 16}
 
-// nameMemory is a set of directories. A full one starts again, which costs a flush for
-// each directory that is used after that.
+// nameMemory has the place of each directory at the last flush of its name. An earlier
+// place does not count: a directory that came back to it has a new entry there. A full
+// memory starts again, which costs a flush for each directory that is used after that.
 type nameMemory struct {
 	mu    sync.Mutex
-	names map[directoryName]struct{}
+	names map[directoryName]directoryPlace
 	limit int
 }
 
-func (m *nameMemory) has(name directoryName) bool {
+func (m *nameMemory) has(name directoryName, place directoryPlace) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, ok := m.names[name]
-	return ok
+	last, ok := m.names[name]
+	return ok && last == place
 }
 
-func (m *nameMemory) add(name directoryName) {
+func (m *nameMemory) add(name directoryName, place directoryPlace) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.names == nil || len(m.names) >= m.limit {
-		m.names = make(map[directoryName]struct{})
+	if _, ok := m.names[name]; !ok && len(m.names) >= m.limit {
+		m.names = nil
 	}
-	m.names[name] = struct{}{}
+	if m.names == nil {
+		m.names = make(map[directoryName]directoryPlace)
+	}
+	m.names[name] = place
 }
 
 // flushName flushes the parent of dir, unless this process has flushed the name of dir
-// before. The name of a new directory is always flushed. The directory is identified before the flush, which so covers it also when
-// another process removes it and creates a new one at the same time.
+// at this place before. The name of a new directory is always flushed. The directory and
+// its parent are identified before the flush, which so covers them also when another
+// process removes the directory and creates a new one at the same time.
 func flushName(root *os.Root, dir string, isNew bool) error {
+	parent, parentKnown := nameOfDirectory(root, filepath.Dir(dir))
 	name, known := nameOfDirectory(root, dir)
-	if !isNew && known && flushedNames.has(name) {
+	known = known && parentKnown
+	place := directoryPlace{parent: parent, entry: filepath.Base(dir)}
+	if !isNew && known && flushedNames.has(name, place) {
 		return nil
 	}
 	if err := flushParent(root, filepath.Dir(dir)); err != nil {
 		return err
 	}
 	if known {
-		flushedNames.add(name)
+		flushedNames.add(name, place)
 	}
 	return nil
 }

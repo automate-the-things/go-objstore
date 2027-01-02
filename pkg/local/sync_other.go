@@ -24,6 +24,11 @@ func isDiskFull(error) bool {
 	return false
 }
 
+// isNameTooLong returns false, because this platform has no lock files.
+func isNameTooLong(error) bool {
+	return false
+}
+
 // identifyDirectory returns the zero value, because this platform does not give every
 // directory an identity. Objects with the same file name then share a lock.
 func identifyDirectory(*os.Root) (directoryID, error) {
