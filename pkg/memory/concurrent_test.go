@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -55,10 +56,38 @@ func (c *errCollector) drain(t *testing.T) {
 	}
 }
 
-// isNotFound reports whether err is the not-found error a concurrent
-// Delete may cause: ErrKeyNotFound, or ErrMetadataNotFound from GetMetadata.
-func isNotFound(err error) bool {
-	return errors.Is(err, common.ErrKeyNotFound) || errors.Is(err, common.ErrMetadataNotFound)
+// isNotFound reports whether err is the not-found error a concurrent Delete
+// may cause in op: ErrMetadataNotFound from GetMetadata, ErrKeyNotFound from
+// UpdateMetadata and Delete. Every other operation must succeed.
+func isNotFound(op string, err error) bool {
+	switch op {
+	case "GetMetadata":
+		return errors.Is(err, common.ErrMetadataNotFound)
+	case "UpdateMetadata", "Delete":
+		return errors.Is(err, common.ErrKeyNotFound)
+	default:
+		return false
+	}
+}
+
+// TestIsNotFound asserts that the mixed test forgives a not-found error only
+// to the operations a concurrent Delete can make fail, each with its own error.
+func TestIsNotFound(t *testing.T) {
+	for _, op := range []string{
+		"PutWithMetadata", "GetMetadata", "UpdateMetadata", "Exists", "Delete", "List", "ListWithOptions",
+	} {
+		wantKey := op == "UpdateMetadata" || op == "Delete"
+		if got := isNotFound(op, fmt.Errorf("wrapped: %w", common.ErrKeyNotFound)); got != wantKey {
+			t.Errorf("isNotFound(%s, ErrKeyNotFound) = %v, want %v", op, got, wantKey)
+		}
+		wantMeta := op == "GetMetadata"
+		if got := isNotFound(op, fmt.Errorf("wrapped: %w", common.ErrMetadataNotFound)); got != wantMeta {
+			t.Errorf("isNotFound(%s, ErrMetadataNotFound) = %v, want %v", op, got, wantMeta)
+		}
+		if isNotFound(op, context.Canceled) {
+			t.Errorf("isNotFound(%s, context.Canceled) = true, want false", op)
+		}
+	}
 }
 
 // TestConcurrentPutGetSameKey asserts that readers of one key only ever see
@@ -167,9 +196,10 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 
 // TestConcurrentMixedOperations runs metadata, metadata update, existence,
 // delete and list operations over an overlapping key set from many goroutines.
-// The only error allowed is the not-found error a concurrent Delete can cause.
-// One key is seeded and never deleted: GetMetadata and UpdateMetadata must
-// succeed on it, so the test cannot pass on not-found errors alone.
+// The only error allowed is the not-found error a concurrent Delete can cause
+// in GetMetadata, UpdateMetadata and Delete itself. One key is seeded and never
+// deleted: GetMetadata and UpdateMetadata must succeed on it, and Exists and
+// both listings must find it.
 func TestConcurrentMixedOperations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), concurrentTimeout)
 	defer cancel()
@@ -191,7 +221,7 @@ func TestConcurrentMixedOperations(t *testing.T) {
 	var metaReads, metaUpdates atomic.Int64 // successful calls on the kept key
 	errs := newErrCollector(workers * 8)
 	check := func(op, key string, err error) bool {
-		if err == nil || (key != kept && isNotFound(err)) {
+		if err == nil || (key != kept && isNotFound(op, err)) {
 			return true
 		}
 		errs.report(fmt.Errorf("%s(%q): %w", op, key, err))
@@ -263,8 +293,12 @@ func TestConcurrentMixedOperations(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < rounds && ctx.Err() == nil; i++ {
 				key := keyName(w + i + 3)
-				_, err := m.Exists(ctx, key)
+				found, err := m.Exists(ctx, key)
 				if !check("Exists", key, err) {
+					return
+				}
+				if key == kept && !found {
+					errs.report(fmt.Errorf("Exists(%q) = false, want true: the key is never deleted", key))
 					return
 				}
 			}
@@ -286,7 +320,12 @@ func TestConcurrentMixedOperations(t *testing.T) {
 		go func() { // List
 			defer wg.Done()
 			for i := 0; i < rounds && ctx.Err() == nil; i++ {
-				if _, err := m.ListWithContext(ctx, "mixed/"); !check("List", "mixed/", err) {
+				listed, err := m.ListWithContext(ctx, "mixed/")
+				if !check("List", "mixed/", err) {
+					return
+				}
+				if !slices.Contains(listed, kept) {
+					errs.report(fmt.Errorf("List = %v, want it to hold %q", listed, kept))
 					return
 				}
 			}
@@ -296,6 +335,7 @@ func TestConcurrentMixedOperations(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < rounds && ctx.Err() == nil; i++ {
 				opts := &common.ListOptions{Prefix: "mixed/", MaxResults: 2}
+				listed := false // the kept key was on a page
 				for page := 0; page <= keys; page++ {
 					res, err := m.ListWithOptions(ctx, opts)
 					if !check("ListWithOptions", opts.ContinueFrom, err) {
@@ -306,11 +346,16 @@ func TestConcurrentMixedOperations(t *testing.T) {
 							errs.report(fmt.Errorf("ListWithOptions: %q has nil metadata", obj.Key))
 							return
 						}
+						listed = listed || obj.Key == kept
 					}
 					if !res.Truncated {
 						break
 					}
 					opts.ContinueFrom = res.NextToken
+				}
+				if !listed {
+					errs.report(fmt.Errorf("ListWithOptions: no page holds %q", kept))
+					return
 				}
 			}
 		}()
