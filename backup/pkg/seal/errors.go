@@ -31,6 +31,10 @@ var (
 	// ErrInvalidKey reports a missing data key, one of the wrong size, or a
 	// subkey that could not be derived or read.
 	ErrInvalidKey = errors.New("seal: invalid key")
+
+	// ErrTooLarge means a payload is larger than one sealed object can hold:
+	// AES-GCM seals at most 2^36-32 bytes under one nonce.
+	ErrTooLarge = errors.New("seal: payload too large")
 )
 
 // Error is the error every operation in this package returns. Err is one of the

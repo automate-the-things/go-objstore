@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"math"
 	"strconv"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
@@ -92,11 +93,15 @@ const (
 	// Overhead is how many bytes a sealed object adds to its compressed
 	// plaintext: the header, the nonce and the tag.
 	Overhead = headerSize + gcm.Overhead
+
+	// maxPayload bounds the payload Seal takes: the AES-GCM limit of
+	// 2^36-32 bytes, and no more than keeps Overhead+len(payload) an int.
+	maxPayload = min(math.MaxInt-Overhead, 1<<36-32)
 )
 
 // Seal compresses plaintext with c and seals it as an object of type t named
-// id. It fails with ErrUnknownType, ErrUnsupportedCompression, or
-// ErrKeysDestroyed after Close.
+// id. It fails with ErrUnknownType, ErrUnsupportedCompression or
+// ErrTooLarge, and with ErrKeysDestroyed after Close.
 func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte, error) {
 	const op = "seal"
 	key, err := k.keyFor(op, t)
@@ -105,6 +110,9 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 	}
 	payload, err := compress(op, c, plaintext)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkPayload(op, len(payload)); err != nil {
 		return nil, err
 	}
 	aead, err := gcm.New(key)
@@ -162,6 +170,15 @@ func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 		return nil, newError(op, ErrOpen, nil)
 	}
 	return decompress(op, Compression(header[offCompress]), payload)
+}
+
+// checkPayload fails with ErrTooLarge if one sealed object cannot hold a
+// payload of n bytes.
+func checkPayload(op string, n int) error {
+	if n > maxPayload {
+		return newError(op, ErrTooLarge, nil)
+	}
+	return nil
 }
 
 // additionalData binds the header and the object's ID.
