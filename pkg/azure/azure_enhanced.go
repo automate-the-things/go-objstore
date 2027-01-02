@@ -41,13 +41,22 @@ func (a *Azure) PutWithContext(ctx context.Context, key string, data io.Reader) 
 	return a.PutWithMetadata(ctx, key, data, nil)
 }
 
-// PutWithMetadata stores an object with associated metadata.
+// blobHeaders returns the blob headers that hold the metadata's content type
+// and encoding.
+func blobHeaders(metadata *common.Metadata) azblob.BlobHTTPHeaders {
+	return azblob.BlobHTTPHeaders{
+		ContentType:     metadata.ContentType,
+		ContentEncoding: metadata.ContentEncoding,
+	}
+}
+
+// PutWithMetadata stores an object and its metadata in one commit.
 func (a *Azure) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
 	blob := a.container.NewBlockBlob(key)
-	return blob.UploadFromReader(ctx, data)
+	return blob.UploadFromReader(ctx, data, metadata)
 }
 
 // GetWithContext retrieves an object from the backend with context support.
@@ -107,23 +116,20 @@ func (a *Azure) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err := blob.SetMetadata(ctx, metadata.Custom); err != nil {
 		return mapNotFound(err, key)
 	}
-	headers := azblob.BlobHTTPHeaders{
-		ContentType:     metadata.ContentType,
-		ContentEncoding: metadata.ContentEncoding,
-	}
-	if err := blob.SetHTTPHeaders(ctx, headers); err != nil {
+	if err := blob.SetHTTPHeaders(ctx, blobHeaders(metadata)); err != nil {
 		return mapNotFound(err, key)
 	}
 	return nil
 }
 
 // DeleteWithContext removes an object from the backend with context support.
+// A missing key returns an error that wraps common.ErrKeyNotFound.
 func (a *Azure) DeleteWithContext(ctx context.Context, key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
 	blob := a.container.NewBlockBlob(key)
-	return blob.Delete(ctx)
+	return mapNotFound(blob.Delete(ctx), key)
 }
 
 // Exists checks if an object exists in the backend.
