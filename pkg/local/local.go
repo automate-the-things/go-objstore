@@ -24,6 +24,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -73,6 +74,9 @@ type Local struct {
 	afterPublish  func()
 	linkFile      func(root *os.Root, oldname, newname string) error
 	lstat         func(root *os.Root, name string) (fs.FileInfo, error)
+
+	// system replaces runtime.GOOS for the create-only put. Set by tests only.
+	system string
 }
 
 var _ common.ConditionalPutter = (*Local)(nil)
@@ -342,7 +346,8 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 }
 
 // createOnlyOn reports whether the create-only put is promised on system, a name
-// as in runtime.GOOS. Only Linux is: no other system is tested.
+// as in runtime.GOOS. Only Linux is: no other system is tested. Android is not,
+// although it builds the files for Linux.
 func createOnlyOn(system string) bool {
 	return system == "linux"
 }
@@ -352,8 +357,12 @@ func createOnlyOn(system string) bool {
 // file system that has them. On another system, and on a file system without
 // hard links, the error wraps common.ErrNotSupported and nothing is stored.
 func (l *Local) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	if !createOnlyOn(hostSystem) {
-		return fmt.Errorf("%w: the local backend has no create-only put on %s", common.ErrNotSupported, hostSystem)
+	system := runtime.GOOS
+	if l.system != "" {
+		system = l.system
+	}
+	if !createOnlyOn(system) {
+		return fmt.Errorf("%w: the local backend has no create-only put on %s", common.ErrNotSupported, system)
 	}
 	return l.put(ctx, key, data, metadata, true)
 }

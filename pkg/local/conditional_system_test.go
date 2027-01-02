@@ -13,11 +13,21 @@
 
 package local
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
 
 func TestPutIfAbsentSupportedSystems(t *testing.T) {
 	for system, want := range map[string]bool{
 		"linux":   true,
+		"android": false,
 		"darwin":  false,
 		"windows": false,
 		"unknown": false,
@@ -26,5 +36,38 @@ func TestPutIfAbsentSupportedSystems(t *testing.T) {
 		if got := createOnlyOn(system); got != want {
 			t.Errorf("createOnlyOn(%q) = %v, want %v", system, got, want)
 		}
+	}
+}
+
+// TestPutIfAbsentOffLinux: on any other system the create-only put is refused
+// before the body is read, for a free key and for a taken one, and it stores
+// nothing. The last case takes the system of this run.
+func TestPutIfAbsentOffLinux(t *testing.T) {
+	systems := []string{"android", "darwin", "windows"}
+	if runtime.GOOS != "linux" {
+		systems = append(systems, "")
+	}
+	for _, system := range systems {
+		t.Run("system="+system, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			l.system = system
+			refused := func() {
+				t.Helper()
+				err := l.PutIfAbsent(context.Background(), condKey, conditionaltest.UnreadReader(t), textMeta("text/new"))
+				if !errors.Is(err, common.ErrNotSupported) {
+					t.Errorf("PutIfAbsent = %v, want %v", err, common.ErrNotSupported)
+				}
+			}
+			refused()
+			requireFiles(t, dir)
+
+			if err := l.PutWithMetadata(context.Background(), condKey, strings.NewReader("old"), textMeta("text/old")); err != nil {
+				t.Fatal(err)
+			}
+			refused()
+			conditionaltest.RequireObject(t, l, condKey, "old", "text/old")
+			requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
+		})
 	}
 }
