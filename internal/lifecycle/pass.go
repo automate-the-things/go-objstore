@@ -296,7 +296,8 @@ type Result struct {
 // A policy that was removed or changed since the pass began acts no more, also
 // when that happens during its action: a storage that can tell the revision of a
 // policy (the local backend) then keeps the object, also when an equal policy
-// was added again. A policy without a positive
+// was added again. An archive policy acts only when storage and the store that
+// holds the policy give it the same destination. A policy without a positive
 // retention is skipped and logged, and so is an object the listing gives no
 // modification time for.
 //
@@ -509,12 +510,69 @@ func lookedUp(ctx context.Context, policy *common.LifecyclePolicy) (Held, error)
 	return acting, nil
 }
 
+// errOtherDestination is why an archive policy is not applied that the storage
+// gives with one destination and the holder of the policy with another.
+var errOtherDestination = fmt.Errorf("%w: the destination of the archive policy is not known to be the one its store holds", common.ErrNotSupported)
+
+// agreed returns errOtherDestination when current, the holder's copy of policy,
+// is not known to archive to the destination policy names. A wrapper of the
+// holder may have given policy another one.
+func agreed(policy, current *common.LifecyclePolicy) error {
+	if policy.Action != "archive" || sameValue(reflect.ValueOf(policy.Destination), reflect.ValueOf(current.Destination)) {
+		return nil
+	}
+	return errOtherDestination
+}
+
+// sameValue reports whether a and b are known to be one value. Where Go has no
+// comparison, two slices or maps are the same when they share their memory, and
+// two functions never are. What a pointer leads to is not looked at.
+func sameValue(a, b reflect.Value) bool {
+	if !a.IsValid() || !b.IsValid() {
+		return a.IsValid() == b.IsValid()
+	}
+	if a.Type() != b.Type() {
+		return false
+	}
+	if a.Comparable() && b.Comparable() {
+		return a.Equal(b)
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if !sameValue(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		for i := range a.Len() {
+			if !sameValue(a.Index(i), b.Index(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Interface:
+		return sameValue(a.Elem(), b.Elem())
+	case reflect.Slice:
+		return a.UnsafePointer() == b.UnsafePointer() && a.Len() == b.Len()
+	case reflect.Map:
+		return a.UnsafePointer() == b.UnsafePointer()
+	default:
+		return false
+	}
+}
+
 // current looks the policy of a pass up again, and returns the context to act
-// for it in. A policy removed or changed since the pass began is not held. One
-// still held acts with its current destination.
+// for it in. A policy removed or changed since the pass began is not held. For
+// one still held, the error is errOtherDestination when the copy found does not
+// agree with policy on the destination.
 func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ context.Context, _ common.LifecyclePolicy, held bool, err error) {
 	if p.revisions.holder != nil {
 		current, held, err := p.revisions.current(ctx, policy)
+		if err == nil && held {
+			err = agreed(policy, &current.Policy)
+		}
 		return withAuthorization(ctx, &current), current.Policy, held, err
 	}
 	// A wrapper that hides the store from policyrev.Of comes here. An equal
@@ -523,6 +581,9 @@ func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ c
 		current, held, err := reader.CurrentPolicy(policy)
 		if err != nil || !held {
 			return ctx, current, false, err
+		}
+		if err := agreed(policy, &current); err != nil {
+			return ctx, current, true, err
 		}
 		acting, err := lookedUp(ctx, &current)
 		return withAuthorization(ctx, &acting), current, err == nil, err
@@ -544,6 +605,12 @@ func (p *pass) act(ctx context.Context, actions []action) error {
 			continue
 		}
 		actCtx, policy, held, err := p.current(ctx, a.policy)
+		if errors.Is(err, errOtherDestination) {
+			warnNotApplied(ctx, a.policy.ID, err)
+			p.ended[a.policy.ID] = true
+			p.unverified = append(p.unverified, a.policy.ID)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
 		}
