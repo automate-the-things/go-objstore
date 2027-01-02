@@ -57,7 +57,9 @@ var (
 type FileSystem interface {
 	// OpenFile opens a file with specified flags and permissions
 	OpenFile(name string, flag int, perm os.FileMode) (LifecycleFile, error)
-	// Remove removes a file or empty directory
+	// Remove removes a file or empty directory. A nil error means that the
+	// removal survives a crash as well as the FileSystem can tell: a save that
+	// fails once its file is in place takes the file away with it.
 	Remove(name string) error
 	// Rename atomically replaces dst with src
 	Rename(src, dst string) error
@@ -829,7 +831,7 @@ func (lm *PersistentLifecycleManager) save(policies []persistedPolicy) error {
 			return err
 		}
 		if rerr := lm.unstagePolicyFile(prev, existed); rerr != nil {
-			return errors.Join(err, fmt.Errorf("restore previous policy file: %w", rerr))
+			return errors.Join(err, fmt.Errorf("%w: %w", errPolicyWriteNotUndone, rerr))
 		}
 		return err
 	}
@@ -838,16 +840,13 @@ func (lm *PersistentLifecycleManager) save(policies []persistedPolicy) error {
 
 // unstagePolicyFile puts the previous policy document back after a staged
 // save that failed once the new one was in place, or removes the policy file
-// when there was none. A directory that still does not sync is no error here:
-// the document is back, and the caller reports the failed save.
+// when there was none. It is an error too when the change is made and does not
+// sync: after a crash the document of the failed save may then be there again.
 func (lm *PersistentLifecycleManager) unstagePolicyFile(prev []byte, existed bool) error {
 	if !existed {
 		return lm.restorePolicyFile(nil, false)
 	}
-	if err := lm.stagePolicyFile(prev); err != nil && !lm.policyFileHolds(prev) {
-		return err
-	}
-	return nil
+	return lm.stagePolicyFile(prev)
 }
 
 // policyFileHolds reports whether the policy file can be read and holds data.
