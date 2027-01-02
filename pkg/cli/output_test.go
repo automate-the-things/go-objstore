@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
@@ -605,6 +606,35 @@ func TestFormatPoliciesResult(t *testing.T) {
 			t.Error("Expected total count in table")
 		}
 	})
+}
+
+// TestFormatPoliciesResult_KeepNewest: each format shows the count of a policy
+// that has one, and nothing about it for a list without one.
+func TestFormatPoliciesResult_KeepNewest(t *testing.T) {
+	plain := common.LifecyclePolicy{ID: "plain", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
+	keep := common.LifecyclePolicy{ID: "keep", Prefix: "db/", Retention: 24 * time.Hour, Action: "delete", KeepNewest: 3}
+	for format, want := range map[OutputFormat]string{
+		FormatText:  "  Keep newest: 3\n",
+		FormatTable: "│ delete   │ 3           │\n",
+		FormatJSON:  `"keep_newest": 3`,
+	} {
+		output := FormatPoliciesResult([]common.LifecyclePolicy{plain, keep}, format)
+		if strings.Count(output, want) != 1 {
+			t.Errorf("%s: output does not have %q once:\n%s", format, want, output)
+		}
+		if format == FormatTable {
+			lines := strings.Split(strings.TrimSpace(output), "\n")
+			for _, line := range lines[:len(lines)-1] {
+				if got, want := utf8.RuneCountInString(line), utf8.RuneCountInString(lines[0]); got != want {
+					t.Errorf("table line %q is %d wide, want %d", line, got, want)
+				}
+			}
+		}
+		output = FormatPoliciesResult([]common.LifecyclePolicy{plain}, format)
+		if strings.Contains(strings.ToLower(output), "keep") {
+			t.Errorf("%s: a policy without a count shows one:\n%s", format, output)
+		}
+	}
 }
 
 func TestFormatDuration(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/internal/logcapture"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
 func TestAddPolicyCommand_RefusesBadRetention(t *testing.T) {
@@ -29,7 +30,7 @@ func TestAddPolicyCommand_RefusesBadRetention(t *testing.T) {
 			t.Run(action+"/"+days, func(t *testing.T) {
 				storage := newMockLifecycleStorage()
 				ctx := &CommandContext{Storage: storage, Config: &Config{Backend: "local"}}
-				err := ctx.AddPolicyCommand("p", "logs/", days, action)
+				err := ctx.AddPolicyCommand("p", "logs/", days, action, "0")
 				if err == nil || !strings.Contains(err.Error(), "retention-days") {
 					t.Errorf("error = %v, want one naming retention-days", err)
 				}
@@ -44,11 +45,55 @@ func TestAddPolicyCommand_RefusesBadRetention(t *testing.T) {
 func TestAddPolicyCommand_StoresDays(t *testing.T) {
 	storage := newMockLifecycleStorage()
 	ctx := &CommandContext{Storage: storage, Config: &Config{Backend: "local"}}
-	if err := ctx.AddPolicyCommand("p", "logs/", "30", "delete"); err != nil {
+	if err := ctx.AddPolicyCommand("p", "logs/", "30", "delete", "0"); err != nil {
 		t.Fatal(err)
 	}
 	if len(storage.policies) != 1 || storage.policies[0].Retention != 720*time.Hour {
 		t.Errorf("policies = %+v, want one with 720h", storage.policies)
+	}
+}
+
+// TestAddPolicyCommand_KeepNewest: a count that is not a whole number from 0 to
+// 2147483647, or that the policy cannot have, is refused before the policy
+// reaches the store. Local mode stores a good one.
+func TestAddPolicyCommand_KeepNewest(t *testing.T) {
+	for name, tt := range map[string]struct{ prefix, action, count, want string }{
+		"negative":         {"db/", "delete", "-1", "keep-newest"},
+		"trailing letter":  {"db/", "delete", "1x", "keep-newest"},
+		"empty":            {"db/", "delete", "", "keep-newest"},
+		"fraction":         {"db/", "delete", "1.5", "keep-newest"},
+		"above int32":      {"db/", "delete", "2147483648", "keep-newest"},
+		"prefix not a dir": {"db", "delete", "1", "prefix"},
+		"archive":          {"db/", "archive", "1", "action"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := newMockLifecycleStorage()
+			ctx := &CommandContext{Storage: storage, Config: &Config{Backend: "local"}}
+			err := ctx.AddPolicyCommand("p", tt.prefix, "5", tt.action, tt.count)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want one naming %q", err, tt.want)
+			}
+			if len(storage.policies) != 0 {
+				t.Errorf("stored %+v", storage.policies)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	open := func() *CommandContext {
+		store := local.New()
+		if err := store.Configure(map[string]string{"path": dir, "lifecycleManagerType": "persistent"}, common.Credentials{}); err != nil {
+			t.Fatal(err)
+		}
+		return &CommandContext{Storage: store, Config: &Config{Backend: "local"}}
+	}
+	if err := open().AddPolicyCommand("p", "db/", "5", "delete", "2"); err != nil {
+		t.Fatal(err)
+	}
+	// A second store reads the policy file, as the next command does.
+	policies, err := open().ListPoliciesCommand()
+	if err != nil || len(policies) != 1 || policies[0].KeepNewest != 2 {
+		t.Errorf("policies = %+v, %v; want one that keeps 2", policies, err)
 	}
 }
 
