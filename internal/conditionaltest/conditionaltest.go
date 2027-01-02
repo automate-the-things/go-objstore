@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -121,9 +122,26 @@ func RequireAbsent(t *testing.T, store common.Storage, key string) {
 	}
 }
 
+// Option changes what Run accepts from a backend.
+type Option func(*options)
+
+type options struct{ retryUnavailable bool }
+
+// RetryUnavailable lets a creator of a contested key try again, with a fresh
+// body, when it gets ErrUnavailable. It is for a remote service that may answer
+// two creates at once with a conflict that decides nothing, as S3 does. Without
+// it that answer fails the test.
+func RetryUnavailable() Option {
+	return func(o *options) { o.retryUnavailable = true }
+}
+
 // Run tests the capability on stores made by newStore, which must be empty.
-func Run(t *testing.T, newStore func(t *testing.T) common.Storage) {
+func Run(t *testing.T, newStore func(t *testing.T) common.Storage, opts ...Option) {
 	t.Helper()
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	ctx := context.Background()
 	const key = "dir/key"
 
@@ -165,7 +183,7 @@ func Run(t *testing.T, newStore func(t *testing.T) common.Storage) {
 
 	t.Run("ConcurrentOneWinner", func(t *testing.T) {
 		store := newStore(t)
-		RunCreators(t, key, 32, store)
+		runCreators(t, o, key, 32, store)
 	})
 
 	t.Run("FailedReaderPublishesNothing", func(t *testing.T) {
@@ -211,36 +229,73 @@ func Creator(i int) (body, contentType string) {
 // ErrAlreadyExists, and every store must then show the winner's object.
 func RunCreators(t *testing.T, key string, n int, stores ...common.Storage) {
 	t.Helper()
-	errs := make([]error, n)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := range n {
-		cp := putter(t, stores[i%len(stores)])
-		wg.Go(func() {
-			body, contentType := Creator(i)
-			<-start
-			errs[i] = cp.PutIfAbsent(context.Background(), key, strings.NewReader(body), &common.Metadata{ContentType: contentType})
-		})
-	}
-	close(start)
-	wg.Wait()
+	runCreators(t, options{}, key, n, stores...)
+}
 
-	winner := -1
-	for i, err := range errs {
-		switch {
-		case err == nil && winner >= 0:
-			t.Fatalf("creators %d and %d both succeeded", winner, i)
-		case err == nil:
-			winner = i
-		case !errors.Is(err, common.ErrAlreadyExists):
-			t.Errorf("creator %d = %v, want %v", i, err, common.ErrAlreadyExists)
-		}
+func runCreators(t *testing.T, o options, key string, n int, stores ...common.Storage) {
+	t.Helper()
+	putters := make([]common.ConditionalPutter, len(stores))
+	for i, store := range stores {
+		putters[i] = putter(t, store)
 	}
-	if winner < 0 {
-		t.Fatal("no creator succeeded")
+	winner, err := oneWinner(createAll(o, key, n, putters))
+	if err != nil {
+		t.Fatal(err)
 	}
 	body, contentType := Creator(winner)
 	for _, store := range stores {
 		RequireObject(t, store, key, body, contentType)
 	}
+}
+
+// createAll starts n creators of key at once and returns the answer of each.
+func createAll(o options, key string, n int, putters []common.ConditionalPutter) []error {
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			<-start
+			errs[i] = create(o, putters[i%len(putters)], key, i)
+		})
+	}
+	close(start)
+	wg.Wait()
+	return errs
+}
+
+// createAttempts bounds the tries of one creator with RetryUnavailable.
+const createAttempts = 20
+
+// create is creator i. Every try has a body of its own.
+func create(o options, cp common.ConditionalPutter, key string, i int) error {
+	body, contentType := Creator(i)
+	for attempt := 1; ; attempt++ {
+		err := cp.PutIfAbsent(context.Background(), key, strings.NewReader(body), &common.Metadata{ContentType: contentType})
+		if !o.retryUnavailable || !errors.Is(err, common.ErrUnavailable) || attempt == createAttempts {
+			return err
+		}
+		time.Sleep(time.Duration(attempt) * 10 * time.Millisecond)
+	}
+}
+
+// oneWinner returns the creator that succeeded. It is an error when not exactly
+// one did, or when another got anything but ErrAlreadyExists.
+func oneWinner(answers []error) (int, error) {
+	winner := -1
+	var errs []error
+	for i, err := range answers {
+		switch {
+		case err == nil && winner >= 0:
+			errs = append(errs, fmt.Errorf("creators %d and %d both succeeded", winner, i))
+		case err == nil:
+			winner = i
+		case !errors.Is(err, common.ErrAlreadyExists):
+			errs = append(errs, fmt.Errorf("creator %d = %w, want %w", i, err, common.ErrAlreadyExists))
+		}
+	}
+	if winner < 0 {
+		errs = append(errs, errors.New("no creator succeeded"))
+	}
+	return winner, errors.Join(errs...)
 }
