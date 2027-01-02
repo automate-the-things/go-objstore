@@ -16,7 +16,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/glacier v1.41.15
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-gonic/gin v1.13.0
 	github.com/google/uuid v1.6.0
 	github.com/jeremyhahn/go-enclave v0.12.0-alpha // held: this row moves it to v0.12.0-alpha; every newer alpha comes with #334
 	github.com/quic-go/quic-go v0.67.0
