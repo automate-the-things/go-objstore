@@ -125,6 +125,7 @@ func TestConfig_StorageSettings(t *testing.T) {
 		"lifecyclePolicyFile":  "life.json",
 		"lifecycleInterval":    "1h0m0s",
 		"runLifecycle":         "true",
+		"holdStore":            "true",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("StorageSettings() = %v, want %v", got, want)
@@ -177,6 +178,7 @@ func TestLifecycleFlags_EveryBinary(t *testing.T) {
 				"lifecyclePolicyFile":  "rules/life.json",
 				"lifecycleInterval":    "1m30s",
 				"runLifecycle":         "false",
+				"holdStore":            "true",
 			}
 			if !reflect.DeepEqual(got, wantSettings) {
 				t.Fatalf("StorageSettings() = %v, want %v", got, wantSettings)
@@ -235,7 +237,7 @@ func TestLifecycleLayers_EveryBinary(t *testing.T) {
 	lifecycleKeys := func(settings map[string]string) map[string]string {
 		out := make(map[string]string)
 		for k, v := range settings {
-			if k != "path" {
+			if k != "path" && k != "holdStore" {
 				out[k] = v
 			}
 		}
@@ -263,6 +265,9 @@ func TestLifecycleLayers_EveryBinary(t *testing.T) {
 				got := cfg.StorageSettings()
 				if got["path"] != cfg.Path {
 					t.Errorf("%s: StorageSettings()[path] = %q, want %q", b.binary, got["path"], cfg.Path)
+				}
+				if got["holdStore"] != "true" {
+					t.Errorf("%s: StorageSettings()[holdStore] = %q, want true", b.binary, got["holdStore"])
 				}
 				if keys := lifecycleKeys(got); !reflect.DeepEqual(keys, refKeys) {
 					t.Errorf("%s: lifecycle settings = %v, objstore-server has %v", b.binary, keys, refKeys)

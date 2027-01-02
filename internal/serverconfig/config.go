@@ -163,7 +163,8 @@ const (
 const DefaultLifecycleInterval = time.Hour
 
 // StorageSettings returns the settings objstore-server passes to its storage
-// backend: path, and for the local backend the lifecycle settings.
+// backend: path, and for the local backend the lifecycle settings and the one
+// with which the server holds its store.
 func (c *Config) StorageSettings() map[string]string {
 	settings := map[string]string{"path": c.Path}
 	if c.Backend != "local" {
@@ -181,6 +182,8 @@ func (c *Config) StorageSettings() map[string]string {
 		settings["lifecycleInterval"] = c.Lifecycle.Interval.String()
 	}
 	settings["runLifecycle"] = strconv.FormatBool(c.Lifecycle.Run)
+	// While the server runs, the CLI on the same directory changes no policy.
+	settings["holdStore"] = "true"
 	return settings
 }
 
