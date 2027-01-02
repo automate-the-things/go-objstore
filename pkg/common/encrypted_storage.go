@@ -15,6 +15,7 @@ package common
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -53,6 +54,10 @@ type encryptedStorage struct {
 // parts do not join into such a stream. It therefore offers neither
 // MultipartUploader nor BucketManager, whatever the wrapped storage offers,
 // and the facade reports ErrNotSupported for a wrapped backend.
+//
+// For the same reason no byte range of an object can be decrypted on its own.
+// The wrapper is a RangeReader, but GetRange returns ErrNotSupported for every
+// object and never decrypts the whole object to serve a part of it.
 func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) Storage {
 	return &encryptedStorage{
 		underlying:       underlying,
@@ -164,6 +169,13 @@ func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.R
 	}, nil
 }
 
+// GetRange returns an error wrapping ErrNotSupported, without a call to the
+// underlying storage or to an Encrypter: each object is sealed as one stream,
+// so a range of it can only be had by decrypting the object from its start.
+func (e *encryptedStorage) GetRange(context.Context, string, ByteRange) (*RangeResult, error) {
+	return nil, fmt.Errorf("%w: ranged read of an object encrypted as one stream", ErrNotSupported)
+}
+
 // GetMetadata retrieves metadata for an object (metadata is not encrypted)
 func (e *encryptedStorage) GetMetadata(ctx context.Context, key string) (*Metadata, error) {
 	return e.underlying.GetMetadata(ctx, key)
@@ -263,3 +275,6 @@ func (e *encryptedStorage) GetPolicies() ([]LifecyclePolicy, error) {
 
 // Ensure encryptedStorage implements Storage interface at compile time
 var _ Storage = (*encryptedStorage)(nil)
+
+// Ensure the wrapper answers ranged reads itself at compile time
+var _ RangeReader = (*encryptedStorage)(nil)

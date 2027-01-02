@@ -164,6 +164,12 @@ var (
 	// ErrPartMismatch is returned when an ETag or part number given at
 	// completion does not match an uploaded part.
 	ErrPartMismatch = fmt.Errorf("common: part mismatch: %w", ErrInvalidArgument)
+
+	// ErrRangeNotSatisfiable is returned when a byte range holds no byte of
+	// the object. It does not wrap ErrInvalidArgument, so a caller can tell it
+	// from a malformed range. Providers return it as a
+	// *RangeNotSatisfiableError, which carries the object size.
+	ErrRangeNotSatisfiable = errors.New("common: range not satisfiable")
 )
 
 // ErrorCode is the canonical classification of an error, independent of
@@ -223,7 +229,8 @@ func Classify(err error) ErrorCode {
 		return CodeFailedPrecondition
 	case errors.Is(err, ErrAlreadyExists):
 		return CodeAlreadyExists
-	case errors.Is(err, ErrInvalidArgument):
+	case errors.Is(err, ErrInvalidArgument),
+		errors.Is(err, ErrRangeNotSatisfiable):
 		return CodeInvalidArgument
 	case errors.Is(err, ErrPermissionDenied),
 		// Raw filesystem permission errors leaked by backends.

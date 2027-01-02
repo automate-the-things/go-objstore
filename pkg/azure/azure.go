@@ -92,6 +92,20 @@ var (
 		}
 		return resp.Body(azblob.RetryReaderOptions{}), nil
 	}
+	azureDownloadRangeFn = func(ctx context.Context, b azblob.BlockBlobURL, offset, count, size int64, ifMatch string) (io.ReadCloser, error) {
+		resp, err := b.Download(ctx, offset, count, azblob.BlobAccessConditions{
+			ModifiedAccessConditions: azblob.ModifiedAccessConditions{IfMatch: azblob.ETag(ifMatch)},
+		}, false, azblob.ClientProvidedKeyOptions{})
+		if err != nil {
+			return nil, err
+		}
+		body := resp.Body(azblob.RetryReaderOptions{})
+		if err := checkRangeAnswer(resp.Response(), offset, count, size, ifMatch); err != nil {
+			_ = body.Close()
+			return nil, err
+		}
+		return body, nil
+	}
 	azureDeleteFn = func(ctx context.Context, b azblob.BlockBlobURL) error {
 		_, err := b.Delete(ctx, azblob.DeleteSnapshotsOptionNone, azblob.BlobAccessConditions{})
 		return err
@@ -104,7 +118,7 @@ var (
 		return &BlobProperties{
 			Size:            resp.ContentLength(),
 			ContentType:     resp.ContentType(),
-			ContentEncoding: resp.ContentEncoding(),
+			ContentEncoding: contentEncodings(resp.Response()),
 			LastModified:    resp.LastModified(),
 			ETag:            string(resp.ETag()),
 			Metadata:        resp.NewMetadata(),
@@ -155,6 +169,9 @@ func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader) error {
 }
 func (b blobWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return azureDownloadFn(ctx, b.BlockBlobURL)
+}
+func (b blobWrapper) NewRangeReader(ctx context.Context, offset, count, size int64, ifMatch string) (io.ReadCloser, error) {
+	return azureDownloadRangeFn(ctx, b.BlockBlobURL, offset, count, size, ifMatch)
 }
 func (b blobWrapper) Delete(ctx context.Context) error {
 	return azureDeleteFn(ctx, b.BlockBlobURL)

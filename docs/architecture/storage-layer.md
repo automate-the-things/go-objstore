@@ -1,6 +1,6 @@
 # Storage Layer Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 The storage layer provides a unified interface for object storage operations across different backends. This document describes the interface design, backend implementations, and key concepts.
@@ -41,6 +41,53 @@ Context-aware versions of basic operations that support cancellation and timeout
 - `Archive` - Move an object to archival storage
 
 All backends implement the complete interface, ensuring consistent behavior across different storage systems.
+
+## Ranged reads
+
+A backend can offer a ranged read, `common.RangeReader`, beside `Storage`. It is an optional capability found by type assertion, and `Storage` has no method for it. `common.ReadRange(ctx, storage, key, r)` makes the assertion and returns `ErrNotSupported` for a storage without the capability. `objstore.GetRange` is the facade call.
+
+`local`, `memory`, `s3`, `gcs` and `azure` offer it. In every answer the bytes, the size and the ETag are of one revision of the object:
+
+- `s3` serves a range with one `GetObject` that carries a `Range` header; offset, length, size and ETag come from that same answer. When the range cannot be met, the size in the error comes from a `HeadObject`, and is the size of the revision that request finds. If the range can be met at that size, the object was replaced between the two requests and the call returns `ErrUnavailable`. A replacement that the range does not fit either gives `RangeNotSatisfiableError` with the size of the replacement. If the `HeadObject` names no size, the call returns `ErrNotSupported`. An S3 endpoint that ignores the header, answers without a 206 or with another range, or sends no ETag gives `ErrNotSupported`; its bytes are never handed on. An answer without a byte counts as one of an empty object only when its `Content-Range` names no other size.
+- `gcs` takes the size and the ETag from the object's attributes and reads the bytes on the condition that the generation and metageneration are unchanged. If the object changed in between, it starts again, at most three times, and then returns an error wrapping `ErrUnavailable`. Attributes that name no generation, no metageneration or no ETag are refused with `ErrNotSupported` before the bytes are asked for. So is an answer that names another generation, metageneration, size, first byte or length than asked for. The range counts stored bytes, so a range of a gzip-encoded object is a range of its compressed bytes.
+- `azure` takes the size and the ETag from the blob's properties and downloads the range with `If-Match` on that ETag. If the blob changed in between, it starts again as `gcs` does. A blob with gzip among its content encodings, and one whose properties name no ETag or no size, is refused with `ErrNotSupported` before its bytes are asked for. So is an answer that is not a 206 with the `Content-Range` asked for and the ETag of the properties; its bytes are never handed on. A `BlobAPI` of the caller that has no `NewRangeReader` method gives `ErrNotSupported`.
+
+On the three cloud backends the body is bound to the range, also when the answer names no `Content-Length`. One that ends earlier fails with `io.ErrUnexpectedEOF`, and one that goes on after the range fails with `ErrNotSupported` in place of the end of the file. The read that returns the last byte of the range does not look further, so a caller that reads `Length` bytes and closes the body does not wait for the end of the answer, and does not learn of bytes after the range.
+
+### The range
+
+| `common.ByteRange` | Bytes read |
+|---|---|
+| `{Offset: a, Length: n}` | `n` bytes from byte `a`, counted from 0 |
+| `{Offset: a}` | from byte `a` to the end |
+| `{Length: n, Suffix: true}` | the last `n` bytes |
+| `{}` | the whole object |
+
+`ByteRange.Resolve` holds the rules, the same for every backend:
+
+- An end past the size is cut to the size. A suffix longer than the object is the whole object.
+- A negative `Offset` or `Length`, and a suffix with an `Offset` or without a `Length`, is `ErrInvalidArgument`. The object is not looked up.
+- An `Offset` at or past the size cannot be satisfied, and neither can any range of an empty object. The error is `*RangeNotSatisfiableError`, which carries the object size and unwraps to `ErrRangeNotSatisfiable`.
+- A missing key is `ErrKeyNotFound`. On `local` that includes a key below an existing object, `a/b` where `a` is an object.
+- A cloud backend that is not configured is `ErrNotConfigured`, and a manager that is bound to no bucket is `ErrBucketNotSet`. A `local` backend that is not configured has no directory and is `ErrPathNotSet`. `memory` needs no configuration.
+- `ErrNotSupported` can also concern one object. A caller treats it as a storage without the capability.
+
+### The result
+
+- `RangeResult` has the body, the `Offset` and `Length` served, the total `Size` and the `ETag`. The caller closes the body.
+- The bytes, `Size` and `ETag` are of one revision, also when the object is overwritten or deleted while the body is read. The body can then fail, but it never mixes two revisions.
+- Two calls are not tied together. A caller that reads an object in several ranges compares `ETag` between the results and starts over when it differs.
+- `GetMetadata` and the listing of `local` take the size and the ETag from the object file, as the ranged read does, so they agree with it after overlapping puts.
+- On `local` and `memory` the ETag is built from whole seconds and the size. Two writes of the same size within one second share an ETag.
+- `local` with an at-rest encrypter refuses every object with `ErrNotSupported`, because each object is encrypted as one stream.
+
+### Wrappers
+
+A type that wraps a `Storage` follows one of these rules:
+
+- A wrapper that does not change the bytes read, a read-only wrapper among them, has `GetRange` and forwards through `common.ReadRange`.
+- A wrapper that changes the bytes has `GetRange` and returns `ErrNotSupported`, as the [encryption wrapper](encryption.md#encrypting-wrapper) does.
+- A wrapper without the method hides the capability. The comment of its constructor says so, and a test covers it.
 
 ## Backend Implementations
 

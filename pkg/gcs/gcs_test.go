@@ -380,6 +380,13 @@ func (f *fakeObj) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(f.data)), nil
 }
 
+func (f *fakeObj) NewRangeReader(_ context.Context, _, _, offset, length int64) (io.ReadCloser, error) {
+	if f.err {
+		return nil, errReadError
+	}
+	return io.NopCloser(bytes.NewReader(f.data[offset : offset+length])), nil
+}
+
 func (f *fakeObj) Delete(ctx context.Context) error {
 	if f.deleteErr {
 		return errDelErr

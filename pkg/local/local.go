@@ -367,7 +367,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	// Get file info for ETag (using modification time as simple ETag)
 	info, err := root.Stat(name)
 	if err == nil {
-		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
+		metadata.ETag = objectETag(info.ModTime(), size)
 	}
 
 	// Add at-rest encryption metadata if encrypted
@@ -535,7 +535,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	}
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
+	metadata.ETag = objectETag(info.ModTime(), info.Size())
 
 	return l.saveMetadata(key, metadata)
 }
@@ -782,7 +782,7 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 			metadata = &common.Metadata{
 				Size:         info.Size(),
 				LastModified: info.ModTime(),
-				ETag:         fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size()),
+				ETag:         objectETag(info.ModTime(), info.Size()),
 			}
 		}
 
@@ -908,7 +908,10 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	})
 }
 
-// loadMetadata loads metadata from a sidecar file.
+// loadMetadata loads metadata from a sidecar file. Size and ETag are those of
+// the object file, as in GetRange: the file and the sidecar are published one
+// after the other, so after overlapping puts the sidecar can be of another
+// put than the file.
 func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err := l.validateKey(key); err != nil {
 		return nil, err
@@ -931,6 +934,21 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, err
 	}
+
+	info, err := root.Stat(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		// A directory is a prefix of other keys; the sidecar is left from an
+		// object that had its name.
+		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+	}
+	metadata.Size = info.Size()
+	metadata.ETag = objectETag(info.ModTime(), info.Size())
 
 	return &metadata, nil
 }

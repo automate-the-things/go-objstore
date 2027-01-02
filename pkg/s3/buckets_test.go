@@ -23,7 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -84,6 +86,11 @@ type fakeS3 struct {
 	createInput *s3.CreateBucketInput
 	creates     int // CreateBucket requests received
 	bodyTypes   []string
+
+	getInput    *s3.GetObjectInput
+	openBodies  int                       // GetObject bodies not closed yet
+	answerRange func(*s3.GetObjectOutput) // changes the answer to a ranged GetObject
+	answerHead  func(*s3.HeadObjectOutput)
 }
 
 func newFakeS3(buckets ...string) *fakeS3 {
@@ -217,7 +224,57 @@ func (f *fakeS3) getObject(in *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
 	if !ok {
 		return nil, awsErr(s3.ErrCodeNoSuchKey)
 	}
-	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(o.data))}, nil
+	f.getInput = in
+	out := &s3.GetObjectOutput{ETag: aws.String(etagOf(o.data))}
+	data := o.data
+	if in.Range != nil {
+		first, last, ok := fakeRange(*in.Range, len(data))
+		if !ok {
+			return nil, sdkFailure("InvalidRange", http.StatusRequestedRangeNotSatisfiable)
+		}
+		out.ContentRange = aws.String(fmt.Sprintf("bytes %d-%d/%d", first, last, len(data)))
+		data = data[first : last+1]
+	}
+	out.ContentLength = aws.Int64(int64(len(data)))
+	out.Body = &fakeBody{Reader: bytes.NewReader(data), f: f}
+	if in.Range != nil && f.answerRange != nil {
+		f.answerRange(out)
+	}
+	f.openBodies++
+	return out, nil
+}
+
+// fakeRange returns the first and the last byte the Range header selects in an
+// object of size bytes, or false when it selects none.
+func fakeRange(header string, size int) (first, last int, ok bool) {
+	from, to, _ := strings.Cut(strings.TrimPrefix(header, "bytes="), "-")
+	last = size - 1
+	if from == "" {
+		n, _ := strconv.Atoi(to)
+		return max(size-n, 0), last, size > 0 && n > 0
+	}
+	first, _ = strconv.Atoi(from)
+	if to != "" {
+		n, _ := strconv.Atoi(to)
+		last = min(n, last)
+	}
+	return first, last, first < size
+}
+
+// fakeBody is the body of a GetObject answer; its first Close is counted.
+type fakeBody struct {
+	io.Reader
+	f    *fakeS3
+	once sync.Once
+}
+
+func (b *fakeBody) Close() error {
+	b.once.Do(func() {
+		b.f.mu.Lock()
+		defer b.f.mu.Unlock()
+		b.f.openBodies--
+	})
+	return nil
 }
 
 func (f *fakeS3) GetObject(in *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
@@ -226,12 +283,24 @@ func (f *fakeS3) GetObject(in *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
 	return f.getObject(in)
 }
 
-func (f *fakeS3) GetObjectWithContext(ctx context.Context, in *s3.GetObjectInput, _ ...request.Option) (*s3.GetObjectOutput, error) {
+func (f *fakeS3) GetObjectWithContext(ctx context.Context, in *s3.GetObjectInput, opts ...request.Option) (*s3.GetObjectOutput, error) {
 	defer f.mu.Unlock()
 	if err := f.begin(ctx, "GetObject"); err != nil {
 		return nil, err
 	}
-	return f.getObject(in)
+	out, err := f.getObject(in)
+	if err != nil {
+		return nil, err
+	}
+	// The SDK hands the status of the answer to the handlers of the options.
+	status := http.StatusOK
+	if out.ContentRange != nil {
+		status = http.StatusPartialContent
+	}
+	req := &request.Request{HTTPResponse: &http.Response{StatusCode: status}}
+	req.ApplyOptions(opts...)
+	req.Handlers.Complete.Run(req)
+	return out, nil
 }
 
 func (f *fakeS3) HeadObjectWithContext(ctx context.Context, in *s3.HeadObjectInput, _ ...request.Option) (*s3.HeadObjectOutput, error) {
@@ -247,14 +316,18 @@ func (f *fakeS3) HeadObjectWithContext(ctx context.Context, in *s3.HeadObjectInp
 	if !ok {
 		return nil, awsErr("NotFound")
 	}
-	return &s3.HeadObjectOutput{
+	out := &s3.HeadObjectOutput{
 		ContentLength:   aws.Int64(int64(len(o.data))),
 		LastModified:    aws.Time(o.modified),
 		ETag:            aws.String(etagOf(o.data)),
 		ContentType:     o.ctype,
 		ContentEncoding: o.cenc,
 		Metadata:        o.meta,
-	}, nil
+	}
+	if f.answerHead != nil {
+		f.answerHead(out)
+	}
+	return out, nil
 }
 
 func (f *fakeS3) deleteObject(in *s3.DeleteObjectInput) (*s3.DeleteObjectOutput, error) {

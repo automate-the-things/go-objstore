@@ -926,3 +926,46 @@ func TestEncryptedStorage_MissingKeyID_UsesDefault(t *testing.T) {
 		t.Error("read with default keyA: want error, got nil")
 	}
 }
+
+// untouchedStorage offers every method of Storage and RangeReader, and panics
+// on a call to any of them.
+type untouchedStorage struct {
+	Storage
+	RangeReader
+}
+
+// untouchedFactory counts the encrypters it is asked for.
+type untouchedFactory struct {
+	mockEncrypterFactory
+	asked int
+}
+
+func (f *untouchedFactory) GetEncrypter(keyID string) (Encrypter, error) {
+	f.asked++
+	return f.mockEncrypterFactory.GetEncrypter(keyID)
+}
+
+func TestEncryptedStorage_GetRangeRefused(t *testing.T) {
+	underlying := &untouchedStorage{}
+	if _, ok := Storage(underlying).(RangeReader); !ok {
+		t.Fatal("the underlying storage must offer ranged reads for this test to mean anything")
+	}
+	factory := &untouchedFactory{mockEncrypterFactory: mockEncrypterFactory{defaultKeyID: "key1"}}
+	wrapped := NewEncryptedStorage(underlying, factory)
+	if _, ok := wrapped.(RangeReader); !ok {
+		t.Fatal("the wrapper does not answer ranged reads itself")
+	}
+
+	for _, r := range []ByteRange{{}, {Offset: 1, Length: 1}, {Offset: 1}, {Length: 1, Suffix: true}} {
+		res, err := ReadRange(context.Background(), wrapped, "k", r)
+		if !errors.Is(err, ErrNotSupported) {
+			t.Errorf("%+v: err = %v, want ErrNotSupported", r, err)
+		}
+		if res != nil {
+			t.Errorf("%+v: result = %+v, want nil", r, res)
+		}
+	}
+	if factory.asked != 0 {
+		t.Errorf("the factory was asked for %d encrypters, want none", factory.asked)
+	}
+}

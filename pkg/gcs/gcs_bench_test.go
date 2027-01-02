@@ -98,6 +98,14 @@ func (m *mockGCSObject) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
+func (m *mockGCSObject) NewRangeReader(_ context.Context, _, _, offset, length int64) (io.ReadCloser, error) {
+	data, ok := m.bucket.objects[m.name]
+	if !ok {
+		return nil, storage.ErrObjectNotExist
+	}
+	return io.NopCloser(bytes.NewReader(data[offset : offset+length])), nil
+}
+
 func (m *mockGCSObject) Delete(ctx context.Context) error {
 	delete(m.bucket.objects, m.name)
 	return nil
