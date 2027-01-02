@@ -488,8 +488,8 @@ func (p *pass) runWithSets(ctx context.Context, policies []common.LifecyclePolic
 			switch {
 			case at >= 0 && (obj.Metadata == nil || obj.Metadata.LastModified.IsZero()):
 				if !blocked[rules[at].ID] {
-					unknown = errors.Join(unknown, fmt.Errorf("policy %q removed nothing: the listing gave no modification time for %q",
-						rules[at].ID, obj.Key))
+					unknown = errors.Join(unknown, fmt.Errorf("policy %q removed nothing: %w for %q",
+						rules[at].ID, errNoModified, obj.Key))
 				}
 				blocked[rules[at].ID] = true
 				continue
@@ -588,6 +588,9 @@ var (
 	// ErrPolicyUnread is its answer when it cannot tell, because its policies
 	// cannot be read.
 	ErrPolicyUnread = errors.New("the lifecycle policies cannot be read")
+	// errNoModified keeps the sets of a keep-newest policy, because the time
+	// of one of them is unknown.
+	errNoModified = errors.New("the listing gave no modification time")
 )
 
 // authorizationKey is the context key of the policy a pass acts for.
