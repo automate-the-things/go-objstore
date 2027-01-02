@@ -82,7 +82,6 @@ func TestCloudLikeContract(t *testing.T) {
 	}
 }
 
-// TestMemoryExpectations covers what memory does beyond the contract.
 // brokenArchive is memory with another Archive.
 type brokenArchive struct {
 	common.Storage
@@ -128,6 +127,23 @@ func TestCheckArchive(t *testing.T) {
 		"other bytes": {storagetest.ErrArchiveCopy, func(_ common.Storage, key string, dst common.Archiver) error {
 			return dst.Put(key, strings.NewReader("x"))
 		}},
+		"error dropped": {storagetest.ErrArchiveError, func(s common.Storage, key string, dst common.Archiver) error {
+			_ = s.Archive(key, dst)
+			return nil
+		}},
+		"error replaced": {storagetest.ErrArchiveError, func(s common.Storage, key string, dst common.Archiver) error {
+			if err := s.Archive(key, dst); err != nil {
+				return errSDK
+			}
+			return nil
+		}},
+		"source deleted after an error": {storagetest.ErrArchiveSource, func(s common.Storage, key string, dst common.Archiver) error {
+			err := s.Archive(key, dst)
+			if err != nil {
+				return errors.Join(err, s.Delete(key))
+			}
+			return nil
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := storagetest.CheckArchive(brokenArchive{memory.New(), tc.archive})
@@ -138,6 +154,7 @@ func TestCheckArchive(t *testing.T) {
 	}
 }
 
+// TestMemoryExpectations covers what memory does beyond the contract.
 func TestMemoryExpectations(t *testing.T) {
 	ctx := t.Context()
 	s := memory.New()

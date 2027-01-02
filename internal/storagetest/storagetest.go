@@ -113,6 +113,12 @@ var (
 	ErrArchiveCopy = errors.New("archive: wrong copy at the destination")
 	// ErrArchiveSource reports that Archive did not keep the source.
 	ErrArchiveSource = errors.New("archive: source not kept")
+	// ErrArchiveError reports that Archive did not return the error of a
+	// destination whose Put failed.
+	ErrArchiveError = errors.New("archive: error of the destination not returned")
+
+	// errRefused is the error of a refusingArchiver.
+	errRefused = errors.New("destination refuses the copy")
 )
 
 // archived is one Put a recordingArchiver received.
@@ -134,9 +140,15 @@ func (a *recordingArchiver) Put(key string, data io.Reader) error {
 	return nil
 }
 
+// refusingArchiver is an Archiver whose Put fails.
+type refusingArchiver struct{}
+
+func (refusingArchiver) Put(string, io.Reader) error { return errRefused }
+
 // CheckArchive reports how Archive of s breaks the contract: it gives the
-// destination one copy with the key and the bytes of the source, and the
-// source keeps its content.
+// destination one copy with the key and the bytes of the source, it returns an
+// error that wraps the one of a destination whose Put fails, and the source
+// keeps its content in both cases.
 func CheckArchive(s common.Storage) error {
 	const key, content = "archive/source.bin", "archived \x00 content"
 	if err := s.Put(key, strings.NewReader(content)); err != nil {
@@ -149,6 +161,17 @@ func CheckArchive(s common.Storage) error {
 	if want := []archived{{key: key, content: content}}; !reflect.DeepEqual(dst.puts, want) {
 		return fmt.Errorf("%w: received %q, want %q", ErrArchiveCopy, dst.puts, want)
 	}
+	if err := checkSource(s, key, content); err != nil {
+		return err
+	}
+	if err := s.Archive(key, refusingArchiver{}); !errors.Is(err, errRefused) {
+		return fmt.Errorf("%w: err = %v, want %w", ErrArchiveError, err, errRefused)
+	}
+	return checkSource(s, key, content)
+}
+
+// checkSource reports whether the source of an Archive lost its content.
+func checkSource(s common.Storage, key, content string) error {
 	r, err := s.Get(key)
 	if err != nil {
 		return fmt.Errorf("%w: get: %w", ErrArchiveSource, err)
@@ -320,7 +343,7 @@ func Run(t *testing.T, newStorage StoreFactory, opts ...Option) {
 		equal(t, read(t, r, err), "body", "content after update")
 	})
 
-	t.Run("archive copies and keeps the source", func(t *testing.T) {
+	t.Run("archive copies, reports a failed copy and keeps the source", func(t *testing.T) {
 		noErr(t, CheckArchive(newStorage(t)), "Archive")
 	})
 
