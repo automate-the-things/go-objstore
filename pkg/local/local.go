@@ -114,6 +114,13 @@ type Local struct {
 	// root itself is safe for concurrent use.
 	rootMu sync.Mutex
 	root   *os.Root
+
+	// releaseHold ends the hold of a server on the store, see holdStore. It is
+	// nil in a store that does not hold. holdMu guards it. changeMu is held by
+	// the one policy change under way in a store that does not hold.
+	holdMu      sync.Mutex
+	releaseHold func()
+	changeMu    sync.Mutex
 }
 
 // fsRoot returns the store's root, opening it on first use for a Local built

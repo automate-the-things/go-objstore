@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,23 +180,103 @@ func TestStoreLock_NameIsReserved(t *testing.T) {
 				t.Errorf("mode of the lock file = %v, want 0600", info.Mode().Perm())
 			}
 
-			ctx, key := t.Context(), tc.name
-			calls := map[string]func() error{
-				"Put":            func() error { return l.Put(key, bytes.NewBufferString("x")) },
-				"Get":            func() error { _, err := l.Get(key); return err },
-				"Delete":         func() error { return l.Delete(key) },
-				"GetMetadata":    func() error { _, err := l.GetMetadata(ctx, key); return err },
-				"UpdateMetadata": func() error { return l.UpdateMetadata(ctx, key, &common.Metadata{}) },
-			}
-			for name, call := range calls {
-				if err := call(); !errors.Is(err, common.ErrInvalidArgument) {
-					t.Errorf("%s(%q) = %v, want ErrInvalidArgument", name, key, err)
-				}
-			}
-
+			requireReserved(t, l, tc.name)
 			requireNoKeys(t, l)
 		})
 	}
+}
+
+// requireReserved checks that no call on an object takes key.
+func requireReserved(t *testing.T, l *Local, key string) {
+	t.Helper()
+	ctx := t.Context()
+	calls := map[string]func() error{
+		"Put":            func() error { return l.Put(key, bytes.NewBufferString("x")) },
+		"Get":            func() error { _, err := l.Get(key); return err },
+		"Delete":         func() error { return l.Delete(key) },
+		"GetMetadata":    func() error { _, err := l.GetMetadata(ctx, key); return err },
+		"UpdateMetadata": func() error { return l.UpdateMetadata(ctx, key, &common.Metadata{}) },
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("%s(%q) = %v, want ErrInvalidArgument", name, key, err)
+		}
+	}
+}
+
+// TestStoreHold_NameIsReserved: the file a server holds its store with is no
+// object, for a call on its name as for a listing.
+func TestStoreHold_NameIsReserved(t *testing.T) {
+	dir := t.TempDir()
+	l := openStores(t, dir, 1)[0]
+	mustHoldStore(t, l)
+	info, err := os.Stat(filepath.Join(dir, storeHoldName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 || info.Size() != 0 {
+		t.Errorf("hold file: mode %v, %d bytes, want 0600 and no bytes", info.Mode().Perm(), info.Size())
+	}
+	requireReserved(t, l, storeHoldName)
+	requireNoKeys(t, l)
+}
+
+// mustHoldStore takes the hold of l's store until t ends.
+func mustHoldStore(t *testing.T, l *Local) {
+	t.Helper()
+	root, err := l.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := l.holdStore(root)
+	if err != nil || release == nil {
+		t.Fatalf("holdStore() = %v, released by a func: %v", err, release != nil)
+	}
+	t.Cleanup(release)
+}
+
+// TestStoreHold_ChangeBesideHold: the hold refuses a policy change of a store
+// without it after storeHoldWait, and is refused itself while a change is made.
+func TestStoreHold_ChangeBesideHold(t *testing.T) {
+	setStoreLockWait(t, 30*time.Millisecond)
+	setStoreHoldWait(t, 30*time.Millisecond)
+	dir := t.TempDir()
+	stores := openStores(t, dir, 2)
+	root, err := stores[0].fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done, err := stores[1].lockPolicyChange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores[0].holdStore(root); !errors.Is(err, common.ErrUnavailable) {
+		t.Errorf("holdStore() during a change = %v, want ErrUnavailable", err)
+	}
+	done()
+
+	release, err := stores[0].holdStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores[1].lockPolicyChange(); !errors.Is(err, common.ErrUnavailable) || !strings.Contains(err.Error(), strconv.Quote(dir)) {
+		t.Errorf("lockPolicyChange() of a held store = %v, want ErrUnavailable with the path", err)
+	}
+	release()
+	done, err = stores[1].lockPolicyChange()
+	if err != nil {
+		t.Fatalf("lockPolicyChange() after the hold = %v", err)
+	}
+	done()
+}
+
+// setStoreHoldWait changes storeHoldWait until t ends.
+func setStoreHoldWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := storeHoldWait
+	storeHoldWait = d
+	t.Cleanup(func() { storeHoldWait = old })
 }
 
 // requireNoKeys checks that neither listing shows a key.
