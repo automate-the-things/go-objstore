@@ -71,6 +71,10 @@ func ExampleNewStorage_local() {
 		fmt.Println("new storage:", err)
 		return
 	}
+	// The local backend keeps its directory open until it is closed.
+	if c, ok := storage.(interface{ Close() }); ok {
+		defer c.Close()
+	}
 
 	ctx := context.Background()
 	meta := &common.Metadata{ContentType: "text/plain"}
