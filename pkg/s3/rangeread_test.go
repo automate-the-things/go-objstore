@@ -21,8 +21,12 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/storagetest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -146,7 +150,7 @@ func TestGetRange_NoContentLength(t *testing.T) {
 		wantErr          error
 	}{
 		{"all bytes", "234", "234", nil},
-		{"too many bytes", "2345", "234", nil},
+		{"too many bytes", "2345", "234", common.ErrNotSupported},
 		{"too few bytes", "23", "23", io.ErrUnexpectedEOF},
 		{"no bytes", "", "", io.ErrUnexpectedEOF},
 	}
@@ -173,6 +177,138 @@ func TestGetRange_NoContentLength(t *testing.T) {
 			}
 			assertNoOpenBody(t, f)
 		})
+	}
+}
+
+// servedS3 is an S3 over the client of the SDK, whose requests handler answers.
+func servedS3(t *testing.T, handler http.HandlerFunc) *S3 {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return signingS3(t, &partServer{Server: srv})
+}
+
+// rangeAnswer answers a GetObject with status, contentRange and body, chunked
+// when contentLength is negative, and a HeadObject with size.
+func rangeAnswer(status int, contentRange string, contentLength int, body string, size int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"tag"`)
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+			return
+		}
+		if contentRange != "" {
+			w.Header().Set("Content-Range", contentRange)
+		}
+		if contentLength >= 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(contentLength))
+		}
+		w.WriteHeader(status)
+		// A flush before the end makes the answer a chunked one.
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// TestGetRange_AnswerRefused checks answers that contradict the request or
+// themselves, as the SDK hands them on.
+func TestGetRange_AnswerRefused(t *testing.T) {
+	tests := []struct {
+		name   string
+		answer http.HandlerFunc
+	}{
+		{"whole object with the range asked for, chunked", rangeAnswer(http.StatusOK, "bytes 2-4/10", -1, rangeObject, 10)},
+		{"200 with the range", rangeAnswer(http.StatusOK, "bytes 2-4/10", 3, "234", 10)},
+		{"range of a non-empty object without a body", rangeAnswer(http.StatusPartialContent, "bytes 2-4/10", 0, "", 10)},
+		{"other range of a non-empty object without a body", rangeAnswer(http.StatusPartialContent, "bytes 0-2/10", 0, "", 10)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := servedS3(t, tt.answer)
+			res, err := s.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 3})
+			if !errors.Is(err, common.ErrNotSupported) || errors.Is(err, common.ErrUnavailable) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if res != nil {
+				_ = res.Body.Close()
+				t.Errorf("result %+v, want none", res)
+			}
+		})
+	}
+}
+
+// TestGetRange_EmptyObjectAnswer checks the answers an endpoint gives for a
+// range of an empty object in place of a 416.
+func TestGetRange_EmptyObjectAnswer(t *testing.T) {
+	for name, answer := range map[string]http.HandlerFunc{
+		"200": rangeAnswer(http.StatusOK, "", 0, "", 0),
+		"206": rangeAnswer(http.StatusPartialContent, "bytes 0--1/0", 0, "", 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := servedS3(t, answer).GetRange(context.Background(), "k", common.ByteRange{})
+			var unsatisfiable *common.RangeNotSatisfiableError
+			if !errors.As(err, &unsatisfiable) || unsatisfiable.Size != 0 {
+				t.Errorf("err = %v, want *RangeNotSatisfiableError with size 0", err)
+			}
+		})
+	}
+}
+
+// TestGetRange_ChunkedBody checks the end of a chunked answer as the SDK hands
+// it on.
+func TestGetRange_ChunkedBody(t *testing.T) {
+	tests := []struct {
+		name, sent, want string
+		wantErr          error
+	}{
+		{"the range", "234", "234", nil},
+		{"longer", "23456789", "234", common.ErrNotSupported},
+		{"shorter", "23", "23", io.ErrUnexpectedEOF},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := servedS3(t, rangeAnswer(http.StatusPartialContent, "bytes 2-4/10", -1, tt.sent, 10))
+			res, err := s.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			got, err := io.ReadAll(res.Body)
+			if string(got) != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("body = %q, %v, want %q, %v", got, err, tt.want, tt.wantErr)
+			}
+			if _, again := res.Body.Read(make([]byte, 1)); tt.wantErr == common.ErrNotSupported && !errors.Is(again, tt.wantErr) {
+				t.Errorf("the next Read = %v, want %v", again, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestGetRange_ExactReadDoesNotWait reads the bytes of the range and closes the
+// body while the endpoint holds the answer open.
+func TestGetRange_ExactReadDoesNotWait(t *testing.T) {
+	s := servedS3(t, func(w http.ResponseWriter, r *http.Request) {
+		rangeAnswer(http.StatusPartialContent, "bytes 2-4/10", -1, "234", 10)(w, r)
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	})
+	res, err := s.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	got := make([]byte, res.Length)
+	go func() {
+		_, err := io.ReadFull(res.Body, got)
+		done <- errors.Join(err, res.Body.Close())
+	}()
+	select {
+	case err := <-done:
+		if err != nil || string(got) != "234" {
+			t.Errorf("body = %q, %v, want 234", got, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read of the range waits for the end of the answer")
 	}
 }
 

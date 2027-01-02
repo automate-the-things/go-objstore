@@ -283,12 +283,24 @@ func (f *fakeS3) GetObject(in *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
 	return f.getObject(in)
 }
 
-func (f *fakeS3) GetObjectWithContext(ctx context.Context, in *s3.GetObjectInput, _ ...request.Option) (*s3.GetObjectOutput, error) {
+func (f *fakeS3) GetObjectWithContext(ctx context.Context, in *s3.GetObjectInput, opts ...request.Option) (*s3.GetObjectOutput, error) {
 	defer f.mu.Unlock()
 	if err := f.begin(ctx, "GetObject"); err != nil {
 		return nil, err
 	}
-	return f.getObject(in)
+	out, err := f.getObject(in)
+	if err != nil {
+		return nil, err
+	}
+	// The SDK hands the status of the answer to the handlers of the options.
+	status := http.StatusOK
+	if out.ContentRange != nil {
+		status = http.StatusPartialContent
+	}
+	req := &request.Request{HTTPResponse: &http.Response{StatusCode: status}}
+	req.ApplyOptions(opts...)
+	req.Handlers.Complete.Run(req)
+	return out, nil
 }
 
 func (f *fakeS3) HeadObjectWithContext(ctx context.Context, in *s3.HeadObjectInput, _ ...request.Option) (*s3.HeadObjectOutput, error) {
