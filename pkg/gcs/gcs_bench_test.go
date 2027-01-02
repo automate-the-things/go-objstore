@@ -103,6 +103,10 @@ func (m *mockGCSObject) Delete(ctx context.Context) error {
 	return nil
 }
 
+func (m *mockGCSObject) DeleteIfUnchanged(ctx context.Context, _, _ int64) error {
+	return m.Delete(ctx)
+}
+
 func (m *mockGCSObject) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	data, ok := m.bucket.objects[m.name]
 	if !ok {
