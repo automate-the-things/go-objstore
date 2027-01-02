@@ -490,6 +490,9 @@ func lockAccountRules(account string) (unlock func()) {
 // AddPolicy adds a new lifecycle policy by configuring Azure Blob lifecycle management.
 // The stores of one storage account in a process change its rules one at a time.
 func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := common.RefuseKeepNewest(policy, "azure"); err != nil {
+		return err
+	}
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
 	}

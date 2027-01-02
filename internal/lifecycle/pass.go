@@ -72,6 +72,23 @@ func KeepNewestRules(policies []common.LifecyclePolicy) []keepnewest.Rule {
 	return rules
 }
 
+// ExpiredSets returns the backup sets that rules remove at now. It logs each rule
+// that has too few complete sets, for which nothing expires.
+func ExpiredSets(ctx context.Context, entries []keepnewest.Entry, rules []keepnewest.Rule, now time.Time) []keepnewest.Set {
+	kept, expire := keepnewest.Plan(entries, rules, now)
+	complete := make(map[string]int) // by rule ID
+	for i := range kept {
+		complete[kept[i].RuleID]++
+	}
+	for _, rule := range rules {
+		if n := complete[rule.ID]; n < rule.N {
+			slog.WarnContext(ctx, "Nothing expires for the keep-newest policy, it has too few complete backup sets",
+				slog.String("policy_id", rule.ID), slog.Int("complete_sets", n), slog.Int("keep_newest", rule.N))
+		}
+	}
+	return expire
+}
+
 // revisions are those of the policies when the pass began.
 type revisions struct {
 	holder policyrev.Holder[common.LifecyclePolicy] // nil when storage has none
@@ -307,6 +324,13 @@ type Result struct {
 // backend may look that key up to resume. Every age is judged against the time
 // the pass began, and an action applies only to the revision listed.
 //
+// When a policy sets KeepNewest, the pass reads the whole listing before it acts,
+// and a listing that fails leaves every object in place. Such a policy removes
+// whole backup sets only, the marker first, and ends a set at the first object it
+// cannot remove. The other policies leave every object of a set alone. An object
+// without a modification time under the prefix of such a policy keeps all sets
+// of that policy, and Apply returns an error once the rest is done.
+//
 // A policy that was removed or changed since the pass began acts no more, also
 // when that happens during its action: a storage that can tell the revision of a
 // policy (the local backend) then keeps the object, also when an equal policy
@@ -331,7 +355,11 @@ func Apply(ctx context.Context, storage common.Storage, rules Rules, opts Option
 	p := &pass{storage: storage, opts: opts, revisions: rules.revisions, ended: make(map[string]bool)}
 	policies := p.applicable(ctx, rules)
 	var err error
-	if len(policies) > 0 {
+	switch held := KeepNewestRules(rules.Policies); {
+	case len(policies) == 0:
+	case len(held) > 0:
+		err = p.runWithSets(ctx, policies, held, now)
+	default:
 		err = p.run(ctx, policies, now)
 	}
 	result := Result{ObjectsProcessed: p.processed, NotApplied: p.notApplied()}
@@ -392,6 +420,30 @@ func (p *pass) applicable(ctx context.Context, rules Rules) []common.LifecyclePo
 // run goes through the listing. now is the time every age is judged against.
 func (p *pass) run(ctx context.Context, policies []common.LifecyclePolicy, now time.Time) error {
 	var held []action // of the object the last continuation token names
+	err := p.eachPage(ctx, func(page *common.ListResult) error {
+		due := slices.Concat(held, dueActions(ctx, page.Objects, policies, now))
+		held = nil
+		if page.Truncated {
+			// A backend that resumes by looking up the token's key would
+			// start again from the first object if that key were gone.
+			cut := len(due)
+			for cut > 0 && due[cut-1].key == page.NextToken {
+				cut--
+			}
+			due, held = due[:cut], slices.Clone(due[cut:])
+		}
+		return p.act(ctx, due)
+	})
+	if err != nil {
+		return err
+	}
+	// An action can succeed, or leave its object, although ctx ended meanwhile,
+	// and no later look at ctx follows the last.
+	return ctx.Err()
+}
+
+// eachPage calls visit with each page of the listing, before it reads the next.
+func (p *pass) eachPage(ctx context.Context, visit func(page *common.ListResult) error) error {
 	opts := &common.ListOptions{MaxResults: p.opts.PageSize}
 	tokens := make(map[string]bool)
 	for {
@@ -405,28 +457,85 @@ func (p *pass) run(ctx context.Context, policies []common.LifecyclePolicy, now t
 			return fmt.Errorf("%w: listing backend %q reported a truncated page without a new continuation token",
 				ErrListingStalled, p.opts.Backend)
 		}
-		due := slices.Concat(held, dueActions(ctx, page.Objects, policies, now))
-		held = nil
-		if page.Truncated {
-			// A backend that resumes by looking up the token's key would
-			// start again from the first object if that key were gone.
-			cut := len(due)
-			for cut > 0 && due[cut-1].key == page.NextToken {
-				cut--
-			}
-			due, held = due[:cut], slices.Clone(due[cut:])
-		}
-		if err := p.act(ctx, due); err != nil {
+		if err := visit(page); err != nil {
 			return err
 		}
 		if !page.Truncated {
-			// An action can succeed, or leave its object, although ctx
-			// ended meanwhile, and no later look at ctx follows the last.
-			return ctx.Err()
+			return nil
 		}
 		tokens[page.NextToken] = true
 		opts = &common.ListOptions{MaxResults: p.opts.PageSize, ContinueFrom: page.NextToken}
 	}
+}
+
+// runWithSets is run for policies of which some set KeepNewest. It acts only
+// after the whole listing was read. held are the rules of all policies of the
+// storage that set it, also of those the pass does not apply.
+func (p *pass) runWithSets(ctx context.Context, policies []common.LifecyclePolicy, held []keepnewest.Rule, now time.Time) error {
+	rules := KeepNewestRules(policies)
+	byAge := slices.DeleteFunc(slices.Clone(policies), func(policy common.LifecyclePolicy) bool { return policy.KeepNewest > 0 })
+	var due []action
+	var entries []keepnewest.Entry
+	var unknown error
+	blocked := make(map[string]bool) // by rule ID
+	err := p.eachPage(ctx, func(page *common.ListResult) error {
+		var outside []*common.ObjectInfo // of every set
+		for _, obj := range page.Objects {
+			if obj == nil {
+				continue
+			}
+			at := slices.IndexFunc(rules, func(rule keepnewest.Rule) bool { return strings.HasPrefix(obj.Key, rule.Prefix) })
+			switch {
+			case at >= 0 && (obj.Metadata == nil || obj.Metadata.LastModified.IsZero()):
+				if !blocked[rules[at].ID] {
+					unknown = errors.Join(unknown, fmt.Errorf("policy %q removed nothing: the listing gave no modification time for %q",
+						rules[at].ID, obj.Key))
+				}
+				blocked[rules[at].ID] = true
+				continue
+			case at >= 0:
+				entries = append(entries, keepnewest.Entry{Key: obj.Key, Modified: obj.Metadata.LastModified})
+			}
+			if !keepnewest.Holds(held, obj.Key) {
+				outside = append(outside, obj)
+			}
+		}
+		due = append(due, dueActions(ctx, outside, byAge, now)...)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := p.act(ctx, due); err != nil {
+		return err
+	}
+	rules = slices.DeleteFunc(rules, func(rule keepnewest.Rule) bool { return blocked[rule.ID] })
+	for _, set := range ExpiredSets(ctx, entries, rules, now) {
+		at := slices.IndexFunc(policies, func(policy common.LifecyclePolicy) bool { return policy.ID == set.RuleID })
+		if err := p.removeSet(ctx, &policies[at], set); err != nil {
+			return err
+		}
+	}
+	return errors.Join(ctx.Err(), unknown)
+}
+
+// removeSet removes the objects of an expired set in their order, up to the
+// first that stays. The error it returns stops the pass.
+func (p *pass) removeSet(ctx context.Context, policy *common.LifecyclePolicy, set keepnewest.Set) error {
+	for _, object := range set.Objects {
+		gone, err := p.step(ctx, &action{key: object.Key, policy: policy, seen: common.Metadata{LastModified: object.Modified}})
+		if err != nil {
+			return err
+		}
+		if !gone {
+			if !p.ended[policy.ID] {
+				slog.WarnContext(ctx, "The rest of an expired backup set stays, an object of it was not removed",
+					slog.String("policy_id", policy.ID), slog.String("key", object.Key))
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 // action is an object a policy is due to act on. It keeps the revision the
@@ -550,51 +659,62 @@ func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ c
 // act carries out actions. The error it returns stops the pass.
 func (p *pass) act(ctx context.Context, actions []action) error {
 	for i := range actions {
-		a := &actions[i]
-		if err := ctx.Err(); err != nil {
+		if _, err := p.step(ctx, &actions[i]); err != nil {
 			return err
-		}
-		if p.ended[a.policy.ID] {
-			continue
-		}
-		actCtx, policy, held, err := p.current(ctx, a.policy)
-		if err != nil {
-			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
-		}
-		if !held {
-			p.ended[a.policy.ID] = true
-			continue
-		}
-		err = p.actOn(actCtx, a, &policy)
-		switch {
-		case err == nil:
-			p.processed++
-		case errors.Is(err, ErrPolicyChanged):
-			slog.WarnContext(ctx, "Lifecycle policy ended, its object stays",
-				slog.String("policy_id", a.policy.ID), slog.String("error", err.Error()))
-			p.ended[a.policy.ID] = true
-			if policy.Action == "archive" && p.revisions.holder == nil && AuthorizedBy(actCtx).Revision == "" {
-				p.unverified = append(p.unverified, a.policy.ID)
-			}
-		case errors.Is(err, ErrPolicyUnread):
-			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
-		case errors.Is(err, errNoAction), errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
-			// An object replaced or removed since the listing is not acted
-			// on and is not a failure.
-		case errors.Is(err, common.ErrUnavailable):
-			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, err)
-		case errors.Is(err, common.ErrNotSupported):
-			warnNotApplied(ctx, a.policy.ID, err)
-			p.ended[a.policy.ID] = true
-			p.leftOut = append(p.leftOut, a.policy.ID)
-		case ctx.Err() != nil:
-			// The action was cut short, which is no failure of its object.
-			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, ctx.Err())
-		case p.opts.OnError != nil:
-			p.opts.OnError(a.key, policy.Action, err)
 		}
 	}
 	return nil
+}
+
+// step carries out one action. gone reports that the object listed is no longer
+// in the storage. The error it returns stops the pass.
+func (p *pass) step(ctx context.Context, a *action) (gone bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if p.ended[a.policy.ID] {
+		return false, nil
+	}
+	actCtx, policy, held, err := p.current(ctx, a.policy)
+	if err != nil {
+		return false, fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
+	}
+	if !held {
+		p.ended[a.policy.ID] = true
+		return false, nil
+	}
+	err = p.actOn(actCtx, a, &policy)
+	switch {
+	case err == nil:
+		p.processed++
+		return true, nil
+	case errors.Is(err, ErrPolicyChanged):
+		slog.WarnContext(ctx, "Lifecycle policy ended, its object stays",
+			slog.String("policy_id", a.policy.ID), slog.String("error", err.Error()))
+		p.ended[a.policy.ID] = true
+		if policy.Action == "archive" && p.revisions.holder == nil && AuthorizedBy(actCtx).Revision == "" {
+			p.unverified = append(p.unverified, a.policy.ID)
+		}
+	case errors.Is(err, ErrPolicyUnread):
+		return false, fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
+	case errors.Is(err, errNoAction), errors.Is(err, common.ErrObjectChanged):
+		// An object replaced since the listing is not acted on and is not
+		// a failure.
+	case errors.Is(err, common.ErrKeyNotFound):
+		return true, nil
+	case errors.Is(err, common.ErrUnavailable):
+		return false, fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, err)
+	case errors.Is(err, common.ErrNotSupported):
+		warnNotApplied(ctx, a.policy.ID, err)
+		p.ended[a.policy.ID] = true
+		p.leftOut = append(p.leftOut, a.policy.ID)
+	case ctx.Err() != nil:
+		// The action was cut short, which is no failure of its object.
+		return false, fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, ctx.Err())
+	case p.opts.OnError != nil:
+		p.opts.OnError(a.key, policy.Action, err)
+	}
+	return false, nil
 }
 
 // errNoAction is the answer for a policy whose action is neither a delete nor
