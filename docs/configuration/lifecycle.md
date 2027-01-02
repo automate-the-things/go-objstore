@@ -15,7 +15,7 @@ Delete or archive old objects by prefix and age. How each backend enforces a pol
 | Action, `delete` or `archive` | `<action>` | `action` | `Action` |
 | Archive destination | `archive-vault-name` setting | `destination_type`, `destination_settings` | `Destination` |
 | Rule only the provider can apply | not set | `provider_only` | set by the backend |
-| Number of newest backup sets to keep | no option yet | `keep_newest` | `KeepNewest` |
+| Number of newest backup sets to keep | `--keep-newest` | `keep_newest` | `KeepNewest` |
 
 A server sets `provider_only` to `true` on a listed policy whose provider rule has conditions that the other fields do not show, such as a tag filter. It refuses to add a policy with `provider_only` set to `true`, under any ID, as an invalid argument. A client from before this field drops it, so a policy that such a client lists and adds again is stored without the restriction.
 
@@ -25,7 +25,7 @@ A server sets `provider_only` to `true` on a listed policy whose provider rule h
 - A listed policy has `keep_newest` only when it is not zero. Adding the listed policy again keeps the setting; adding a policy under the same ID without the field removes it.
 - With an S3, GCS or Azure backend, a server refuses a policy with the setting as not implemented by the backend.
 
-`objstore policy add` and the client SDKs have no option for it yet. A policy that one of them adds under the same ID replaces the policy and has no `keep_newest`.
+`objstore policy add` sets it with `--keep-newest n`, and each client SDK has a field for it. A policy added under the same ID without the count replaces the policy and has no `keep_newest`.
 
 On the `local` backend, `archive` copies the object to the destination, reads the copy back, and then removes the object from the store. A destination that cannot be read back, such as `glacier` or `azurearchive`, gets nothing: the pass leaves the policy out and the objects stay. See [How a pass archives](../lifecycle/README.md#how-a-pass-archives).
 
