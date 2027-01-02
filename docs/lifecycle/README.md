@@ -357,7 +357,7 @@ Several processes, such as servers and the CLI, may use one `local` directory. A
 - the same user for every process, because only the owner can open the lock files;
 - one host, or a file system that carries `flock` locks between hosts.
 
-The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. A pass that waits for the store lock holds `.tmp-objstore-turn.lock` beside them until it has the lock, and new writes wait for that, so steady writers in any number of processes do not keep a pass waiting. The publication lock files are `.tmp-objstore-publish-00.lock` to `.tmp-objstore-publish-15.lock`. A hash of the key selects one of them, so writers of different keys seldom wait for each other. A symbolic link to a directory inside the store gives an object a second key. A write to a key below such a link takes all publication locks, so it takes turns with every other write, also one that uses the other key. A directory that is mounted at a second place in the store (a bind mount) is not noticed: write its objects under one key only. The archive ID file, `.tmp-objstore-archive-id`, is beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
+The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. A pass that waits for the store lock holds `.tmp-objstore-turn.lock` beside them until it has the lock, and new writes wait for that, so steady writers in any number of processes do not keep a pass waiting. The publication lock files are `.tmp-objstore-publish-00.lock` to `.tmp-objstore-publish-15.lock`. A hash of the key selects one of them, so writers of different keys seldom wait for each other. A symbolic link to a directory inside the store gives an object a second key. A write to a key below such a link takes all publication locks, so it takes turns with every other write, also one that uses the other key. A directory that is mounted at a second place in the store (a bind mount) is not noticed: write its objects under one key only. The archive ID file, `.tmp-objstore-archive-id`, and the file with which [a server holds its store](#a-server-holds-its-store), `.tmp-objstore-hold`, are beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
 
 A key with a character outside ASCII takes all publication locks too. Some file systems take two spellings for one name, such as the composed and the decomposed form of `café`, or `straße` and `strasse`. Which spellings are equal depends on the file system, so the store does not guess. The cost:
 
@@ -372,6 +372,30 @@ A put, a metadata update, a delete or a pass waits up to ten seconds for the sto
 An archive waits up to ten seconds for the archive lock. After that `ApplyPolicies` stops with `common.ErrUnavailable`. The scheduled pass logs one error, archives nothing more in that pass and goes on with the `delete` policies. The next pass tries again.
 
 The locks exist on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Windows has the lock of the policy file only. Puts, metadata updates and deletes work there without the locks. Two processes that write one key there at the same moment can leave the data of one beside the metadata of the other, so use one process for each directory.
+
+#### A server holds its store
+
+A server that has a `local` store open holds it until it stops. While one or more servers hold a store, a process that is not a server cannot change its policies:
+
+- `objstore policy add` and `objstore policy remove` without `--server` fail, and the policy file stays as it is. The answer is `a server holds the store "<path>": make the policy change through the server`. Send the change to the server with `--server`, or stop every server on the directory first.
+- `objstore policy list` and `objstore policy apply` work as they do without a server.
+- Each server on the directory can change the policies.
+
+The command waits up to one second before it is refused. A server that starts while a policy change is being made waits for the end of the change before it reads the policies.
+
+The hold is a lock on the file `.tmp-objstore-hold` in the root of the store, not the file itself. A server that is killed leaves the file without a lock, and the next policy change is made: there is nothing to clean. Do not remove the file while the store is in use.
+
+A server does not hold its store in these cases, and a policy change beside it is made:
+
+- The platform has no such lock (see the list above). Windows is one of them.
+- The server may not create or open the file, or the file system is read-only.
+
+In both cases the server starts and logs one warning. In two more cases the CLI does not see the server, and nothing is logged:
+
+- The server runs a release without the hold.
+- The server runs on another host, and the file system does not carry `flock` locks between hosts.
+
+An application that embeds the `local` backend and serves it to others sets `holdStore` to `"true"` in the settings of the backend. `Close` ends the hold. While the hold is there, `AddPolicy` and `RemovePolicy` of a store opened without the setting return `common.ErrUnavailable`, in the same process too. The buckets of a multi-bucket store take no hold.
 
 ### Backup repositories
 

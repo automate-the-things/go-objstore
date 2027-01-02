@@ -161,6 +161,50 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 	}
 }
 
+// TestBuckets_DeleteBucketRemovesHoldFile: the hold file is a file of the store
+// and does not keep a bucket. While a server holds the directory as its store
+// the bucket stays. The buckets of a server hold nothing themselves.
+func TestBuckets_DeleteBucketRemovesHoldFile(t *testing.T) {
+	root := t.TempDir()
+	b, err := NewBuckets(map[string]string{"bucketRoot": root, "holdStore": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bucket = "held"
+	dir := filepath.Join(root, bucket)
+	if err := b.CreateBucket(t.Context(), bucket); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.Bucket(t.Context(), bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := st.(*Local)
+	t.Cleanup(l.Close)
+	if _, err := os.Stat(filepath.Join(dir, storeHoldName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("hold file of an opened bucket: %v, want none", err)
+	}
+	mustAddPolicy(t, l, expirePolicy)
+	if _, err := os.Stat(filepath.Join(dir, storeHoldName)); err != nil {
+		t.Fatalf("hold file after a policy change: %v", err)
+	}
+
+	server := openHolder(t, dir)
+	if err := b.DeleteBucket(t.Context(), bucket); !errors.Is(err, common.ErrUnavailable) {
+		t.Errorf("DeleteBucket() of a held directory = %v, want ErrUnavailable", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, storeHoldName)); err != nil {
+		t.Errorf("hold file after the refused call: %v", err)
+	}
+	server.Close()
+	if err := b.DeleteBucket(t.Context(), bucket); err != nil {
+		t.Errorf("DeleteBucket() after the server closed = %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("directory of the deleted bucket: %v, want none", err)
+	}
+}
+
 // TestBuckets_DeleteBucketRemovesPolicyLockFile: reading the policies of a
 // bucket leaves a lock file in it, which does not make it a bucket with
 // something in it. A saved policy does.
