@@ -646,11 +646,19 @@ func lifecyclePolicyToProto(p *common.LifecyclePolicy) *objstorepb.LifecyclePoli
 		RetentionSeconds: int64(p.Retention.Seconds()),
 		Action:           p.Action,
 		ProviderOnly:     providerrule.Marked(p),
-		// The Go API can set a count above what the field can carry.
-		KeepNewest: int32(min(p.KeepNewest, math.MaxInt32)),
+		KeepNewest:       keepNewestToProto(p.KeepNewest),
 	}
 
 	return proto
+}
+
+// keepNewestToProto returns the count for the wire. The Go API can set one that
+// the field cannot carry, and then the largest one it can takes its place.
+func keepNewestToProto(n int) int32 {
+	if n < math.MinInt32 || n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(n)
 }
 
 // createArchiver creates an archiver from factory based on destination type.
