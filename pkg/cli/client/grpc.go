@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
@@ -335,11 +336,17 @@ func (c *GRPCClient) AddPolicy(ctx context.Context, policy common.LifecyclePolic
 		return err
 	}
 
+	keepNewest, err := keepNewestToProto(policy.KeepNewest)
+	if err != nil {
+		return err
+	}
+
 	req := &objstorepb.AddPolicyRequest{
 		Policy: lifecyclePolicyToProto(&policy),
 	}
+	req.Policy.KeepNewest = keepNewest
 
-	_, err := c.client.AddPolicy(ctx, req)
+	_, err = c.client.AddPolicy(ctx, req)
 	return err
 }
 
@@ -365,6 +372,7 @@ func (c *GRPCClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 	policies := make([]common.LifecyclePolicy, len(resp.Policies))
 	for i, p := range resp.Policies {
 		policies[i] = listedPolicy(p.Id, p.Prefix, p.RetentionSeconds, p.Action, p.ProviderOnly)
+		policies[i].KeepNewest = int(p.KeepNewest)
 	}
 
 	return policies, nil
@@ -459,8 +467,18 @@ func lifecyclePolicyToProto(p *common.LifecyclePolicy) *objstorepb.LifecyclePoli
 		RetentionSeconds: int64(p.Retention.Seconds()),
 		Action:           p.Action,
 		ProviderOnly:     providerrule.Marked(p),
-		// Note: Destination cannot be serialized, needs to be handled separately
+		// Note: Destination cannot be serialized, needs to be handled separately.
+		// AddPolicy sets KeepNewest, whose conversion can fail.
 	}
+}
+
+// keepNewestToProto returns the keep-newest count for the wire. It refuses a
+// count the field cannot carry, so that the server never gets another one.
+func keepNewestToProto(n int) (int32, error) {
+	if n < 0 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("%w: the keep-newest count must be from 0 to %d: got %d", common.ErrInvalidArgument, math.MaxInt32, n)
+	}
+	return int32(n), nil
 }
 
 // Replication operations
