@@ -98,6 +98,16 @@ func List(path string) ([]string, error) {
 	return ids, nil
 }
 
+// ProviderName returns the name of the provider that wraps the file key of the
+// key file at path: ProviderPassphrase or ProviderXKMS. It needs no key.
+func ProviderName(path string) (string, error) {
+	doc, err := load(path)
+	if err != nil {
+		return "", fileError(path, err)
+	}
+	return doc.Provider, nil
+}
+
 // add seals secret under the file key and appends it to the document.
 func (d *document) add(ctx context.Context, p Provider, accessKeyID string, secret enclave.ByteAccess) error {
 	fileKey, err := d.openFileKey(ctx, p)
@@ -128,21 +138,27 @@ func newAccessKeyID() (string, error) {
 
 // newSecret returns a random secret, made in locked memory and read-only.
 func newSecret() (enclave.ByteAccess, error) {
-	secret, err := enclave.NewMemorySized(secretSize)
+	return newLocked(secretSize, func(b []byte) error {
+		return randomText(b, secretAlphabet)
+	})
+}
+
+// newLocked returns size bytes of locked memory that fill has written and that
+// are read-only from then on.
+func newLocked(size int, fill func([]byte) error) (enclave.ByteAccess, error) {
+	mem, err := enclave.NewMemorySized(size)
 	if err != nil {
 		return nil, err
 	}
-	err = secret.WithBytes(func(b []byte) error {
-		return randomText(b, secretAlphabet)
-	})
+	err = mem.WithBytes(fill)
 	var f enclave.Freezer
-	if err == nil && enclave.As(secret, &f) {
+	if err == nil && enclave.As(mem, &f) {
 		err = f.Freeze()
 	}
 	if err != nil {
-		return nil, errors.Join(err, secret.Destroy())
+		return nil, errors.Join(err, mem.Destroy())
 	}
-	return secret, nil
+	return mem, nil
 }
 
 // randomText fills b with random characters of alphabet, in place. The length
