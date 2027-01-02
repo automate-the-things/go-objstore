@@ -37,12 +37,12 @@ func localStoreOf(v any) *Local {
 }
 
 // isStoreDirectory reports whether the directory that dir describes is the one
-// that holds the objects of this store. The answer is false for a store whose
-// directory cannot be opened.
+// that holds the objects of this store. For a store whose directory cannot be
+// opened the error says why, since the answer is not known.
 func (l *Local) isStoreDirectory(dir fs.FileInfo) (bool, error) {
 	root, err := l.fsRoot()
 	if err != nil {
-		return false, nil //nolint:nilerr // without a directory it is not this one
+		return false, err
 	}
 	own, err := root.Stat(".")
 	if err != nil {
