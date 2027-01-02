@@ -25,7 +25,8 @@
 - **BREAKING:** the `local` backend refuses with `common.ErrInvalidArgument`
   (#238):
   - a key that is not in its cleaned form, such as `a/./b` or `a/`, for reads,
-    writes and deletes. A list prefix may still end with a slash.
+    writes, deletes, and the parts and the completion of a multipart upload. A
+    list prefix may still end with a slash.
   - a write to a key whose directory path passes a symlink to a directory. Write
     to the key of the target. Reads still follow the symlink.
   - a write to a key that differs from a stored one only in letter case, on a
@@ -51,6 +52,16 @@
   object only when every authorizer allows `overwrite` (#238).
 
 ### Fixed
+
+- `s3`: a configuration that fails leaves the earlier client, bucket and
+  settings of the store in place (#238).
+- `s3`: a create-only put returns an error when its body cannot go back to its
+  start, and refuses a body larger than 5 GiB, the largest single put (#238).
+- REST: a middleware that runs after the authorization can no longer remove the
+  overwrite check of a request (#238).
+- `local`: a create-only put publishes nothing when its context ends during the
+  last name lookup, and is refused on Android like on every system other than
+  Linux (#238).
 
 - `gcs`: a failed put no longer replaces the stored object with the part that was
   uploaded. The upload is cancelled (#238).
