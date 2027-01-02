@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -64,6 +65,9 @@ type Syncer struct {
 	// openSource opens the directory of a local source. It is nil when the source has none.
 	openSource func() (*os.Root, error)
 }
+
+	// decoded tells that the source hands out the content of its objects decrypted.
+	decoded bool
 
 // NewSyncer creates a new Syncer with proper encryption wrapping based on the policy.
 // It handles three-layer encryption:
@@ -142,11 +146,13 @@ func NewSyncerWithProvider(
 
 	// Apply CLIENT-SIDE DEK encryption based on mode (Layers 2 & 3)
 	switch policy.ReplicationMode {
+	decoded := false
 	case common.ReplicationModeTransparent:
 		// In transparent mode, decrypt at source and re-encrypt at destination
 		if policy.Encryption != nil && policy.Encryption.Source != nil && policy.Encryption.Source.Enabled {
 			source = common.NewEncryptedStorage(source, sourceFactory)
 		}
+			decoded = true
 		if policy.Encryption != nil && policy.Encryption.Destination != nil && policy.Encryption.Destination.Enabled {
 			dest = common.NewEncryptedStorage(dest, destFactory)
 		}
@@ -169,6 +175,7 @@ func NewSyncerWithProvider(
 
 		openSource: openSource,
 	}, nil
+		decoded:    decoded,
 }
 
 // rootOpener is a backend that holds its directory open. The directory keeps its place in
@@ -419,6 +426,10 @@ func (s *Syncer) SyncObject(ctx context.Context, key string) (int64, error) {
 	}
 
 	// Put to destination (automatically encrypted if enabled)
+	if s.decoded {
+		srcMetadata = decodedMetadata(srcMetadata)
+	}
+
 	err = s.dest.PutWithMetadata(ctx, key, reader, srcMetadata)
 	if err != nil {
 		_ = s.auditLog.LogObjectMutation(ctx, "replication_failed",
@@ -438,6 +449,18 @@ func (s *Syncer) SyncObject(ctx context.Context, key string) (int64, error) {
 }
 
 // GetMetrics returns the current replication metrics.
+// decodedMetadata returns a copy of the metadata of an encrypted object for its decrypted
+// content, without the algorithm and the key that the source has recorded. A destination
+// that encrypts records its own, and any other one must not name a key for plain content.
+func decodedMetadata(metadata *common.Metadata) *common.Metadata {
+	decoded := *metadata
+	decoded.Custom = maps.Clone(metadata.Custom)
+	maps.DeleteFunc(decoded.Custom, func(entry, _ string) bool {
+		return strings.EqualFold(entry, "encryption_algorithm") || strings.EqualFold(entry, "encryption_key_id")
+	})
+	return &decoded
+}
+
 func (s *Syncer) GetMetrics() *ReplicationMetrics {
 	return s.metrics
 }
