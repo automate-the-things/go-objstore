@@ -90,3 +90,18 @@ func TestClassify(t *testing.T) {
 		})
 	}
 }
+
+func TestClassify_RangeNotSatisfiable(t *testing.T) {
+	typed := &RangeNotSatisfiableError{Size: 7}
+	for _, err := range []error{ErrRangeNotSatisfiable, typed, fmt.Errorf("get range: %w", typed)} {
+		if got := Classify(err); got != CodeInvalidArgument {
+			t.Errorf("Classify(%v) = %v, want %v", err, got, CodeInvalidArgument)
+		}
+		if errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("%v is ErrInvalidArgument, so it cannot be told from a malformed range", err)
+		}
+	}
+	if got, want := typed.Error(), "common: range not satisfiable: object size 7"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
