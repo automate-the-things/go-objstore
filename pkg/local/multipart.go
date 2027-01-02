@@ -118,30 +118,6 @@ func (l *Local) readUpload(uploadID string) (*uploadRecord, string, error) {
 	return &rec, dir, nil
 }
 
-// completedKey checks the key of a part or a complete and returns the key the
-// object of the upload is stored under. That is key itself, unless the upload
-// was recorded before keys had to be in cleaned form: such an upload is
-// continued and completed with the spelling in its record, and the object gets
-// the cleaned form. Any other key that is not in cleaned form is refused as in
-// validateKey.
-func (l *Local) completedKey(key, uploadID string) (string, error) {
-	err := l.validateKey(key)
-	if err == nil {
-		return key, nil
-	}
-	if prefixErr := l.validatePrefix(key); prefixErr != nil {
-		return "", prefixErr
-	}
-	if rec, _, recErr := l.readUpload(uploadID); recErr != nil || rec.Key != key {
-		return "", err
-	}
-	cleaned := filepath.ToSlash(rootName(key))
-	if err := l.validateKey(cleaned); err != nil {
-		return "", err
-	}
-	return cleaned, nil
-}
-
 // liveUpload returns the upload for the ID and key. An upload past its expiry
 // is treated as aborted: it is removed and reported as not found.
 func (l *Local) liveUpload(key, uploadID string) (*uploadRecord, string, error) {
@@ -245,7 +221,7 @@ func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadat
 // UploadPart stages one part of an upload. The part is encrypted at rest when
 // an encrypter is configured, like any other object.
 func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber int, data io.Reader, size int64) (common.PartInfo, error) {
-	if _, err := l.completedKey(key, uploadID); err != nil {
+	if err := l.validateKey(key); err != nil {
 		return common.PartInfo{}, err
 	}
 	if err := multipart.ValidatePartNumber(partNumber); err != nil {
@@ -388,8 +364,7 @@ func (s *partStream) Read(p []byte) (int, error) {
 // CompleteMultipartUpload assembles the parts into the object. The object
 // appears whole or not at all, and the staged parts are dropped on success.
 func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID string, parts []common.CompletedPart) error {
-	objectKey, err := l.completedKey(key, uploadID)
-	if err != nil {
+	if err := l.validateKey(key); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -403,7 +378,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	if err != nil {
 		return err
 	}
-	name := rootName(objectKey)
+	name := rootName(key)
 	if err := l.checkWriteName(root, name); err != nil {
 		return err
 	}
@@ -467,7 +442,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
 		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
 	}
-	if err := l.saveMetadata(objectKey, md); err != nil {
+	if err := l.saveMetadata(key, md); err != nil {
 		return err
 	}
 
@@ -476,7 +451,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 
 	if l.changeLog != nil {
 		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       objectKey,
+			Key:       key,
 			Operation: "put",
 			Timestamp: time.Now(),
 			ETag:      md.ETag,
