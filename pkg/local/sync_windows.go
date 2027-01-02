@@ -37,6 +37,13 @@ func isDiskFull(err error) bool {
 		errors.Is(err, windows.ERROR_DISK_QUOTA_EXCEEDED)
 }
 
+// isNameTooLong reports whether the error says that the file system takes no name of
+// this length. Windows has the same error for a name with a character that no file can
+// have, and then there is no object with that name either.
+func isNameTooLong(err error) bool {
+	return errors.Is(err, windows.ERROR_INVALID_NAME) || errors.Is(err, windows.ERROR_FILENAME_EXCED_RANGE)
+}
+
 // identifyDirectory returns the identity of an open directory: the serial number
 // of its volume and its file index.
 func identifyDirectory(dir *os.Root) (directoryID, error) {
