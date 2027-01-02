@@ -57,6 +57,22 @@ func (c *errCollector) drain(t *testing.T) {
 	}
 }
 
+// waitOrTimeout waits for wg until ctx is done, so goroutines blocked on a
+// lock fail the test at its own deadline instead of hanging it.
+func waitOrTimeout(ctx context.Context, t *testing.T, wg *sync.WaitGroup) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatalf("goroutines did not finish: %v", ctx.Err())
+	}
+}
+
 // isNotFound reports whether err is the not-found error a concurrent Delete
 // may cause in op: ErrMetadataNotFound from GetMetadata, ErrKeyNotFound from
 // UpdateMetadata and Delete. Every other operation must succeed.
@@ -193,11 +209,11 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 	}
 
 	close(start)
-	writing.Wait()
+	waitOrTimeout(ctx, t, &writing)
 	if checked.Load() == 0 {
 		t.Error("no payload was verified while the writers were running")
 	}
-	reading.Wait()
+	waitOrTimeout(ctx, t, &reading)
 	errs.drain(t)
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("test exceeded %v: %v", concurrentTimeout, err)
@@ -371,7 +387,7 @@ func TestConcurrentMixedOperations(t *testing.T) {
 		}()
 	}
 
-	wg.Wait()
+	waitOrTimeout(ctx, t, &wg)
 	errs.drain(t)
 	if metaReads.Load() == 0 || metaUpdates.Load() == 0 {
 		t.Errorf("%q: %d metadata reads and %d updates succeeded, want both above zero",
@@ -437,7 +453,7 @@ func TestConcurrentGetMetadataCopy(t *testing.T) {
 		}
 	}()
 
-	wg.Wait()
+	waitOrTimeout(ctx, t, &wg)
 	errs.drain(t)
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("test exceeded %v: %v", concurrentTimeout, err)
