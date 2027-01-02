@@ -25,6 +25,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Fixed
 
 - local: a symbolic link in the place of the lifecycle policy file, its lock file or its staging file is refused at every open (#248)
+- lifecycle: a pass archives an object only when the storage and the holder of the policy name the same destination (#248)
+- memory: a pass asks the storage it runs over for its policy again right before it removes an object (#248)
+- local: a listing and a lifecycle pass leave out every directory that holds policy files, also when `.tmp-lifecycle` is a link to one with an ordinary name (#248)
+- lifecycle: when the first save of a policy file fails after its rename, the removal that takes it back is flushed to the disk, and a rollback that did not sync is returned as an error (#248)
+- local: an archive looks where its copy lies right before it removes the object. The object stays when the copy is no longer there, or lies in the store itself (#248)
+- local: a lifecycle pass takes the policy lock on Windows too. Where a platform has no such lock, a pass removes nothing (#248)
+- local: an archive to an s3, gcs or azure store is no longer refused because both stores tell the same time of change (#248)
+- sdk/go: a listed policy that only the storage provider can apply is marked as such, also with a go-objstore module whose message has no field for the mark (#248)
+- azure: a listed rule whose age whole seconds do not state is provider-only and keeps its full duration (#248)
+- replication: a full pass copies an object again when the source was replaced during the last copy, and leaves an unchanged object alone at a provider that makes an ETag for each write (#248)
+- cmd: each server command closes its storage before it ends and waits up to 30 seconds for it, so a lifecycle pass finishes its current object (#248)
 - local: `Close` returns only when the scheduled lifecycle pass has ended (#248)
 - lifecycle: a failed policy save no longer undoes a change that another manager made in the meantime, and its error says when the previous policies were not put back (#248)
 - lifecycle: a pass leaves out a rule whose prefix, action or retention changed while the rules were read (#248)
