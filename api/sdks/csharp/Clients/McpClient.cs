@@ -305,7 +305,7 @@ public class McpClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        policy.ThrowIfProviderOnly();
+        policy.ThrowIfNotWritable();
 
         _logger?.LogDebug("MCP AddPolicy: id={PolicyId}", policy.Id);
 
@@ -319,6 +319,8 @@ public class McpClient : IObjectStoreClient
 
         if (!string.IsNullOrEmpty(policy.DestinationType))
             args["destination_type"] = policy.DestinationType;
+        if (policy.KeepNewest != 0)
+            args["keep_newest"] = policy.KeepNewest;
 
         var result = await CallToolAsync("objstore_add_policy", args, cancellationToken).ConfigureAwait(false);
         return result?["added"]?.GetValue<bool>() ?? result?["success"]?.GetValue<bool>() ?? false;
@@ -357,7 +359,8 @@ public class McpClient : IObjectStoreClient
                     Prefix = p["prefix"]?.GetValue<string>() ?? string.Empty,
                     Action = p["action"]?.GetValue<string>() ?? string.Empty,
                     RetentionSeconds = TryGetLong(p, "retention_seconds"),
-                    ProviderOnly = p["provider_only"]?.GetValue<bool>() ?? false
+                    ProviderOnly = p["provider_only"]?.GetValue<bool>() ?? false,
+                    KeepNewest = p["keep_newest"]?.GetValue<int>() ?? 0
                 });
             }
         }

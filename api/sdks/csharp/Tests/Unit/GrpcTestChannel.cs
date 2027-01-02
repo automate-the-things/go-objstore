@@ -17,7 +17,11 @@ namespace ObjStore.SDK.Tests.Unit;
 internal static class GrpcTestChannel
 {
     /// <summary>Builds a GrpcChannel whose transport returns the given gRPC response for any call.</summary>
-    public static GrpcChannel ForResponse(Func<HttpResponseMessage> responseFactory)
+    public static GrpcChannel ForResponse(Func<HttpResponseMessage> responseFactory) =>
+        ForRequest(_ => Task.FromResult(responseFactory()));
+
+    /// <summary>Builds a GrpcChannel whose transport answers every call with the given function.</summary>
+    private static GrpcChannel ForRequest(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond)
     {
         var handler = new Mock<HttpMessageHandler>();
         handler.Protected()
@@ -25,7 +29,7 @@ internal static class GrpcTestChannel
                 "SendAsync",
                 ItExpr.IsAny<HttpRequestMessage>(),
                 ItExpr.IsAny<CancellationToken>())
-            .Returns<HttpRequestMessage, CancellationToken>((_, _) => Task.FromResult(responseFactory()));
+            .Returns<HttpRequestMessage, CancellationToken>((request, _) => respond(request));
 
         return GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions
         {
@@ -37,6 +41,20 @@ internal static class GrpcTestChannel
     /// <summary>A successful unary response carrying a single protobuf message.</summary>
     public static GrpcChannel Unary<TResponse>(TResponse message) where TResponse : IMessage<TResponse> =>
         ForResponse(() => GrpcResponse(new[] { (IMessage)message }, StatusCode.OK));
+
+    /// <summary>A successful unary response that also records the request message of each call.</summary>
+    public static GrpcChannel Recording<TRequest, TResponse>(
+        MessageParser<TRequest> parser, List<TRequest> requests, TResponse message)
+        where TRequest : IMessage<TRequest>
+        where TResponse : IMessage<TResponse> =>
+        ForRequest(async request =>
+        {
+            var body = new MemoryStream();
+            await request.Content!.CopyToAsync(body);
+            // The message follows its compression flag and its length.
+            requests.Add(parser.ParseFrom(body.ToArray()[5..]));
+            return GrpcResponse(new[] { (IMessage)message }, StatusCode.OK);
+        });
 
     /// <summary>A successful server-streaming response carrying zero or more protobuf messages.</summary>
     public static GrpcChannel Streaming<TResponse>(IEnumerable<TResponse> messages) where TResponse : IMessage<TResponse> =>
