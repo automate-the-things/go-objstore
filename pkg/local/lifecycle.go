@@ -97,7 +97,8 @@ func (lm *LifecycleManager) Run(ctx context.Context, storage *Local) {
 }
 
 // Process runs a single pass applying lifecycle policies to the storage.
-// An object whose delete or archive returns an error does not stop the pass.
+// An object whose delete or archive returns an error does not stop the pass. An
+// archive policy without a destination returns one for each object.
 // The pass has no caller that takes an error, so each one is logged at error
 // level with the key of its object. A delete can have removed the object and
 // still return an error, and then no later pass sees that object again.
@@ -144,6 +145,7 @@ func (lm *LifecycleManager) Process(storage *Local) {
 					case actionDelete:
 						actionErr = storage.Delete(relPath)
 					case actionArchive:
+						actionErr = common.ErrArchiveDestinationNil
 						if policy.Destination != nil {
 							actionErr = storage.Archive(relPath, lifecycle.Destination(policy.Destination))
 						}

@@ -140,6 +140,16 @@ func TestLifecyclePassReportsArchiveError(t *testing.T) {
 	}
 }
 
+// An archive policy without a destination is reported once for each object.
+func TestLifecyclePassReportsMissingArchiveDestination(t *testing.T) {
+	store, logged := expiredPass(t, common.LifecyclePolicy{Action: actionArchive}, nil)
+	assert.Equal(t, 2, strings.Count(logged, "level=ERROR"), logged)
+	assert.Equal(t, 2, strings.Count(logged, common.ErrArchiveDestinationNil.Error()), logged)
+	keys, err := store.List("logs/")
+	require.NoError(t, err)
+	assert.Len(t, keys, 2)
+}
+
 // A pass without a failure logs no error.
 func TestLifecyclePassWithoutErrorIsQuiet(t *testing.T) {
 	_, logged := expiredPass(t, common.LifecyclePolicy{Action: actionDelete}, nil)
