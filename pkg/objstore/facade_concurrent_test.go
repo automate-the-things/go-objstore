@@ -154,7 +154,9 @@ func TestConcurrentInitializeFailure(t *testing.T) {
 		if !errors.Is(err, ErrInitializationFailed) {
 			t.Errorf("Initialize() in goroutine %d = %v, want ErrInitializationFailed", i, err)
 		}
-		if err != errs[0] { //nolint:errorlint // identity of the cached error is the point
+		// Each failed initialization wraps its cause in a new error, so only the
+		// cached error itself has errs[0] in its chain.
+		if !errors.Is(err, errs[0]) {
 			t.Errorf("Initialize() in goroutine %d returned a different error value", i)
 		}
 	}
@@ -339,8 +341,7 @@ func TestConcurrentBackendLookups(t *testing.T) {
 					continue
 				}
 				got, err := io.ReadAll(rc)
-				_ = rc.Close()
-				if err != nil {
+				if err := errors.Join(err, rc.Close()); err != nil {
 					errCh <- fmt.Errorf("writer %d read: %w", i, err)
 					continue
 				}
