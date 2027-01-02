@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -54,8 +55,13 @@ func MetricsMiddleware() gin.HandlerFunc {
 // principal is stored by AuthenticationMiddleware.
 const principalContextKey = "principal"
 
-// authzGrantsContextKey is the gin context key of the []authzGrant of a request.
-const authzGrantsContextKey = "authz-grants"
+// authzGrantsKey is the request context key of the []authzGrant of a request.
+// Its type is private, so no other package can read or replace the value.
+type authzGrantsKey struct{}
+
+// authzCountKey is the gin context key of the number of grants the middlewares
+// made. It tells a request whose grants were lost from one that never needed any.
+type authzCountKey struct{}
 
 // authzGrant records that an AuthorizationMiddleware let principal pass by
 // authorizer.
@@ -66,19 +72,37 @@ type authzGrant struct {
 
 // addAuthzGrant adds a grant to those of the middlewares that ran before.
 func addAuthzGrant(c *gin.Context, authorizer adapters.Authorizer, principal *adapters.Principal) {
-	value, _ := c.Get(authzGrantsContextKey)
-	grants, _ := value.([]authzGrant)
-	c.Set(authzGrantsContextKey, append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal}))
+	ctx := c.Request.Context()
+	grants, _ := ctx.Value(authzGrantsKey{}).([]authzGrant)
+	grants = append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal})
+	c.Request = c.Request.WithContext(context.WithValue(ctx, authzGrantsKey{}, grants))
+	c.Set(authzCountKey{}, c.GetInt(authzCountKey{})+1)
+}
+
+// authzGrants returns the grants of the request. It is false when they are not
+// those the middlewares made: a later middleware gave the request another
+// context, or the gin context was reset.
+func authzGrants(c *gin.Context) ([]authzGrant, bool) {
+	value := c.Request.Context().Value(authzGrantsKey{})
+	count, counted := c.Get(authzCountKey{})
+	if value == nil && !counted {
+		return nil, true // no AuthorizationMiddleware is installed
+	}
+	grants, ok := value.([]authzGrant)
+	return grants, ok && count == len(grants)
 }
 
 // mayOverwrite reports whether a put or a metadata update may change the object
 // of key. Every authorizer that let the request pass must allow it, for the
 // principal it authorized: an application can install AuthorizationMiddleware
-// more than once, each with a policy of its own. Without that middleware every
-// request may overwrite.
+// more than once, each with a policy of its own. A request that passed the
+// middleware and lost its grants may not overwrite. On a router without that
+// middleware every request may.
 func mayOverwrite(c *gin.Context, key string) bool {
-	value, _ := c.Get(authzGrantsContextKey)
-	grants, _ := value.([]authzGrant)
+	grants, ok := authzGrants(c)
+	if !ok {
+		return false
+	}
 	for _, g := range grants {
 		if !putauth.MayOverwrite(c.Request.Context(), g.authorizer, g.principal, key) {
 			return false

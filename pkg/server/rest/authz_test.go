@@ -254,6 +254,74 @@ func TestMayOverwrite_Grants(t *testing.T) {
 	}
 }
 
+// TestPutObject_GrantsOutOfReach: a middleware after the authorization cannot
+// turn a caller with write only into one that replaces an object.
+func TestPutObject_GrantsOutOfReach(t *testing.T) {
+	grantsSeen := func(c *gin.Context) any { return c.Request.Context().Value(authzGrantsKey{}) }
+	for name, later := range map[string]gin.HandlerFunc{
+		"string key overwritten": func(c *gin.Context) { c.Set("authz-grants", nil) },
+		"request context replaced": func(c *gin.Context) {
+			c.Request = c.Request.WithContext(context.Background())
+		},
+		"gin keys dropped": func(c *gin.Context) { c.Keys = nil },
+		"grants malformed": func(c *gin.Context) {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), authzGrantsKey{}, "all"))
+		},
+		"grants empty": func(c *gin.Context) {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), authzGrantsKey{}, []authzGrant{}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := servertest.NewLocal(t, t.TempDir())
+			servertest.InitFacade(t, map[string]common.Storage{"main": store})
+			handler, err := NewHandler("")
+			if err != nil {
+				t.Fatalf("NewHandler: %v", err)
+			}
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
+			router.Use(AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false))
+			router.Use(AuthorizationMiddleware(servertest.Authorizer(adapters.ActionWrite), logger, audit, false))
+			router.Use(func(c *gin.Context) {
+				if grantsSeen(c) == nil {
+					t.Error("the request context has no grants after the authorization")
+				}
+				later(c)
+			})
+			SetupRoutes(router, handler)
+			do := func(path, body string) int {
+				req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+				req.Header.Set("Content-Type", servertest.ContentType)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				return w.Code
+			}
+
+			if got := do("/api/v1/objects/snap", "original"); got != http.StatusCreated {
+				t.Fatalf("put new key = %d, want %d", got, http.StatusCreated)
+			}
+			if got := do("/api/v1/objects/snap", "replaced"); got != http.StatusConflict {
+				t.Errorf("put existing key = %d, want %d", got, http.StatusConflict)
+			}
+			if got := do("/api/v1/metadata/snap", `{"content_type":"text/other"}`); got != http.StatusForbidden {
+				t.Errorf("metadata update = %d, want %d", got, http.StatusForbidden)
+			}
+			conditionaltest.RequireObject(t, store, "snap", "original", servertest.ContentType)
+		})
+	}
+}
+
+// TestMayOverwrite_NoAuthorization: a router without AuthorizationMiddleware
+// has no grants to lose.
+func TestMayOverwrite_NoAuthorization(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPut, "/", nil)
+	if !mayOverwrite(c, "snap") {
+		t.Error("mayOverwrite = false, want true")
+	}
+}
+
 // TestPutObject_WriteOnly_UnsupportedBackendLeavesBodyUnread: the refusal does
 // not wait for the upload.
 func TestPutObject_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
