@@ -424,6 +424,124 @@ func TestPutIfAbsentTemporaryFile(t *testing.T) {
 	}
 }
 
+// endless counts the bytes it gives, and has no end.
+type endless struct{ n int64 }
+
+func (e *endless) Read(p []byte) (int, error) {
+	e.n += int64(len(p))
+	return len(p), nil
+}
+
+// panicReader gives one byte and then panics.
+type panicReader struct{ read bool }
+
+func (r *panicReader) Read(p []byte) (int, error) {
+	if r.read {
+		panic("reader")
+	}
+	r.read = true
+	return copy(p, "x"), nil
+}
+
+// TestRewindableBodyLimit checks the bound of a copied body, and that the copy
+// is removed whatever ends it.
+func TestRewindableBodyLimit(t *testing.T) {
+	const limit = 100_000
+	noCopy := func(t *testing.T, dir string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("%d temporary files remain", len(entries))
+		}
+	}
+	tempDir := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("TMPDIR", dir)
+		return dir
+	}
+	onlyReader := func(size int) io.Reader {
+		return struct{ io.Reader }{strings.NewReader(strings.Repeat("x", size))}
+	}
+
+	t.Run("AtLimit", func(t *testing.T) {
+		dir := tempDir(t)
+		body, release, err := rewindableBody(context.Background(), onlyReader(limit), limit)
+		if err != nil {
+			t.Fatalf("rewindableBody: %v", err)
+		}
+		if body.size != limit {
+			t.Errorf("size = %d, want %d", body.size, limit)
+		}
+		release()
+		noCopy(t, dir)
+	})
+	t.Run("OnePastLimit", func(t *testing.T) {
+		dir := tempDir(t)
+		if _, _, err := rewindableBody(context.Background(), onlyReader(limit+1), limit); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("err = %v, want %v", err, common.ErrInvalidArgument)
+		}
+		noCopy(t, dir)
+	})
+	t.Run("Endless", func(t *testing.T) {
+		dir := tempDir(t)
+		data := &endless{}
+		if _, _, err := rewindableBody(context.Background(), data, limit); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("err = %v, want %v", err, common.ErrInvalidArgument)
+		}
+		if data.n != limit+1 {
+			t.Errorf("%d bytes were read, want %d", data.n, limit+1)
+		}
+		noCopy(t, dir)
+	})
+	t.Run("Cancelled", func(t *testing.T) {
+		dir := tempDir(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, _, err := rewindableBody(ctx, onlyReader(1), limit); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want %v", err, context.Canceled)
+		}
+		noCopy(t, dir)
+	})
+	t.Run("Panic", func(t *testing.T) {
+		dir := tempDir(t)
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("the panic of the reader is lost")
+				}
+			}()
+			_, _, _ = rewindableBody(context.Background(), &panicReader{}, limit)
+		}()
+		noCopy(t, dir)
+	})
+}
+
+// tooLarge can seek, and says that it is one byte larger than one put takes.
+type tooLarge struct{ *strings.Reader }
+
+func (tooLarge) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekEnd {
+		return maxPutSize + 1, nil
+	}
+	return offset, nil
+}
+
+func TestPutIfAbsentTooLarge(t *testing.T) {
+	srv := newObjectServer(t)
+	store := endpointStore(t, srv, "true")
+	err := store.PutIfAbsent(context.Background(), "key", tooLarge{strings.NewReader("body")}, nil)
+	if !errors.Is(err, common.ErrInvalidArgument) || !strings.Contains(err.Error(), fmt.Sprint(int64(maxPutSize))) {
+		t.Errorf("PutIfAbsent = %v, want %v and the limit", err, common.ErrInvalidArgument)
+	}
+	if reqs := srv.requests(); len(reqs) != 0 {
+		t.Errorf("requests = %+v, want none", reqs)
+	}
+}
+
 // failingSeekable seeks like its strings.Reader and fails every Read.
 type failingSeekable struct{ *strings.Reader }
 
