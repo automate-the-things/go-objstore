@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"sync"
 	"time"
 
@@ -443,11 +444,6 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 			ID: fmt.Sprintf("rule-%d", i),
 		}
 
-		// Extract prefix from condition
-		if len(rule.Condition.MatchesPrefix) > 0 {
-			policy.Prefix = rule.Condition.MatchesPrefix[0]
-		}
-
 		// Extract retention from age condition
 		if rule.Condition.AgeInDays > 0 {
 			policy.Retention = time.Duration(rule.Condition.AgeInDays) * 24 * time.Hour
@@ -464,10 +460,29 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 			continue
 		}
 
-		policies = append(policies, policy)
+		// One policy per prefix, all with the ID of the rule
+		for _, prefix := range listedPrefixes(&rule.Condition) {
+			policy.Prefix = prefix
+			policies = append(policies, policy)
+		}
 	}
 
 	return policies, nil
+}
+
+// listedPrefixes returns the prefixes to list a rule with. A rule without a
+// prefix covers the whole bucket. A rule with a condition besides prefix and
+// age is narrower than a policy can say, so only its first prefix is listed.
+func listedPrefixes(cond *storage.LifecycleCondition) []string {
+	if len(cond.MatchesPrefix) == 0 {
+		return []string{""}
+	}
+	other := *cond
+	other.MatchesPrefix, other.AgeInDays, other.AllObjects = nil, 0, false
+	if !reflect.ValueOf(other).IsZero() {
+		return cond.MatchesPrefix[:1]
+	}
+	return cond.MatchesPrefix
 }
 
 // GetReplicationManager returns the replication manager for this backend.

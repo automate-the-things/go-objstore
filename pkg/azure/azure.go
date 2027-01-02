@@ -19,15 +19,19 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
@@ -72,11 +76,19 @@ type blobWrapper struct{ azblob.BlockBlobURL }
 const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
+
+	// codeNoPolicy is the management API's error code for an account that has
+	// no management policy.
+	codeNoPolicy = "ManagementPolicyNotFound"
 )
 
 // Error variables
 var (
 	ErrLifecycleNotAvailable = fmt.Errorf("lifecycle management not available: subscriptionID and resourceGroup required in configuration")
+
+	// ErrUnreadableRule is returned when the management policy has a rule that
+	// lacks a part the API requires, so what it covers is not known.
+	ErrUnreadableRule = errors.New("unreadable lifecycle rule")
 )
 
 // Function variables to enable unit testing without real network I/O.
@@ -508,11 +520,17 @@ func (a *Azure) RemovePolicy(id string) error {
 	return err
 }
 
-// GetPolicies returns all lifecycle policies by fetching Azure Blob lifecycle management rules.
+// GetPolicies returns the lifecycle policies of the container by fetching the
+// Azure Blob lifecycle management rules of its account.
+//
+// A rule with several prefixes gives one policy for each prefix that covers
+// objects of the container, all with the ID of the rule. RemovePolicy with that
+// ID removes the whole rule, for other containers too. The prefix is empty if
+// the rule covers the whole container.
 func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Check if management client is available
 	if a.mgmtClient == nil {
-		return []common.LifecyclePolicy{}, nil
+		return nil, ErrLifecycleNotAvailable
 	}
 
 	a.policiesMutex.RLock()
@@ -523,8 +541,10 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Get management policy
 	result, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
 	if err != nil {
-		// If no policy exists, return empty list
-		return []common.LifecyclePolicy{}, nil
+		if isNoManagementPolicy(err) {
+			return []common.LifecyclePolicy{}, nil
+		}
+		return nil, fmt.Errorf("get management policy: %w", err)
 	}
 
 	if result.ManagementPolicy.Properties == nil || result.ManagementPolicy.Properties.Policy == nil || result.ManagementPolicy.Properties.Policy.Rules == nil {
@@ -532,27 +552,33 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	}
 
 	// Convert Azure management policy rules to common.LifecyclePolicy
-	// Only include rules that match our container
+	// Only include rules that cover objects of our container
 	containerPrefix := a.containerName + "/"
 	policies := make([]common.LifecyclePolicy, 0)
 
-	for _, rule := range result.ManagementPolicy.Properties.Policy.Rules {
-		if rule.Name == nil || rule.Definition == nil {
-			continue
+	for i, rule := range result.ManagementPolicy.Properties.Policy.Rules {
+		if rule == nil || rule.Name == nil || rule.Definition == nil {
+			return nil, fmt.Errorf("%w: rule %d has no name or no definition", ErrUnreadableRule, i)
 		}
 
 		policy := common.LifecyclePolicy{
 			ID: *rule.Name,
 		}
 
-		// Extract prefix from filters
-		if rule.Definition.Filters != nil && rule.Definition.Filters.PrefixMatch != nil && len(rule.Definition.Filters.PrefixMatch) > 0 {
-			prefix := *rule.Definition.Filters.PrefixMatch[0]
-			// Only include rules for our container
-			if len(prefix) >= len(containerPrefix) && prefix[:len(containerPrefix)] == containerPrefix {
-				policy.Prefix = prefix[len(containerPrefix):]
-			} else {
-				continue // Skip rules for other containers
+		// An Azure prefix starts with the container name, and may end within it.
+		// Without a prefix the rule covers every container.
+		prefixes := []string{""}
+		if rule.Definition.Filters != nil && len(rule.Definition.Filters.PrefixMatch) > 0 {
+			prefixes = prefixes[:0]
+			for _, match := range rule.Definition.Filters.PrefixMatch {
+				if match == nil {
+					return nil, fmt.Errorf("%w: rule %q has a prefix without a value", ErrUnreadableRule, *rule.Name)
+				}
+				if prefix, ok := strings.CutPrefix(*match, containerPrefix); ok {
+					prefixes = append(prefixes, prefix)
+				} else if strings.HasPrefix(containerPrefix, *match) {
+					prefixes = append(prefixes, "")
+				}
 			}
 		}
 
@@ -572,10 +598,20 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 			continue
 		}
 
-		policies = append(policies, policy)
+		for _, prefix := range prefixes {
+			policy.Prefix = prefix
+			policies = append(policies, policy)
+		}
 	}
 
 	return policies, nil
+}
+
+// isNoManagementPolicy reports whether err says that the account has no
+// management policy. A 404 for a missing account or resource group does not.
+func isNoManagementPolicy(err error) bool {
+	var respErr *azcore.ResponseError
+	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound && respErr.ErrorCode == codeNoPolicy
 }
 
 // GetReplicationManager returns the replication manager for this backend.

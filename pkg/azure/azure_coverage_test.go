@@ -429,10 +429,9 @@ func TestAzure_RemovePolicy_NilRules(t *testing.T) {
 // GetPolicies edge cases
 // ---------------------------------------------------------------------------
 
-// TestAzure_GetPolicies_NilNameSkipped covers the branch that skips rules
-// with a nil Name pointer.
-func TestAzure_GetPolicies_NilNameSkipped(t *testing.T) {
-	// A rule with nil Name should be skipped.
+// TestAzure_GetPolicies_NilName has a rule with a nil Name pointer. It cannot
+// be listed, so the listing fails and does not hide it.
+func TestAzure_GetPolicies_NilName(t *testing.T) {
 	prefixStr := "container/logs/"
 	ruleType := armstorage.RuleTypeLifecycle
 	enabled := true
@@ -443,7 +442,6 @@ func TestAzure_GetPolicies_NilNameSkipped(t *testing.T) {
 			Policy: &armstorage.ManagementPolicySchema{
 				Rules: []*armstorage.ManagementPolicyRule{
 					{
-						// Name is nil — should be skipped
 						Name:    nil,
 						Enabled: &enabled,
 						Type:    &ruleType,
@@ -474,17 +472,14 @@ func TestAzure_GetPolicies_NilNameSkipped(t *testing.T) {
 		accountName:    "acct",
 	}
 	policies, err := a.GetPolicies()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(policies) != 0 {
-		t.Fatalf("expected 0 policies (nil name skipped), got %d", len(policies))
+	if !errors.Is(err, ErrUnreadableRule) {
+		t.Fatalf("GetPolicies() = %v, %v, want ErrUnreadableRule", policies, err)
 	}
 }
 
-// TestAzure_GetPolicies_NilDefinitionSkipped covers the branch that skips
-// rules with a nil Definition pointer.
-func TestAzure_GetPolicies_NilDefinitionSkipped(t *testing.T) {
+// TestAzure_GetPolicies_NilDefinition has a rule with a nil Definition
+// pointer. What it covers is not known, so the listing fails.
+func TestAzure_GetPolicies_NilDefinition(t *testing.T) {
 	ruleName := "p1"
 	mgmtPolicy := &armstorage.ManagementPolicy{
 		Properties: &armstorage.ManagementPolicyProperties{
@@ -492,7 +487,7 @@ func TestAzure_GetPolicies_NilDefinitionSkipped(t *testing.T) {
 				Rules: []*armstorage.ManagementPolicyRule{
 					{
 						Name:       &ruleName,
-						Definition: nil, // skip
+						Definition: nil,
 					},
 				},
 			},
@@ -507,11 +502,8 @@ func TestAzure_GetPolicies_NilDefinitionSkipped(t *testing.T) {
 		accountName:    "acct",
 	}
 	policies, err := a.GetPolicies()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(policies) != 0 {
-		t.Fatalf("expected 0 policies (nil definition skipped), got %d", len(policies))
+	if !errors.Is(err, ErrUnreadableRule) {
+		t.Fatalf("GetPolicies() = %v, %v, want ErrUnreadableRule", policies, err)
 	}
 }
 
@@ -666,8 +658,8 @@ func TestAzure_GetPolicies_UnknownActionSkipped(t *testing.T) {
 
 // TestAzure_GetPolicies_NilPolicyProperties covers the nil Properties check.
 func TestAzure_GetPolicies_NilPolicyProperties(t *testing.T) {
-	// mockManagementPoliciesClient.Get returns an error when policy is nil,
-	// so GetPolicies returns an empty list.
+	// mockManagementPoliciesClient.Get says that no policy exists when policy
+	// is nil, so GetPolicies returns an empty list.
 	mockMgmt := &mockManagementPoliciesClient{policy: nil}
 	a := &Azure{
 		mgmtClient:     mockMgmt,

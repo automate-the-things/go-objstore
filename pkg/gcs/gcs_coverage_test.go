@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 	"time"
 
@@ -426,6 +427,54 @@ func TestGCS_GetPolicies_UnknownActionSkipped(t *testing.T) {
 	}
 	if policies[0].Action != "delete" {
 		t.Fatalf("expected action 'delete', got %q", policies[0].Action)
+	}
+}
+
+// TestGCS_GetPolicies_Prefixes lists one policy per prefix of a rule. A rule
+// with a condition besides prefix and age keeps its first prefix only.
+func TestGCS_GetPolicies_Prefixes(t *testing.T) {
+	week := 7 * 24 * time.Hour
+	two := []string{"logs/", "backup/"}
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	archive := storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}
+	for name, tc := range map[string]struct {
+		rule storage.LifecycleRule
+		want []common.LifecyclePolicy
+	}{
+		"no prefix": {
+			storage.LifecycleRule{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: 7}},
+			[]common.LifecyclePolicy{{ID: "rule-0", Action: "delete", Retention: week}},
+		},
+		"two prefixes": {
+			storage.LifecycleRule{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: 7, MatchesPrefix: two}},
+			[]common.LifecyclePolicy{
+				{ID: "rule-0", Prefix: "logs/", Action: "delete", Retention: week},
+				{ID: "rule-0", Prefix: "backup/", Action: "delete", Retention: week},
+			},
+		},
+		"two prefixes to archive at any age": {
+			storage.LifecycleRule{Action: archive, Condition: storage.LifecycleCondition{AllObjects: true, MatchesPrefix: two}},
+			[]common.LifecyclePolicy{
+				{ID: "rule-0", Prefix: "logs/", Action: "archive"},
+				{ID: "rule-0", Prefix: "backup/", Action: "archive"},
+			},
+		},
+		"suffix condition": {
+			storage.LifecycleRule{Action: remove, Condition: storage.LifecycleCondition{
+				AgeInDays: 7, MatchesPrefix: two, MatchesSuffix: []string{".tmp"},
+			}},
+			[]common.LifecyclePolicy{{ID: "rule-0", Prefix: "logs/", Action: "delete", Retention: week}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: &storage.BucketAttrs{
+				Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{tc.rule}},
+			}}}}
+			got, err := g.GetPolicies()
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("GetPolicies() = %+v, %v, want %+v", got, err, tc.want)
+			}
+		})
 	}
 }
 

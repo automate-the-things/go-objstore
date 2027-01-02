@@ -8,23 +8,59 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+	"github.com/jeremyhahn/go-objstore/backup/internal/policyguard"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
 const passphrase = "correct horse battery staple"
 
+// policyStore is an in-memory store that plays a server with lifecycle
+// policies.
+type policyStore struct {
+	*store.Memory
+
+	mu       sync.Mutex
+	policies []policyguard.Policy
+	err      error
+	silent   bool // a listing gets no answer; set before any command runs
+}
+
+// setPolicies makes Policies return policies, or fail if err is not nil.
+func (s *policyStore) setPolicies(err error, policies ...policyguard.Policy) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.policies, s.err = policies, err
+}
+
+func (s *policyStore) Policies(ctx context.Context) ([]policyguard.Policy, error) {
+	if s.silent {
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			return nil, errors.New("the listing has no deadline")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := errors.Join(ctx.Err(), s.err); err != nil {
+		return nil, &store.Error{Op: "list", Name: "lifecycle policies", Err: store.ErrBackend, Cause: err}
+	}
+	return slices.Clone(s.policies), nil
+}
+
 // harness runs commands against one in-memory store through the store seam
 // and checks that no secret ever reaches the output.
 type harness struct {
 	t       *testing.T
-	st      *store.Memory
+	st      *policyStore
 	dir     string
 	pass    string
 	secrets []string
@@ -38,7 +74,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, st: store.NewMemory(), dir: t.TempDir(), secrets: []string{passphrase}}
+	h := &harness{t: t, st: &policyStore{Memory: store.NewMemory()}, dir: t.TempDir(), secrets: []string{passphrase}}
 	h.pass = h.file("pass", passphrase+"\n", 0o600)
 	return h
 }
@@ -372,6 +408,101 @@ func TestVerifyProblems(t *testing.T) {
 
 	h.st.Delete(packs[0])
 	h.must(exitProblems, h.repo("verify")...)
+}
+
+// names lists every object of the store.
+func (h *harness) names() []string {
+	h.t.Helper()
+	names, err := h.st.List(context.Background(), "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return names
+}
+
+func TestPolicyGuard(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	h.must(exitOK, h.repo("init")...)
+	h.must(exitOK, h.repo("backup", src)...)
+	h.must(exitOK, h.repo("backup", src)...)
+	commands := [][]string{h.repo("verify"), h.pruner("prune", "--keep-last", "1")}
+	before := h.names()
+	refused := func(what, want string) {
+		t.Helper()
+		for _, args := range commands {
+			if code, out, errOut := h.run("", args...); code != exitFailure || out != "" || !strings.Contains(errOut, want) {
+				t.Errorf("%s: %s = %d, stdout %q, stderr %q, want %q", what, args[0], code, out, errOut, want)
+			}
+			if after := h.names(); !slices.Equal(after, before) {
+				t.Fatalf("%s: %s changed the objects from %v to %v", what, args[0], before, after)
+			}
+		}
+	}
+	h.st.setPolicies(nil, policyguard.Policy{ID: "expire", Prefix: "hosts/a/", Action: policyguard.ActionDelete})
+	refused("delete", `policy "expire" (action delete, prefix "hosts/a/")`)
+	h.st.setPolicies(nil, policyguard.Policy{ID: "cold", Prefix: "hosts/a/packs/", Action: policyguard.ActionArchive})
+	refused("archive", `policy "cold" (action archive, prefix "hosts/a/packs/")`)
+	h.st.setPolicies(errors.New("permission denied"))
+	refused("listing fails", "lifecycle policies of the server could not be read")
+
+	h.st.setPolicies(nil, policyguard.Policy{ID: "logs", Prefix: "logs/", Action: policyguard.ActionDelete})
+	for _, args := range commands {
+		h.must(exitOK, args...)
+	}
+	if slices.Equal(h.names(), before) {
+		t.Error("the allowed prune removed nothing, so the refused ones prove nothing")
+	}
+
+	// A store that cannot list policies is refused too.
+	if err := guard(context.Background(), struct{ store.Store }{h.st}, "hosts/a"); !errors.Is(err, errNoPolicies) {
+		t.Errorf("a store without policies = %v", err)
+	}
+}
+
+// TestPolicyTimeoutFlags has a server that never answers a policy listing: the
+// standalone commands give up after the timeout of their own connection.
+func TestPolicyTimeoutFlags(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	h.st.silent = true
+	for _, args := range [][]string{
+		h.repo("verify", "--timeout", "20ms"),
+		h.pruner("prune", "--keep-last", "1", "--prune-timeout", "20ms"),
+	} {
+		code, out, errOut := h.run("", args...)
+		if code != exitFailure || out != "" || !strings.Contains(errOut, context.DeadlineExceeded.Error()) {
+			t.Errorf("%s = %d, stdout %q, stderr %q, want a timeout", args[0], code, out, errOut)
+		}
+	}
+}
+
+// TestPolicyGuardTrailingSlashes names the repository with more slashes at its
+// end than it is stored under: the guarded commands take what init and backup
+// take, and check the policies on the prefix in use.
+func TestPolicyGuardTrailingSlashes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	conn := []string{"--repo", "hosts/a//", "--passphrase-file", h.pass}
+	backup := append([]string{"--address", "backup.example:9000"}, conn...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	h.must(exitOK, append([]string{"init"}, backup...)...)
+	h.must(exitOK, append([]string{"backup", src}, backup...)...)
+	commands := [][]string{
+		append([]string{"verify"}, backup...),
+		append([]string{"prune", "--keep-last", "1", "--prune-address", "prune.example:9000"}, conn...),
+	}
+	for _, args := range commands {
+		h.must(exitOK, args...)
+	}
+	h.st.setPolicies(nil, policyguard.Policy{ID: "expire", Prefix: "hosts/a/packs/", Action: policyguard.ActionDelete})
+	for _, args := range commands {
+		if code, _, errOut := h.run("", args...); code != exitFailure || !strings.Contains(errOut, `policy "expire"`) {
+			t.Errorf("%s under a policy = %d, stderr %q", args[0], code, errOut)
+		}
+	}
 }
 
 func TestOutputFailures(t *testing.T) {
