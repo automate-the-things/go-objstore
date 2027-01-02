@@ -118,10 +118,11 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
+	// The object keeps its own copy: the caller may use the value again.
 	m.mu.Lock()
 	m.objects[key] = &object{
 		data:     dataBytes,
-		metadata: metadata,
+		metadata: multipart.CloneMetadata(metadata),
 	}
 	m.mu.Unlock()
 
@@ -220,7 +221,8 @@ func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *commo
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
-	obj.metadata = metadata
+	// The object keeps its own copy: the caller may use the value again.
+	obj.metadata = multipart.CloneMetadata(metadata)
 	return nil
 }
 
