@@ -34,22 +34,24 @@ func (g *GCS) PutWithContext(ctx context.Context, key string, data io.Reader) er
 
 // PutWithMetadata stores an object with associated metadata.
 func (g *GCS) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(ctx)
-	if _, err := io.Copy(w, data); err != nil {
-		// Close to release the GCS write stream; ignore close error.
-		_ = w.Close()
+	return g.writeObject(ctx, key, func(w io.Writer) error {
+		_, err := io.Copy(w, data)
 		return err
-	}
-	// Close finalizes the GCS upload; capture its error.
-	return w.Close()
+	})
 }
 
 // GetWithContext retrieves an object from the backend with context support.
 // A missing key returns an error that wraps common.ErrKeyNotFound.
 func (g *GCS) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
@@ -61,26 +63,28 @@ func (g *GCS) GetWithContext(ctx context.Context, key string) (io.ReadCloser, er
 }
 
 // GetMetadata retrieves only the metadata for an object.
-// It performs a best-effort Attrs call to populate Size and ContentType;
-// callers are guaranteed a non-nil *common.Metadata on success. A missing key
-// returns an error that wraps common.ErrKeyNotFound.
+// The metadata is non-nil exactly when the error is nil. A missing key returns
+// an error that wraps common.ErrKeyNotFound; any other failed request returns
+// an error that wraps the one of the service.
 func (g *GCS) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
-	meta := &common.Metadata{}
-	obj := g.client.Bucket(g.bucket).Object(key)
-	attrs, err := obj.Attrs(ctx)
+	attrs, err := g.client.Bucket(g.bucket).Object(key).Attrs(ctx)
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return nil, objectError(err, key)
 	}
 	if err != nil {
-		// Return the empty struct rather than nil so callers never dereference nil.
-		return meta, nil
+		return nil, fmt.Errorf("get metadata of %s: %w", key, err)
 	}
-	meta.Size = attrs.Size
-	meta.ContentType = attrs.ContentType
-	meta.ContentEncoding = attrs.ContentEncoding
+	meta := &common.Metadata{
+		Size:            attrs.Size,
+		ContentType:     attrs.ContentType,
+		ContentEncoding: attrs.ContentEncoding,
+	}
 	if len(attrs.Metadata) > 0 {
 		meta.Custom = make(map[string]string, len(attrs.Metadata))
 		for k, v := range attrs.Metadata {
@@ -96,6 +100,9 @@ func (g *GCS) GetMetadata(ctx context.Context, key string) (*common.Metadata, er
 // present in the supplied metadata are cleared. A missing object yields an
 // error wrapping common.ErrKeyNotFound.
 func (g *GCS) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -124,6 +131,9 @@ func (g *GCS) UpdateMetadata(ctx context.Context, key string, metadata *common.M
 
 // DeleteWithContext removes an object from the backend with context support.
 func (g *GCS) DeleteWithContext(ctx context.Context, key string) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -134,6 +144,9 @@ func (g *GCS) DeleteWithContext(ctx context.Context, key string) error {
 // Exists checks if an object exists in the backend.
 // Returns false,nil only for a not-found condition; propagates all other errors.
 func (g *GCS) Exists(ctx context.Context, key string) (bool, error) {
+	if err := g.requireClient(); err != nil {
+		return false, err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return false, err
 	}
@@ -150,6 +163,9 @@ func (g *GCS) Exists(ctx context.Context, key string) (bool, error) {
 
 // ListWithContext returns a list of keys with context support.
 func (g *GCS) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	var keys []string
 	query := &storage.Query{Prefix: prefix}
 	it := g.client.Bucket(g.bucket).Objects(ctx, query)
@@ -174,6 +190,9 @@ func (g *GCS) ListWithContext(ctx context.Context, prefix string) ([]string, err
 // ListWithOptions returns a paginated list of objects with full metadata.
 // Note: This is a simplified implementation using the existing List method.
 func (g *GCS) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	if opts == nil {
 		opts = &common.ListOptions{}
 	}
