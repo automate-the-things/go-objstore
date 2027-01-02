@@ -44,6 +44,10 @@ const (
 type gcsObject interface {
 	NewWriter(ctx context.Context) io.WriteCloser
 	NewReader(ctx context.Context) (io.ReadCloser, error)
+	// NewRangeReader reads length stored bytes from offset on, without
+	// decompression, on the condition that the object still has the given
+	// generation and metageneration.
+	NewRangeReader(ctx context.Context, generation, metageneration, offset, length int64) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	Attrs(ctx context.Context) (*storage.ObjectAttrs, error)
 	Update(ctx context.Context, uattrs storage.ObjectAttrsToUpdate) (*storage.ObjectAttrs, error)
@@ -88,8 +92,13 @@ func (i iteratorWrapper) Next() (*storage.ObjectAttrs, error) {
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	gcsNewWriterFn    = func(o *storage.ObjectHandle, ctx context.Context) io.WriteCloser { w := o.NewWriter(ctx); return w }
-	gcsNewReaderFn    = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) { return o.NewReader(ctx) }
+	gcsNewWriterFn      = func(o *storage.ObjectHandle, ctx context.Context) io.WriteCloser { w := o.NewWriter(ctx); return w }
+	gcsNewReaderFn      = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) { return o.NewReader(ctx) }
+	gcsNewRangeReaderFn = func(o *storage.ObjectHandle, ctx context.Context, generation, metageneration, offset, length int64) (io.ReadCloser, error) {
+		return o.If(storage.Conditions{GenerationMatch: generation, MetagenerationMatch: metageneration}).
+			ReadCompressed(true).
+			NewRangeReader(ctx, offset, length)
+	}
 	gcsDeleteFn       = func(o *storage.ObjectHandle, ctx context.Context) error { return o.Delete(ctx) }
 	gcsAttrsFn        = func(o *storage.ObjectHandle, ctx context.Context) (*storage.ObjectAttrs, error) { return o.Attrs(ctx) }
 	gcsUpdateObjectFn = func(o *storage.ObjectHandle, ctx context.Context, uattrs storage.ObjectAttrsToUpdate) (*storage.ObjectAttrs, error) {
@@ -106,6 +115,9 @@ func (o objectWrapper) NewWriter(ctx context.Context) io.WriteCloser {
 }
 func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
+}
+func (o objectWrapper) NewRangeReader(ctx context.Context, generation, metageneration, offset, length int64) (io.ReadCloser, error) {
+	return gcsNewRangeReaderFn(o.ObjectHandle, ctx, generation, metageneration, offset, length)
 }
 func (o objectWrapper) Delete(ctx context.Context) error { return gcsDeleteFn(o.ObjectHandle, ctx) }
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
