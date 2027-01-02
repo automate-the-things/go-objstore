@@ -35,6 +35,9 @@ import (
 // listing page but gives no new continuation token.
 var ErrListingStalled = errors.New("listing did not advance")
 
+// actionArchive is the action of a policy that archives its objects.
+const actionArchive = "archive"
+
 // Rules are the lifecycle policies a storage holds, as a pass needs them.
 type Rules struct {
 	// Policies are all policies, also those ProviderOnly names.
@@ -364,9 +367,9 @@ func (p *pass) applicable(ctx context.Context, rules Rules) []common.LifecyclePo
 	var policies []common.LifecyclePolicy
 	for _, policy := range common.EnforceablePolicies(ctx, stated) {
 		switch {
-		case policy.Action == "delete" && !deletes, policy.Action == "archive" && !archives:
+		case policy.Action == "delete" && !deletes, policy.Action == actionArchive && !archives:
 			p.leftOut = append(p.leftOut, policy.ID)
-		case policy.Action == "archive" && policy.Destination == nil:
+		case policy.Action == actionArchive && policy.Destination == nil:
 			warnNotApplied(ctx, policy.ID, errNoArchiveDestination)
 			p.leftOut = append(p.leftOut, policy.ID)
 		default:
@@ -554,7 +557,7 @@ var errOtherDestination = fmt.Errorf("%w: the destination of the archive policy 
 // is not known to archive to the destination policy names. A wrapper of the
 // holder may have given policy another one.
 func agreed(policy, current *common.LifecyclePolicy) error {
-	if policy.Action != "archive" || sameValue(reflect.ValueOf(policy.Destination), reflect.ValueOf(current.Destination)) {
+	if policy.Action != actionArchive || sameValue(reflect.ValueOf(policy.Destination), reflect.ValueOf(current.Destination)) {
 		return nil
 	}
 	return errOtherDestination
@@ -662,7 +665,7 @@ func (p *pass) act(ctx context.Context, actions []action) error {
 			slog.WarnContext(ctx, "Lifecycle policy ended, its object stays",
 				slog.String("policy_id", a.policy.ID), slog.String("error", err.Error()))
 			p.ended[a.policy.ID] = true
-			if policy.Action == "archive" && p.revisions.holder == nil && AuthorizedBy(actCtx).Revision == "" {
+			if policy.Action == actionArchive && p.revisions.holder == nil && AuthorizedBy(actCtx).Revision == "" {
 				p.unverified = append(p.unverified, a.policy.ID)
 			}
 		case errors.Is(err, ErrPolicyUnread):
@@ -705,7 +708,7 @@ func (p *pass) actOn(ctx context.Context, a *action, policy *common.LifecyclePol
 			return fmt.Errorf("%w: not deleted, the backend has no conditional delete", common.ErrNotSupported)
 		}
 		return deleter.DeleteIfUnmodified(ctx, a.key, a.seen.LastModified)
-	case "archive":
+	case actionArchive:
 		if policy.Destination == nil {
 			return errNoArchiveDestination
 		}
