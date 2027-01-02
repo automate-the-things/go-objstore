@@ -324,6 +324,31 @@ describe('Validation Functions', () => {
         })
       ).toThrow('policy.action must be a non-empty string');
     });
+
+    it.each([0, 1, 2147483647, undefined])('should pass for keepNewest %s', (keepNewest) => {
+      expect(() =>
+        validateAddPolicyRequest({
+          policy: { id: 'p1', prefix: 'logs/', retentionSeconds: 86400, action: 'delete', keepNewest },
+        })
+      ).not.toThrow();
+    });
+
+    it.each([-1, 1.5, 2147483648, NaN, Infinity, '3', true])(
+      'should throw for keepNewest %s',
+      (keepNewest) => {
+        expect(() =>
+          validateAddPolicyRequest({
+            policy: {
+              id: 'p1',
+              prefix: 'logs/',
+              retentionSeconds: 86400,
+              action: 'delete',
+              keepNewest: keepNewest as any,
+            },
+          })
+        ).toThrow('policy.keepNewest must be a whole number from 0 to 2147483647');
+      }
+    );
   });
 
   describe('validateRemovePolicyRequest', () => {

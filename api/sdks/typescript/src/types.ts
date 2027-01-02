@@ -165,6 +165,13 @@ export interface LifecyclePolicy {
    * it. addPolicy refuses such a policy with a ValidationError.
    */
   providerOnly?: boolean;
+  /**
+   * The number of the newest complete backup sets under the prefix that a
+   * delete policy keeps whatever their age. Zero or absent is off. addPolicy
+   * refuses a count that is not a whole number from 0 to 2147483647 with a
+   * ValidationError. getPolicies always sets it.
+   */
+  keepNewest?: number;
 }
 
 export interface AddPolicyRequest {
