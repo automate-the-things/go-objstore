@@ -38,9 +38,6 @@ var (
 	// base64. Object data is base64-encoded on the MCP transport.
 	ErrInvalidBase64Data = errors.New("data must be base64-encoded")
 
-	// ErrInvalidAction is returned when an invalid policy action is specified.
-	ErrInvalidAction = errors.New("action must be 'delete' or 'archive'")
-
 	// ErrDestinationTypeRequired is returned when destination_type is required for archive action.
 	ErrDestinationTypeRequired = errors.New("destination_type required for archive action")
 
