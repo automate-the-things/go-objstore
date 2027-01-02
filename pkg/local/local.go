@@ -102,6 +102,12 @@ type Local struct {
 	underStoreLock      func(key string)
 	afterArchiveOpen    func(key string)
 	betweenArchiveReads func(key string)
+	// Hooks for tests of a pass with a keep-newest policy; nil otherwise, and
+	// called with no lock held. afterList runs once in the pass, when it has
+	// listed the store and selected the sets, before the first removal.
+	// afterSetRemoval runs after each object expireSet removed.
+	afterList       func()
+	afterSetRemoval func(key string)
 	// unlinkData, when set, removes the data file of an object in the place of
 	// root.Remove, so a test can make that fail.
 	unlinkData func(root *os.Root, name string) error
@@ -1006,6 +1012,29 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	err := l.deleteRevision(ctx, key, lastModified, func(remove func() error) error {
+		policy := lifecycle.AuthorizedBy(ctx)
+		if policy == nil {
+			return remove()
+		}
+		held, err := l.heldPolicy(ctx, policy)
+		if err != nil {
+			return err
+		}
+		return whileHeld(ctx, l.lifecycleManager, []lifecycle.Held{held}, remove)
+	})
+	var unlocked *storeLockError
+	if errors.As(err, &unlocked) {
+		return unlocked.err
+	}
+	return err
+}
+
+// deleteRevision deletes key if its LastModified still equals lastModified. It
+// holds the key's lock and the exclusive store lock for the check and the
+// removal. authorize is called with both held, and calls remove when the object
+// may go. The error is a storeLockError when the store lock was not obtained.
+func (l *Local) deleteRevision(ctx context.Context, key string, lastModified time.Time, authorize func(remove func() error) error) error {
 	unlock, err := l.keyMu.lockCtx(ctx, key)
 	if err != nil {
 		return err
@@ -1013,22 +1042,13 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	defer unlock()
 	release, err := lockStoreFile(l, ctx, true)
 	if err != nil {
-		return err
+		return &storeLockError{key: key, err: err}
 	}
 	defer release()
-
 	if err := l.checkRevision(key, lastModified); err != nil {
 		return err
 	}
-	policy := lifecycle.AuthorizedBy(ctx)
-	if policy == nil {
-		return l.deleteLocked(key)
-	}
-	held, err := l.heldPolicy(ctx, policy)
-	if err != nil {
-		return err
-	}
-	return whileHeld(ctx, l.lifecycleManager, []lifecycle.Held{held}, func() error { return l.deleteLocked(key) })
+	return authorize(func() error { return l.deleteLocked(key) })
 }
 
 // heldPolicy returns policy with a revision, for whileHeld to look at. A pass

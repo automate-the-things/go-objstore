@@ -39,6 +39,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jeremyhahn/go-objstore/internal/keepnewest"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/internal/wrappedstore"
@@ -80,11 +81,17 @@ func NewLifecycleManager() *LifecycleManager {
 
 // AddPolicy adds a new lifecycle policy.
 func (lm *LifecycleManager) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := common.ValidateKeepNewest(policy, nil); err != nil {
+		return err
+	}
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
+	if err := common.ValidateKeepNewest(policy, slices.Collect(maps.Values(lm.policies))); err != nil {
+		return err
+	}
 	lm.policies[policy.ID] = policy
 	if lm.revisions == nil {
 		lm.revisions = make(map[string]uint64)
@@ -324,6 +331,11 @@ func (l *Local) logUnknownAge(key string, err error) {
 // the key ID of an encrypted one, is not copied to a destination that cannot
 // keep it. The pass logs that once for a
 // policy, at the first such object, and archives the policy's other objects.
+//
+// With a keep-newest policy the pass first lists the whole store and selects
+// the backup sets that expire, and it does nothing at all when that listing
+// fails. The other policies leave every object of a set alone, and the expiring
+// sets go last, each as a whole; see expireSet.
 func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleManager) {
 	// Uploads past their expiry are dropped on the same schedule as the
 	// retention policies.
@@ -360,8 +372,27 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 		l.logLifecycle(slog.LevelError, "lifecycle: directory not read, its objects stay in the store", err,
 			adapters.Field{Key: "directory", Value: filepath.ToSlash(dir)})
 	}
+	enforced := common.EnforceablePolicies(ctx, policies)
+	// Also a keep-newest policy that cannot be enforced keeps its sets from
+	// the other policies.
+	rules := lifecycle.KeepNewestRules(policies)
+	var expiring []keepnewest.Set
+	unknownAge := make(map[string]bool) // keys the listing logged
+	if len(rules) > 0 {
+		expiring, err = l.planSets(ctx, root, lifecycle.KeepNewestRules(enforced), unknownAge)
+		if err != nil {
+			l.logLifecycle(slog.LevelError, "lifecycle: nothing expires, the store could not be listed for the keep-newest policies", err)
+			return
+		}
+		if l.afterList != nil {
+			l.afterList()
+		}
+	}
 	archivesStopped := false
-	for _, policy := range common.EnforceablePolicies(ctx, policies) {
+	for _, policy := range enforced {
+		if policy.KeepNewest > 0 {
+			continue // expireSets acts for it
+		}
 		if policy.Action == actionArchive {
 			if archivesStopped {
 				continue
@@ -382,12 +413,14 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 		// uses, so the schedule and a manual pass expire the same objects.
 		walkFn := func(relPath string, d fs.DirEntry) error {
 			key := filepath.ToSlash(relPath)
-			if !strings.HasPrefix(key, policy.Prefix) {
+			if !strings.HasPrefix(key, policy.Prefix) || keepnewest.Holds(rules, key) {
 				return nil
 			}
 			metadata, err := l.objectMetadata(relPath, d.Info)
 			if err != nil {
-				l.logUnknownAge(key, err)
+				if !unknownAge[key] {
+					l.logUnknownAge(key, err)
+				}
 				return nil
 			}
 			if metadata == nil {
@@ -439,6 +472,114 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 	if len(unreadErrs) > 0 {
 		l.logLifecycle(slog.LevelError, "lifecycle: the pass is not complete, it could not read every directory", errors.Join(unreadErrs...))
 	}
+	l.expireSets(ctx, manager, began, expiring)
+}
+
+// planSets lists the store and returns the backup sets of rules that expire. An
+// object whose age cannot be read is logged and added to unknownAge, and no set
+// of the rule whose prefix holds it expires.
+func (l *Local) planSets(ctx context.Context, root *os.Root, rules []keepnewest.Rule, unknownAge map[string]bool) ([]keepnewest.Set, error) {
+	now := time.Now()
+	var entries []keepnewest.Entry
+	blocked := make(map[string]bool) // by rule ID
+	err := l.walkObjects(ctx, root, func(relPath string, d fs.DirEntry) error {
+		key := filepath.ToSlash(relPath)
+		for _, rule := range rules {
+			if !strings.HasPrefix(key, rule.Prefix) {
+				continue
+			}
+			metadata, err := l.objectMetadata(relPath, d.Info)
+			switch {
+			case err != nil:
+				l.logUnknownAge(key, err)
+				unknownAge[key] = true
+				blocked[rule.ID] = true
+			case metadata != nil:
+				entries = append(entries, keepnewest.Entry{Key: key, Modified: metadata.LastModified})
+			}
+			return nil // the prefixes of two rules do not overlap
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	kept, expire := keepnewest.Plan(entries, rules, now)
+	complete := make(map[string]int)
+	for i := range kept {
+		complete[kept[i].RuleID]++
+	}
+	for _, rule := range rules {
+		if n := complete[rule.ID]; n < rule.N && !blocked[rule.ID] {
+			l.logLifecycle(slog.LevelWarn, "lifecycle: nothing expires for the keep-newest policy, it has too few complete backup sets",
+				fmt.Errorf("%d complete sets, the policy keeps %d", n, rule.N), adapters.Field{Key: "policy_id", Value: rule.ID})
+		}
+	}
+	return slices.DeleteFunc(expire, func(set keepnewest.Set) bool { return blocked[set.RuleID] }), nil
+}
+
+// expireSets removes the sets that expire for the policies the pass began with.
+// A policy removed or changed since then acts no more. A store lock that was not
+// obtained, policies that cannot be read and the end of ctx end the pass.
+func (l *Local) expireSets(ctx context.Context, manager common.LifecycleManager, began []lifecycle.Held, sets []keepnewest.Set) {
+	ended := make(map[string]bool) // by policy ID
+	for _, set := range sets {
+		at := slices.IndexFunc(began, func(held lifecycle.Held) bool { return held.Policy.ID == set.RuleID })
+		if at < 0 || ended[set.RuleID] {
+			continue
+		}
+		err := l.expireSet(ctx, manager, &began[at], set)
+		fields := []adapters.Field{{Key: "policy_id", Value: set.RuleID}, {Key: "set", Value: began[at].Policy.Prefix + set.Name}}
+		var unread *policyReadError
+		var unlocked *storeLockError
+		switch {
+		case err == nil:
+		case errors.Is(err, errPolicyChanged):
+			ended[set.RuleID] = true
+		case errors.As(err, &unread):
+			l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", unread.err)
+			return
+		case errors.As(err, &unlocked):
+			l.logLifecycle(slog.LevelError, "lifecycle: expired backup sets kept, the store lock was not obtained", unlocked.err,
+				append(fields, adapters.Field{Key: fieldKey, Value: unlocked.key})...)
+			return
+		case ctx.Err() != nil, errors.Is(err, common.ErrUnavailable), errors.Is(err, common.ErrNotSupported):
+			l.logLifecycle(slog.LevelError, "lifecycle: the pass ended at an expired backup set", err, fields...)
+			return
+		case errors.Is(err, common.ErrObjectChanged):
+			l.logLifecycle(slog.LevelWarn, "lifecycle: the rest of an expired backup set stays, an object of it was replaced", err, fields...)
+		default:
+			l.logLifecycle(slog.LevelError, "lifecycle: the rest of an expired backup set stays, an object of it was not removed", err, fields...)
+		}
+	}
+}
+
+// expireSet removes the objects of an expiring set in their order, the marker
+// of a complete set first. So a set that is left in part has no marker, and is
+// never one of those a later pass keeps. Each object goes only if it is still
+// the revision listed and while manager holds policy, and the locks are taken
+// for that object alone. An object already gone is passed over, and the first
+// other error ends the set.
+func (l *Local) expireSet(ctx context.Context, manager common.LifecycleManager, policy *lifecycle.Held, set keepnewest.Set) error {
+	for _, object := range set.Objects {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := l.deleteRevision(ctx, object.Key, object.Modified, func(remove func() error) error {
+			return whileHeld(ctx, manager, []lifecycle.Held{*policy}, remove)
+		})
+		if errors.Is(err, common.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("object %q: %w", object.Key, err)
+		}
+		if l.afterSetRemoval != nil {
+			l.afterSetRemoval(object.Key)
+		}
+	}
+	return nil
 }
 
 // walkReadable is walkObjects for a pass: it visits the same objects, but a
