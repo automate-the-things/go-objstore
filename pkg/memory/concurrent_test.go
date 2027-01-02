@@ -95,15 +95,19 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		writing sync.WaitGroup
 		reading sync.WaitGroup
 		active  atomic.Int64 // readers still reading
-		checked atomic.Int64 // payloads readers have verified
+		left    atomic.Int64 // writers still writing
+		landed  atomic.Int64 // writes done since the start
+		checked atomic.Int64 // payloads verified between two writes of the run
 	)
 	active.Store(readers)
+	left.Store(writers)
 	start := make(chan struct{}) // releases readers and writers together
 
 	for w := 0; w < writers; w++ {
 		writing.Add(1)
 		go func(w int) {
 			defer writing.Done()
+			defer left.Add(-1)
 			<-start
 			// Keep writing until every reader has finished, so no read is
 			// left to run after the writes are over.
@@ -112,6 +116,7 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 					errs.report(fmt.Errorf("writer %d: Put: %w", w, err))
 					return
 				}
+				landed.Add(1)
 			}
 		}(w)
 	}
@@ -122,7 +127,10 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 			defer reading.Done()
 			defer active.Add(-1)
 			<-start
-			for i := 0; i < getsEach && ctx.Err() == nil; i++ {
+			// Keep reading until one payload was checked during the writes: the
+			// scheduler may run every reader before the first writer.
+			for i := 0; (i < getsEach || (checked.Load() == 0 && left.Load() > 0)) && ctx.Err() == nil; i++ {
+				started := landed.Load() > 0
 				rc, err := m.GetWithContext(ctx, key)
 				if err != nil {
 					errs.report(fmt.Errorf("reader %d: Get: %w", r, err))
@@ -138,7 +146,9 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 					errs.report(fmt.Errorf("reader %d: torn or unknown payload of %d bytes", r, len(got)))
 					return
 				}
-				checked.Add(1)
+				if started && left.Load() > 0 {
+					checked.Add(1)
+				}
 			}
 		}(r)
 	}
