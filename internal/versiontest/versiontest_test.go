@@ -44,6 +44,9 @@ const (
 	keepsCallerID     fault = "a put keeps the version ID of the caller"
 	restoresNothing   fault = "a restore changes nothing"
 	restoresNoMeta    fault = "a restore loses the metadata"
+	reusesSourceID    fault = "a restore gives the copy the ID of its source"
+	hidesCopy         fault = "the copy of a restore cannot be read by its ID"
+	hidesSource       fault = "the source of a restore cannot be read any more"
 	answersCurrent    fault = "an unknown version reads the current object"
 	oldestFirst       fault = "the list starts with the oldest version"
 	endlessPages      fault = "the list never ends"
@@ -61,12 +64,17 @@ type fakeStore struct {
 	common.Storage
 	fault   fault
 	state   common.VersioningState
-	nextID  int
+	lastID  map[string]int     // by key, or only "" when the keys share the numbers
 	history map[string][]entry // by key, newest first
+	hidden  string             // an ID that answers as unknown
+
+	// perKey numbers the versions of each key from 1, so that two keys have
+	// the same IDs.
+	perKey bool
 }
 
 func newFake(f fault) *fakeStore {
-	s := &fakeStore{fault: f, state: common.VersioningOff, history: map[string][]entry{}}
+	s := &fakeStore{fault: f, state: common.VersioningOff, lastID: map[string]int{}, history: map[string][]entry{}}
 	if f == onByDefault {
 		s.state = common.VersioningEnabled
 	}
@@ -77,8 +85,12 @@ func newFake(f fault) *fakeStore {
 func (f *fakeStore) push(key string, e entry) string {
 	id := common.NullVersionID
 	if f.state == common.VersioningEnabled {
-		f.nextID++
-		id = "v" + strconv.Itoa(f.nextID)
+		counter := ""
+		if f.perKey {
+			counter = key
+		}
+		f.lastID[counter]++
+		id = "v" + strconv.Itoa(f.lastID[counter])
 	}
 	e.info.Key, e.info.VersionID = key, id
 	if f.fault != keepsCallerID || e.info.Metadata.VersionID == "" {
@@ -234,6 +246,9 @@ func (f *fakeStore) version(key, versionID string) (entry, error) {
 	if versionID == "" {
 		return entry{}, fmt.Errorf("%w: empty version ID", common.ErrInvalidArgument)
 	}
+	if versionID == f.hidden {
+		return entry{}, common.ErrVersionNotFound
+	}
 	for _, e := range f.history[key] {
 		if e.info.VersionID == versionID && !e.info.DeleteMarker {
 			return e, nil
@@ -264,7 +279,17 @@ func (f *fakeStore) RestoreVersion(_ context.Context, key, versionID string) (st
 	if f.fault == restoresNoMeta {
 		md = common.Metadata{Size: md.Size}
 	}
-	return f.push(key, entry{info: common.VersionInfo{Metadata: &md}, data: e.data}), nil
+	id := f.push(key, entry{info: common.VersionInfo{Metadata: &md}, data: e.data})
+	switch f.fault {
+	case reusesSourceID:
+		f.history[key][0].info.VersionID, md.VersionID = versionID, versionID
+		return versionID, nil
+	case hidesCopy:
+		f.hidden = id
+	case hidesSource:
+		f.hidden = versionID
+	}
+	return id, nil
 }
 
 func (f *fakeStore) RemoveVersion(context.Context, string, string) error {
@@ -313,6 +338,13 @@ func TestRunPassesOnFake(t *testing.T) {
 	t.Run("without delete markers", func(t *testing.T) {
 		Run(t, func(*testing.T) common.Storage { return newFake(noMarkerOnDelete) }, WithoutDeleteMarkers())
 	})
+	t.Run("numbered per key", func(t *testing.T) {
+		Run(t, func(*testing.T) common.Storage {
+			f := newFake(noFault)
+			f.perKey = true
+			return f
+		})
+	})
 }
 
 // A fake that breaks one rule fails the case that holds the rule.
@@ -326,6 +358,11 @@ func TestSuiteFailsOnBrokenRule(t *testing.T) {
 		{keepsCallerID, "replaced object"},
 		{restoresNothing, "replaced object"},
 		{restoresNoMeta, "replaced object"},
+		{reusesSourceID, "replaced object"},
+		{reusesSourceID, "deleted object"},
+		{reusesSourceID, "stored before the switch"},
+		{hidesCopy, "replaced object"},
+		{hidesSource, "replaced object"},
 		{oldestFirst, "replaced object"},
 		{endlessPages, "replaced object"},
 		{noNoncurrentSince, "replaced object"},
@@ -337,7 +374,7 @@ func TestSuiteFailsOnBrokenRule(t *testing.T) {
 		{answersCurrent, "unknown version"},
 	}
 	for _, tt := range tests {
-		t.Run(string(tt.fault), func(t *testing.T) {
+		t.Run(tt.want+": "+string(tt.fault), func(t *testing.T) {
 			failed := failedCases(func() common.Storage { return newFake(tt.fault) })
 			if !slices.Contains(failed, tt.want) {
 				t.Errorf("failed cases = %q, want %q among them", failed, tt.want)
