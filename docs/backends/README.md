@@ -59,7 +59,7 @@ These backends can only be used as archive destinations, not as primary storage:
 - **Required**: `accountName`, `containerName` and the account key in `Credentials.Secret`; a missing one returns `common.ErrAccountNotSet`
 - **Credentials**: the account key is passed as `common.Credentials{Secret: handle}`, never in the settings map
 - **Use Case**: Cost-effective long-term storage
-- **Access Tier**: Archive tier with delayed retrieval
+- **Access Tier**: the default tier of the account; the Archive tier needs a separate tiering rule, see [Azure Archive](../configuration/storage-backends.md#azure-archive)
 
 ## Build tags
 
@@ -168,12 +168,18 @@ keys, err := storage.List("path/to/")
 
 ### Differences between backends
 
+The table covers the methods of the `Storage` interface:
+
 | Behavior | `local` | `memory` | `s3` | `gcs` | `azure` |
 |----------|---------|----------|------|-------|---------|
 | `PutWithMetadata` keeps the metadata | yes | yes | yes | no | no |
 | `Delete` of a missing key returns | `ErrKeyNotFound` | `ErrKeyNotFound` | nil | SDK error | SDK error |
 | `GetMetadata` of a missing key returns | `ErrMetadataNotFound` | `ErrMetadataNotFound` | `ErrKeyNotFound` | `ErrKeyNotFound` | `ErrKeyNotFound` |
 | A cancelled context matches `context.Canceled` | yes | yes | no | yes, but `GetMetadata` returns no error | yes |
+
+The bucket and multipart methods are not in the table. On every backend, `s3`
+included, they return an error that matches `context.Canceled` when the context
+is already cancelled at the call.
 
 On `gcs` and `azure`, call `UpdateMetadata` after the write to store metadata.
 [Context Support](../architecture/storage-layer.md#context-support) and

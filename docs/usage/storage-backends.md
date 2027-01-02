@@ -21,7 +21,7 @@ Archive destinations are write-only and cannot serve as a primary backend:
 |---|---|---|---|---|
 | `local` | Directory on the host | none | `path` | none |
 | `glacier` | Amazon S3 Glacier vault | `glacier` | `vaultName`; `region` | AWS default chain |
-| `azurearchive` | Azure Blob archive tier | `azurearchive` | `accountName`, `containerName` | `Secret` holds the storage account key |
+| `azurearchive` | Azure Blob container, in the default access tier of the account | `azurearchive` | `accountName`, `containerName` | `Secret` holds the storage account key |
 
 A type whose tag is absent from the build is an unknown backend at run time. `make build-cli` and `make build-server` compile every type in; a plain `go build` compiles `local` and `memory` only.
 

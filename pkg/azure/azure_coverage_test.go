@@ -314,6 +314,44 @@ func TestAzure_AddPolicy_CreateOrUpdateError(t *testing.T) {
 	}
 }
 
+// TestAzure_AddPolicy_LookupErrorReplacesRules records the limit that
+// docs/architecture/storage-layer.md states: after a failed lookup AddPolicy
+// writes the new rule alone, and the rules the account had are gone.
+func TestAzure_AddPolicy_LookupErrorReplacesRules(t *testing.T) {
+	mockMgmt := &mockManagementPoliciesClient{}
+	a := &Azure{
+		mgmtClient:     mockMgmt,
+		subscriptionID: "sub",
+		resourceGroup:  "rg",
+		accountName:    "acct",
+		containerName:  "container",
+	}
+	policy := common.LifecyclePolicy{
+		ID:        "old",
+		Prefix:    "logs/",
+		Retention: 24 * time.Hour,
+		Action:    "delete",
+	}
+	if err := a.AddPolicy(policy); err != nil {
+		t.Fatalf("first AddPolicy: %v", err)
+	}
+
+	mockMgmt.getErr = errors.New("lookup error")
+	policy.ID = "new"
+	if err := a.AddPolicy(policy); err != nil {
+		t.Fatalf("AddPolicy after a failed lookup: %v", err)
+	}
+
+	mockMgmt.getErr = nil
+	policies, err := a.GetPolicies()
+	if err != nil {
+		t.Fatalf("GetPolicies: %v", err)
+	}
+	if len(policies) != 1 || policies[0].ID != "new" {
+		t.Fatalf("policies = %+v, want only %q", policies, "new")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // RemovePolicy edge cases
 // ---------------------------------------------------------------------------
@@ -853,6 +891,37 @@ func TestAzure_UpdateMetadata_SetHTTPHeadersError(t *testing.T) {
 	}
 	if errors.Is(err, common.ErrKeyNotFound) {
 		t.Fatal("plain error must not map to ErrKeyNotFound")
+	}
+}
+
+// TestAzure_UpdateMetadata_HeadersErrorKeepsCustom records the limit that
+// docs/architecture/storage-layer.md states: the custom pairs are stored by a
+// first request, which a failure of the second one does not undo.
+func TestAzure_UpdateMetadata_HeadersErrorKeepsCustom(t *testing.T) {
+	errHeaders := errors.New("headers error")
+	stored := map[string]string{"owner": "old"}
+	a := &Azure{container: &mockContainerEnhanced{
+		newBlockBlobFn: func(string) BlobAPI {
+			return &mockBlob{
+				setMetadataFn: func(_ context.Context, metadata map[string]string) error {
+					stored = metadata
+					return nil
+				},
+				setHTTPHeadersFn: func(context.Context, azblob.BlobHTTPHeaders) error {
+					return errHeaders
+				},
+			}
+		},
+	}}
+	err := a.UpdateMetadata(t.Context(), "key", &common.Metadata{
+		ContentType: "text/plain",
+		Custom:      map[string]string{"owner": "new"},
+	})
+	if !errors.Is(err, errHeaders) {
+		t.Fatalf("UpdateMetadata error = %v, want %v", err, errHeaders)
+	}
+	if stored["owner"] != "new" {
+		t.Fatalf("stored custom pairs = %v, want the ones of the failed update", stored)
 	}
 }
 
