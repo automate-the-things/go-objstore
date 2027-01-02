@@ -48,11 +48,18 @@ var (
 
 // Facade singleton instance
 var (
-	facade   *ObjstoreFacade // guarded by initMu, read through current
-	initOnce sync.Once
-	initErr  error
-	initMu   sync.RWMutex
+	facade  *ObjstoreFacade  // guarded by initMu, read through current
+	initRun = &initAttempt{} // guarded by initMu; Reset replaces it
+	initMu  sync.RWMutex
 )
+
+// initAttempt is the one initialization between two Resets. An Initialize that
+// is still running keeps the attempt it started with, so a Reset beside it
+// touches neither its once nor its error.
+type initAttempt struct {
+	once sync.Once
+	err  error // written inside once
+}
 
 // current returns the published facade, or nil before the first successful
 // Initialize. Callers use the returned pointer and do not read the variable
@@ -126,21 +133,38 @@ type FacadeConfig struct {
 //	    DefaultBackend: "default",
 //	})
 func Initialize(config *FacadeConfig) error {
-	initOnce.Do(func() {
-		initErr = initialize(config)
-		if initErr != nil {
-			initErr = fmt.Errorf("%w: %w", ErrInitializationFailed, initErr)
+	initMu.RLock()
+	attempt := initRun
+	initMu.RUnlock()
+
+	attempt.once.Do(func() {
+		f, err := newFacade(config)
+		if err != nil {
+			attempt.err = fmt.Errorf("%w: %w", ErrInitializationFailed, err)
+			return
 		}
+		attempt.publish(f)
 	})
 
-	return initErr
+	return attempt.err
 }
 
-// initialize builds the facade from config. Initialize runs it once and
+// publish makes f the facade, unless a Reset ended the attempt while f was
+// built: the Reset then counts as the later call and the facade stays as it
+// or a newer Initialize left it.
+func (a *initAttempt) publish(f *ObjstoreFacade) {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if initRun == a {
+		facade = f
+	}
+}
+
+// newFacade builds the facade from config. Initialize runs it once and
 // retains its error so that every later call reports the first failure.
-func initialize(config *FacadeConfig) error {
+func newFacade(config *FacadeConfig) (*ObjstoreFacade, error) {
 	if config == nil {
-		return errors.New("config cannot be nil")
+		return nil, errors.New("config cannot be nil")
 	}
 
 	// Build backends map from both sources
@@ -150,7 +174,7 @@ func initialize(config *FacadeConfig) error {
 	for name, cfg := range config.BackendConfigs {
 		storage, err := factory.NewStorage(cfg.Type, cfg.Settings, cfg.Credentials)
 		if err != nil {
-			return fmt.Errorf("failed to create backend %q: %w", name, err)
+			return nil, fmt.Errorf("failed to create backend %q: %w", name, err)
 		}
 		backends[name] = storage
 	}
@@ -161,7 +185,7 @@ func initialize(config *FacadeConfig) error {
 	}
 
 	if len(backends) == 0 {
-		return errors.New("at least one backend must be configured")
+		return nil, errors.New("at least one backend must be configured")
 	}
 
 	// If no default specified, use first backend
@@ -175,32 +199,22 @@ func initialize(config *FacadeConfig) error {
 
 	// Verify default backend exists
 	if _, ok := backends[defaultBackend]; !ok {
-		return fmt.Errorf("default backend %s not found in configured backends", defaultBackend)
+		return nil, fmt.Errorf("default backend %s not found in configured backends", defaultBackend)
 	}
 
-	initMu.Lock()
-	defer initMu.Unlock()
-	facade = &ObjstoreFacade{
+	return &ObjstoreFacade{
 		backends:       backends,
 		defaultBackend: defaultBackend,
-	}
-	return nil
+	}, nil
 }
 
-// Reset clears the facade (useful for testing)
+// Reset clears the facade (useful for testing). The old facade is detached and
+// keeps its backends, so a call that holds it already still finds them.
 func Reset() {
 	initMu.Lock()
 	defer initMu.Unlock()
-
-	if facade != nil {
-		facade.mu.Lock()
-		facade.backends = nil
-		facade.mu.Unlock()
-	}
-
 	facade = nil
-	initErr = nil
-	initOnce = sync.Once{}
+	initRun = &initAttempt{}
 }
 
 // IsInitialized returns whether the facade has been initialized
