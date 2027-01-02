@@ -14,6 +14,8 @@
 package memory
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/internal/storagetest"
@@ -22,4 +24,54 @@ import (
 
 func TestRangeRead(t *testing.T) {
 	storagetest.RunRangeRead(t, func(t *testing.T) common.Storage { return New() })
+}
+
+// TestRangeRead_ReusedMetadata checks that an object keeps its own ETag and
+// size when the caller uses one Metadata value for several calls.
+func TestRangeRead_ReusedMetadata(t *testing.T) {
+	ctx := context.Background()
+	shared := &common.Metadata{Custom: map[string]string{"owner": "first"}}
+	tests := []struct {
+		name  string
+		write func(m *Memory) error // gives "first" the metadata shared
+	}{
+		{"put", func(m *Memory) error {
+			return m.PutWithMetadata(ctx, "first", strings.NewReader("12345"), shared)
+		}},
+		{"UpdateMetadata", func(m *Memory) error {
+			if err := m.Put("first", strings.NewReader("12345")); err != nil {
+				return err
+			}
+			return m.UpdateMetadata(ctx, "first", shared)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New().(*Memory)
+			shared.Custom["owner"] = "first"
+			if err := tt.write(m); err != nil {
+				t.Fatal(err)
+			}
+			want := shared.ETag
+			shared.Custom["owner"] = "second"
+			if err := m.PutWithMetadata(ctx, "second", strings.NewReader("1234567890"), shared); err != nil {
+				t.Fatal(err)
+			}
+
+			res, err := m.GetRange(ctx, "first", common.ByteRange{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want == "" || res.ETag != want || res.Size != 5 {
+				t.Errorf("size %d ETag %q, want 5 and %q", res.Size, res.ETag, want)
+			}
+			md, err := m.GetMetadata(ctx, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if md.ETag != want || md.Size != 5 || md.Custom["owner"] != "first" {
+				t.Errorf("metadata = %+v, want size 5, ETag %q and owner first", md, want)
+			}
+		})
+	}
 }
