@@ -50,3 +50,12 @@ func TestPolicyChange_RefusedWithoutFileLock(t *testing.T) {
 		t.Errorf("GetPolicies() = %+v, %v, want none", policies, err)
 	}
 }
+
+// TestLockPolicyFileContext_ReportsNoLock: a lifecycle pass is told that it does
+// not have the lock.
+func TestLockPolicyFileContext_ReportsNoLock(t *testing.T) {
+	lfs := &localFileSystem{root: openTestRoot(t, t.TempDir())}
+	if _, err := lfs.LockPolicyFileContext(t.Context(), policyLockName(common.LifecyclePolicyFile)); !errors.Is(err, common.ErrNotSupported) {
+		t.Errorf("LockPolicyFileContext() = %v, want ErrNotSupported", err)
+	}
+}

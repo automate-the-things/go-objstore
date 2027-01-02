@@ -28,6 +28,11 @@ func lockFile(*os.File) error {
 	return fmt.Errorf("%w: no file lock for the lifecycle policy file on this platform", common.ErrNotSupported)
 }
 
+// tryLockPolicyFile refuses the lock as lockFile does.
+func tryLockPolicyFile(file *os.File) (locked bool, err error) {
+	return false, lockFile(file)
+}
+
 // lockPoliciesToRemove does nothing: nobody can hold the lock of a policy file.
 func lockPoliciesToRemove(*os.Root, string, []string) (release func(), err error) {
 	return func() {}, nil

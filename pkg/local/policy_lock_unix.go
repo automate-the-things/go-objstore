@@ -77,6 +77,11 @@ func tryLockFile(file *os.File, exclusive bool) (locked bool, err error) {
 	return true, nil
 }
 
+// tryLockPolicyFile makes one attempt to take the lock that lockFile waits for.
+func tryLockPolicyFile(file *os.File) (locked bool, err error) {
+	return tryLockFile(file, true)
+}
+
 // lockPoliciesToRemove does nothing: removeStoreLock takes the locks of the
 // policy files with the others, and a second one here would be in its way.
 func lockPoliciesToRemove(*os.Root, string, []string) (release func(), err error) {
