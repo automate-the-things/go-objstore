@@ -16,7 +16,7 @@ import (
 // method to assert a store to, and no import of prune.
 func TestBackupCannotRemove(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, dir := range []string{"../backup", "../restore", "../repo", "../chunker", "../keyseam", "../seal"} {
+	for _, dir := range []string{"../backup", "../restore", "../repo", "../chunker", "../../../pkg/keyseam", "../seal"} {
 		names, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil || len(names) == 0 {
 			t.Fatalf("no sources in %s: %v", dir, err)

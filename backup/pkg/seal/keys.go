@@ -9,7 +9,7 @@ import (
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
-	"github.com/jeremyhahn/go-objstore/backup/internal/gcm"
+	"github.com/jeremyhahn/go-objstore/internal/gcm"
 )
 
 // DataKeySize is the length in bytes of the repository data key subkeys are
