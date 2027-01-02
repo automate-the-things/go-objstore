@@ -78,6 +78,9 @@ func (g *Glacier) Configure(settings map[string]string, _ common.Credentials) er
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return err
+	}
 	g.vaultName = settings["vaultName"]
 	if g.vaultName == "" {
 		return common.ErrVaultNotSet
