@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- build: `make generate-proto` uses protoc 36.2, protoc-gen-go v1.36.12 and protoc-gen-go-grpc v1.6.2 from `bin/proto-tools`, never a copy on the machine; `make proto-check` fails when the generated files do not match the .proto file, and `make docker-build` runs it in CI (#427)
+- examples: the storagefs example removes only the paths it created; it cleared the whole store before (#427)
 - s3: `GetMetadata` returns user metadata keys lowercased, as they were written; the SDK returned them in header case (`Encryption_key_id`), so the encrypted storage missed `encryption_key_id` on S3 and decrypted with the default key. The encrypted storage's `UpdateMetadata` matches `encryption_*` entries whatever their case (#245)
 - encryption: `Put` and `PutWithContext` on the encrypted storage now record `encryption_key_id` (and `encryption_algorithm`) like `PutWithMetadata`, so an object still decrypts after the default key changes; `PutWithMetadata` accepts nil metadata. `UpdateMetadata` keeps the stored `encryption_*` entries, so a metadata update no longer drops the key id; caller-supplied `encryption_*` entries are ignored. Objects stored earlier without `encryption_key_id` still decrypt with the default key only (#226)
 - **Upgrade:** encryption: objects written by `Put` or `PutWithContext` before this release carry no `encryption_key_id`; if the default key was already rotated, set the old key as the default again to read or rewrite them (#226)
