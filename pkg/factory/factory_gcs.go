@@ -31,7 +31,7 @@ func init() {
 	})
 
 	RegisterBucketManager("gcs", func(settings map[string]string, creds common.Credentials) (common.BucketManager, error) {
-		manager, err := gcs.NewManager(settings)
+		manager, err := gcs.NewManager(settings, creds)
 		if err != nil {
 			return nil, err
 		}

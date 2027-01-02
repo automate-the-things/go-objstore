@@ -494,7 +494,7 @@ func TestGCS_Configure_ProjectAndExpiry(t *testing.T) {
 }
 
 func TestNewManager(t *testing.T) {
-	m, err := NewManager(map[string]string{"project": "proj", "skip_client": "true", "multipartExpiry": "1h"})
+	m, err := NewManager(map[string]string{"project": "proj", "skip_client": "true", "multipartExpiry": "1h"}, noCreds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,13 +502,13 @@ func TestNewManager(t *testing.T) {
 		t.Errorf("manager = %+v", m)
 	}
 
-	if _, err := NewManager(map[string]string{"skip_client": "true"}); !errors.Is(err, common.ErrProjectNotSet) {
+	if _, err := NewManager(map[string]string{"skip_client": "true"}, noCreds); !errors.Is(err, common.ErrProjectNotSet) {
 		t.Errorf("no project = %v", err)
 	}
 	if !errors.Is(common.ErrProjectNotSet, common.ErrInvalidArgument) {
 		t.Error("ErrProjectNotSet is not an invalid argument")
 	}
-	if _, err := NewManager(map[string]string{"project": "p", "skip_client": "true", "multipartExpiry": "x"}); !errors.Is(err, common.ErrInvalidArgument) {
+	if _, err := NewManager(map[string]string{"project": "p", "skip_client": "true", "multipartExpiry": "x"}, noCreds); !errors.Is(err, common.ErrInvalidArgument) {
 		t.Errorf("bad expiry = %v", err)
 	}
 
@@ -516,7 +516,7 @@ func TestNewManager(t *testing.T) {
 	restore := gcsNewClient
 	gcsNewClient = func(context.Context) (*storage.Client, error) { return nil, boom }
 	defer func() { gcsNewClient = restore }()
-	if _, err := NewManager(map[string]string{"project": "p"}); !errors.Is(err, boom) {
+	if _, err := NewManager(map[string]string{"project": "p"}, noCreds); !errors.Is(err, boom) {
 		t.Errorf("client failure = %v", err)
 	}
 }

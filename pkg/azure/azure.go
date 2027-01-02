@@ -19,15 +19,21 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"path"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-pipeline-go/pipeline"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
@@ -74,14 +80,33 @@ const (
 	actionArchive = "archive"
 )
 
+const (
+	// storageScope is the scope of an access token for blob storage.
+	storageScope = "https://storage.azure.com/.default"
+	// tokenTimeout bounds one request for a token. The chain asks several
+	// sources in turn.
+	tokenTimeout = time.Minute
+	// tokenMargin is how long before its end a token is renewed.
+	tokenMargin = 4 * time.Minute
+	// tokenRetry is the wait before a failed renewal is tried again.
+	tokenRetry = 30 * time.Second
+)
+
 // Error variables
 var (
 	ErrLifecycleNotAvailable = fmt.Errorf("lifecycle management not available: subscriptionID and resourceGroup required in configuration")
+
+	errNoValidToken = errors.New("the credential chain returned no valid token")
+	errTokenEnded   = errors.New("no valid access token: it ended before it was renewed")
 )
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL) error {
+	azureNewChainCredential = func() (azcore.TokenCredential, error) {
+		return azidentity.NewDefaultAzureCredential(nil)
+	}
+	azureNewPipeline = azblob.NewPipeline
+	azureUploadFn    = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL) error {
 		_, err := azblob.UploadStreamToBlockBlob(ctx, r, b, azblob.UploadStreamToBlockBlobOptions{})
 		return err
 	}
@@ -184,7 +209,8 @@ type Azure struct {
 	// was injected a container and cannot reach the account.
 	account accountAPI
 	// sharedKey signs the read access that the service needs to stage a block
-	// from a blob; nil when the backend was injected a container.
+	// from a blob; nil when the backend uses an access token or was injected a
+	// container.
 	sharedKey          *azblob.SharedKeyCredential
 	multipartExpiry    time.Duration
 	policiesMutex      sync.RWMutex
@@ -201,8 +227,15 @@ func New() common.Storage {
 //   - accountName: Azure storage account name
 //   - containerName: Azure blob container name
 //
-// The storage account key is creds.Secret; creds.Key is not used, and an
-// accountKey entry in settings is an error.
+// With creds.Secret, which is the storage account key, requests are signed
+// with that key. Without it the backend takes an access token from the default
+// credential chain of the Azure SDK (environment, workload identity, managed
+// identity, developer tools) and renews it; Configure fails when the chain
+// gives no token, and the endpoint must use https. Multipart upload needs the
+// account key: with a token it returns common.ErrNotSupported.
+//
+// creds.Key is not used, but a handle that is set and cannot be read is an
+// error, and so is an accountKey entry in settings.
 //
 // Optional settings for lifecycle management:
 //   - subscriptionID: Azure subscription ID (required for lifecycle policies)
@@ -247,7 +280,7 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	accountName := settings["accountName"]
 	containerName := settings["containerName"]
 
-	if accountName == "" || creds.Secret == nil || (needContainer && containerName == "") {
+	if accountName == "" || (needContainer && containerName == "") {
 		return common.ErrAccountNotSet
 	}
 
@@ -257,20 +290,6 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	a.subscriptionID = settings["subscriptionID"]
 	a.resourceGroup = settings["resourceGroup"]
 
-	// Set up blob operations client
-	var credential *azblob.SharedKeyCredential
-	err = creds.Open(func(_, secret []byte) error {
-		var credErr error
-		credential, credErr = azblob.NewSharedKeyCredential(accountName, string(secret))
-		return credErr
-	})
-	if err != nil {
-		return err
-	}
-	a.sharedKey = credential
-
-	p := azblob.NewPipeline(credential, azblob.PipelineOptions{})
-
 	base := settings["endpoint"]
 	if base == "" {
 		base = fmt.Sprintf("https://%s.blob.core.windows.net", accountName)
@@ -279,14 +298,45 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	if err != nil {
 		return err
 	}
-	a.account = serviceWrapper{azblob.NewServiceURL(*accountURL, p)}
+
+	// Set up blob operations client
+	a.sharedKey = nil
+	err = creds.Open(func(_, secret []byte) error {
+		if secret == nil {
+			return nil
+		}
+		var credErr error
+		a.sharedKey, credErr = azblob.NewSharedKeyCredential(accountName, string(secret))
+		return credErr
+	})
+	if err != nil {
+		return err
+	}
+	var credential azblob.Credential = a.sharedKey
+	if a.sharedKey == nil {
+		credential, err = newChainCredential(accountURL)
+		if err != nil {
+			return err
+		}
+	}
+
+	p := azureNewPipeline(credential, azblob.PipelineOptions{})
+	service := serviceWrapper{azblob.NewServiceURL(*accountURL, p)}
+	a.account = service
+	if a.sharedKey == nil {
+		a.account = tokenAccount{service}
+	}
 
 	if containerName != "" {
 		u, parseErr := url.Parse(fmt.Sprintf("%s/%s", base, containerName))
 		if parseErr != nil {
 			return parseErr
 		}
-		a.container = containerWrapper{azblob.NewContainerURL(*u, p)}
+		container := containerWrapper{azblob.NewContainerURL(*u, p)}
+		a.container = container
+		if a.sharedKey == nil {
+			a.container = tokenContainer{container}
+		}
 	}
 
 	// Optionally set up management client for lifecycle policies
@@ -308,6 +358,134 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	}
 
 	return nil
+}
+
+// newChainCredential returns the credential that sends an access token of the
+// default credential chain to endpoint. It asks for the first token at once.
+func newChainCredential(endpoint *url.URL) (azblob.Credential, error) {
+	if endpoint.Scheme != "https" {
+		return nil, fmt.Errorf("%w: azure: an access token is sent only to an https endpoint, not to scheme %q; use https or supply the account key",
+			common.ErrInvalidArgument, endpoint.Scheme)
+	}
+	source, err := azureNewChainCredential()
+	if err != nil {
+		return nil, fmt.Errorf("azure: no account key and no default credential: %w", err)
+	}
+	token := &chainToken{source: source}
+	// The SDK calls renew before it returns, and later from a timer.
+	credential := chainCredential{TokenCredential: azblob.NewTokenCredential("", token.renew), token: token}
+	if err := token.check(); err != nil {
+		return nil, fmt.Errorf("azure: no account key and no token from the default credential chain: %w", err)
+	}
+	return credential, nil
+}
+
+// chainToken renews the access token of a backend and knows when it ends.
+type chainToken struct {
+	source azcore.TokenCredential
+
+	mu      sync.Mutex
+	expires time.Time // zero until the first token
+	err     error     // why the last renewal failed; nil after a success
+}
+
+// renew puts a new token in credential and returns how long to wait before the
+// next call. A failed renewal is tried again soon. Only a failure to get the
+// first token returns zero, which ends the calls: there is no backend then.
+func (c *chainToken) renew(credential azblob.TokenCredential) time.Duration {
+	ctx, cancel := context.WithTimeout(context.Background(), tokenTimeout)
+	defer cancel()
+	token, err := c.source.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{storageScope}})
+	if err == nil && (token.Token == "" || !time.Now().Before(token.ExpiresOn)) {
+		err = errNoValidToken
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = err
+	if err != nil {
+		if c.expires.IsZero() {
+			return 0
+		}
+		return tokenRetry
+	}
+	credential.SetToken(token.Token)
+	c.expires = token.ExpiresOn
+	return max(time.Until(token.ExpiresOn)-tokenMargin, tokenRetry)
+}
+
+// check returns an error when the token has ended, with the reason why it was
+// not renewed.
+func (c *chainToken) check() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case time.Now().Before(c.expires):
+		return nil
+	case c.err != nil:
+		return fmt.Errorf("no valid access token: %w", c.err)
+	}
+	return errTokenEnded
+}
+
+// chainCredential refuses a request once its token has ended, so that the
+// caller sees why the renewal fails and not only a refusal by the service.
+type chainCredential struct {
+	azblob.TokenCredential
+	token *chainToken
+}
+
+// New implements pipeline.Factory.
+func (c chainCredential) New(next pipeline.Policy, po *pipeline.PolicyOptions) pipeline.Policy {
+	send := c.TokenCredential.New(next, po)
+	return pipeline.PolicyFunc(func(ctx context.Context, request pipeline.Request) (pipeline.Response, error) {
+		if err := c.token.check(); err != nil {
+			return nil, fmt.Errorf("azure: %w", err)
+		}
+		return send.Do(ctx, request)
+	})
+}
+
+// errNeedsSharedKey refuses a multipart upload on a backend without an account
+// key: the service reads the staged data itself, with a signature that this
+// backend makes from the key.
+var errNeedsSharedKey = fmt.Errorf("%w: azure: a multipart upload needs the storage account key, and this backend uses an access token", common.ErrNotSupported)
+
+// tokenAccount, tokenContainer and tokenBlob are the clients of a backend
+// without an account key.
+type (
+	tokenAccount   struct{ serviceWrapper }
+	tokenContainer struct{ containerWrapper }
+	tokenBlob      struct {
+		blobWrapper
+		startsUpload bool // the blob is the manifest of a multipart upload
+	}
+)
+
+func (t tokenAccount) Container(name string) ContainerAPI {
+	return tokenContainer{containerWrapper{t.ServiceURL.NewContainerURL(name)}}
+}
+
+func (t tokenContainer) NewBlockBlob(name string) BlobAPI {
+	return tokenBlob{
+		blobWrapper:  blobWrapper{t.ContainerURL.NewBlockBlobURL(name)},
+		startsUpload: strings.HasPrefix(name, common.MultipartPrefix) && path.Base(name) == manifestName,
+	}
+}
+
+// UploadFromReader stores the blob. An upload starts with its manifest, so it
+// is refused there, before any part is sent.
+func (t tokenBlob) UploadFromReader(ctx context.Context, r io.Reader) error {
+	if t.startsUpload {
+		return errNeedsSharedKey
+	}
+	return t.blobWrapper.UploadFromReader(ctx, r)
+}
+
+// StageBlockFromURL refuses to complete an upload that a backend with the
+// account key started.
+func (tokenBlob) StageBlockFromURL(context.Context, string, url.URL, int64, int64) error {
+	return errNeedsSharedKey
 }
 
 // Put stores an object in the backend.

@@ -79,22 +79,39 @@ config:
 - `bucket` - GCS bucket name
 
 ### Optional Parameters
-- `project_id` - GCP project ID (uses default if not specified)
+- `project` - GCP project ID (needed only to manage buckets)
 - `timeout` - Request timeout in seconds (default: 30)
 - `retry_max_attempts` - Maximum retry attempts (default: 3)
 
 ### Credentials
-Uses Google Application Default Credentials in order:
-1. Environment variable `GOOGLE_APPLICATION_CREDENTIALS` pointing to service account key
-2. Default service account on GCE/GKE
-3. gcloud CLI credentials
+There are two ways to supply a credential:
+
+1. **Service account key in the credential handle.** Pass the JSON of the key as
+   `Secret` of `common.Credentials`. Only a key of type `service_account` is
+   accepted; any other type of credential is refused.
+2. **Application Default Credentials.** Without a `Secret`, the Google SDK looks
+   for a credential in this order:
+   1. The file that `GOOGLE_APPLICATION_CREDENTIALS` names
+   2. gcloud CLI credentials
+   3. The service account attached to the GCE or GKE workload
+
+```go
+// key is an enclave.ByteAccess that holds the JSON of the service account key.
+storage, err := factory.NewStorage("gcs", settings, common.Credentials{Secret: key})
+
+// Application Default Credentials
+storage, err := factory.NewStorage("gcs", settings, common.Credentials{})
+```
+
+A handle that is set but cannot be read is an error; the default credentials are
+not used in its place.
 
 ### Example Configuration
 ```yaml
 backend: gcs
 config:
   bucket: my-gcs-bucket
-  project_id: my-project-123
+  project: my-project-123
   timeout: 60
 ```
 
@@ -106,31 +123,49 @@ config:
 - `accountName` - Azure storage account name
 - `containerName` - Blob container name
 
-### Credential Parameters (one required)
-- `accountKey` - Storage account access key
-- `sasToken` - Shared access signature token
-- `connectionString` - Complete connection string
-
 ### Optional Parameters
 - `endpoint` - Custom endpoint (for Azurite or custom domains)
 - `timeout` - Request timeout in seconds (default: 30)
 - `max_retries` - Maximum retry attempts (default: 3)
 
 ### Credentials
-Multiple authentication methods:
-1. Account key (shared key)
-2. SAS token (scoped access)
-3. Connection string (includes key)
-4. Azure AD (managed identity, requires additional setup)
+There are two ways to supply a credential:
+
+1. **Account key in the credential handle.** Pass the storage account key as
+   `Secret` of `common.Credentials`.
+2. **Default credential chain.** Without a `Secret`, the backend takes an access
+   token from the default credential chain of the Azure SDK: environment
+   variables, workload identity, managed identity, then the developer tools such
+   as the Azure CLI. The identity needs a data role on the account, for example
+   `Storage Blob Data Contributor`.
+
+```go
+// key is an enclave.ByteAccess that holds the storage account key.
+storage, err := factory.NewStorage("azure", settings, common.Credentials{Secret: key})
+
+// Default credential chain
+storage, err := factory.NewStorage("azure", settings, common.Credentials{})
+```
+
+With the default credential chain:
+
+- Configuration fails when the chain gives no token.
+- The token is renewed before it ends. A failed renewal is tried again, and once
+  the token has ended each request fails with the reason.
+- The endpoint must use https. Azurite over plain http needs the account key.
+- Multipart upload is not supported, because it needs the account key.
+
+A handle that is set but cannot be read is an error; the chain is not used in its
+place. An `accountKey` or `sasToken` entry in the settings is refused.
 
 ### Example Configuration
 ```yaml
 backend: azure
 config:
   accountName: mystorageaccount
-  accountKey: base64_encoded_key==
   containerName: application-data
   max_retries: 5
+  # Credentials from the default credential chain
 ```
 
 ## AWS Glacier
