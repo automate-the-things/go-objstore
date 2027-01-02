@@ -15,6 +15,8 @@ package local
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -196,13 +198,13 @@ func isInRecord() bool {
 // not be there, so it makes a file with the first name in it and looks for that with the
 // second. When the disk cannot answer, the names count as one.
 func isOneName(dir *os.Root, first, second string) bool {
-	name := probeName(first)
+	name, other := probeName(fittingBase(dir, first)), probeName(fittingBase(dir, second))
 	for range pruneRetryAttempts {
 		file, err := dir.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
 			return true
 		}
-		one, err := isNamed(dir, file, probeName(second))
+		one, err := isNamed(dir, file, other)
 		// Another process can ask the same and remove the file in between.
 		there, terr := isNamed(dir, file, name)
 		_ = file.Close()
@@ -258,7 +260,7 @@ func (l *Local) lockObject(ctx context.Context, dir *objectDir, key string,
 	if l.singleProcess {
 		return leave, nil
 	}
-	unlock, err := hold(ctx, dir, lockName(base))
+	unlock, err := hold(ctx, dir, lockName(fittingBase(dir.Root, base)))
 	if err != nil {
 		leave()
 		if ended := ctx.Err(); ended != nil {
@@ -408,7 +410,7 @@ func removeEmptyDir(root *os.Root, name string) error {
 
 // lockName returns the name of the lock file of an object. It is beside the object,
 // so every path that leads to the object leads to it. ValidateKey refuses it as a
-// key, a listing leaves it out, and it is as long as the waiting names.
+// key, and a listing leaves it out. base is the name that fittingBase returns.
 func lockName(base string) string {
 	return tmpFilePrefix + base + ".lock"
 }
@@ -417,6 +419,36 @@ func lockName(base string) string {
 // long as the name of the lock file, and a key cannot have it either.
 func probeName(base string) string {
 	return tmpFilePrefix + base + ".name"
+}
+
+// digestBaseLength is the length of a name that digestBase returns.
+const digestBaseLength = len("sha256-") + 2*sha256.Size
+
+// digestBase returns a short name for all spellings of a file name that a file system
+// can take for one.
+func digestBase(base string) string {
+	sum := sha256.Sum256([]byte(foldedName(base)))
+	return "sha256-" + hex.EncodeToString(sum[:])
+}
+
+// fittingBase returns the name that lockName and probeName use for an object. That is
+// the file name of the object, or its digest when the directory takes no name as long as
+// that of the lock file. An object that another program has put there can have such a
+// name. The file system gives the same answer to every process.
+//
+// The digest is the same for two names that differ only in the letter case, so changes
+// of two such objects wait for each other. The folded name is tried too, because the
+// spellings of one name can differ in length, and all of them need the same lock.
+func fittingBase(dir *os.Root, base string) string {
+	for _, spelling := range []string{base, foldedName(base)} {
+		if len(spelling) <= digestBaseLength {
+			continue // the digest is not shorter
+		}
+		if _, err := dir.Lstat(lockName(spelling)); err != nil && isNameTooLong(err) {
+			return digestBase(base)
+		}
+	}
+	return base
 }
 
 // isLockName reports whether a file name is the one of a lock file, or of a file that
