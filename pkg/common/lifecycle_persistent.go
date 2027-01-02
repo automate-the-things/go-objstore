@@ -891,21 +891,43 @@ func (lm *PersistentLifecycleManager) stagePolicyFile(data []byte) error {
 }
 
 // writeInPlace writes data over the policy file itself, for an
-// inPlaceFileSystem, and restores the previous document if the write fails.
+// inPlaceFileSystem, and takes the write back if it fails.
 func (lm *PersistentLifecycleManager) writeInPlace(data []byte) error {
 	prev, existed, err := lm.readPolicyFile()
 	if err != nil {
 		return err
 	}
 	if err := lm.replacePolicyFile(data); err != nil {
-		// The failed write may have stored part or all of the new document
-		// (Close stores the buffer before its metadata write can fail), so
-		// put the previous document back: the error then matches what is
-		// persisted.
-		if rerr := lm.restorePolicyFile(prev, existed); rerr != nil {
-			return errors.Join(err, fmt.Errorf("restore previous policy file: %w", rerr))
+		if rerr := lm.undoWriteInPlace(data, prev, existed); rerr != nil {
+			return errors.Join(err, rerr)
 		}
 		return err
+	}
+	return nil
+}
+
+// errPolicyWriteNotUndone is beside the error of a failed save that may have
+// left the policy file other than it was before.
+var errPolicyWriteNotUndone = errors.New("the previous lifecycle policies were not put back")
+
+// undoWriteInPlace puts the previous policy document back after the write of
+// data failed, so that the error matches what is persisted. That write may have
+// stored nothing, a part of data or all of it, since Close stores the buffer
+// before its metadata write can fail. Any other document, and a file that is
+// gone, is the change of another manager, which is left alone. A document that
+// another manager wrote and that equals data cannot be told from data.
+func (lm *PersistentLifecycleManager) undoWriteInPlace(data, prev []byte, existed bool) error {
+	now, exists, err := lm.readPolicyFile()
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: policy file %s cannot be read after the failed write: %w", errPolicyWriteNotUndone, lm.policyFile, err)
+	case exists == existed && bytes.Equal(now, prev):
+		return nil
+	case !exists || !bytes.HasPrefix(data, now):
+		return fmt.Errorf("%w: another manager changed policy file %s since, and its change stays", errPolicyWriteNotUndone, lm.policyFile)
+	}
+	if err := lm.restorePolicyFile(prev, existed); err != nil {
+		return fmt.Errorf("%w: %w", errPolicyWriteNotUndone, err)
 	}
 	return nil
 }

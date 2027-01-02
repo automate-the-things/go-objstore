@@ -98,3 +98,13 @@ Settings of the `local` backend, for a program that opens the store itself. Thei
 | `lifecyclePolicyFile` | `.lifecycle-policies.json` | Policy file of the persistent manager; any other name is a file below `.tmp-lifecycle` in the storage directory |
 | `runLifecycle` | not set | `true` applies policies on a schedule, with either manager |
 | `lifecycleInterval` | `1h` | Time between scheduled passes, a positive Go duration |
+
+### Your own FileSystem
+
+`common.NewPersistentLifecycleManager` keeps the policy file on any `common.FileSystem`. Only the file system of the `local` backend has a lock that two managers share. With another one, such as a `storagefs.StorageFS` over an object store, there is no lock and no write that depends on what is stored. Two managers on one policy file can then disturb each other:
+
+- When two managers change the policies at the same moment, the last save wins. The change of the other manager is lost, and its call has returned no error.
+- A save that fails puts the previous policies back only while the file holds what the failed save wrote. When the file holds something else, or is gone, another manager changed it. That change stays, and the error says that the previous policies were not put back. Call `GetPolicies` then to see which policies are in force.
+- A moment remains between that look and the write that puts the policies back. A change that another manager saves in this moment is lost. The same holds for a change that gives the same document as the failed save, because nothing tells the two apart.
+
+Use one manager for each policy file there, or make sure that only one of them changes the policies at a time.
