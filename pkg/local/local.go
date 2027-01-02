@@ -613,7 +613,8 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
 // empty, stopping below the store's own directory. A directory that still holds
-// an object, a sidecar or an upload is kept, since os.Remove refuses it.
+// an object, a sidecar or an upload is kept, since removeDir refuses it, and so
+// is an object that took the name of a directory another delete pruned.
 //
 // It holds the write side of pruneMu, so it waits for the writers that are
 // between creating a directory and creating a file in it.
@@ -625,7 +626,7 @@ func (l *Local) pruneEmptyDirs(dir string) {
 	l.pruneMu.Lock()
 	defer l.pruneMu.Unlock()
 	for dir = rootName(dir); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
-		if err := root.Remove(dir); err != nil {
+		if err := removeDir(root, dir); err != nil {
 			return
 		}
 	}

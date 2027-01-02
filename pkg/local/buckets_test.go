@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -594,6 +595,81 @@ func TestLocal_DeletePrunesEmptyDirectoriesOnly(t *testing.T) {
 	}
 	if err := l.Delete("a/other"); !errors.Is(err, common.ErrKeyNotFound) {
 		t.Errorf("second Delete = %v, want ErrKeyNotFound", err)
+	}
+}
+
+// TestLocal_PruneKeepsObjectNamedLikeTheDirectory runs the steps of two deletes
+// and a write in the order that meets: both deletes unlink their object, the
+// first one prunes the directory, an object is stored under its name, and the
+// second one prunes.
+func TestLocal_PruneKeepsObjectNamedLikeTheDirectory(t *testing.T) {
+	l := newConfigured(t, t.TempDir())
+	for _, key := range []string{"p/one", "p/two"} {
+		if err := l.Put(key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := l.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"p/one", "p/two"} {
+		for _, name := range []string{key, key + metadataSuffix} {
+			if err := root.Remove(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	l.pruneEmptyDirs("p")
+	if err := l.Put("p", strings.NewReader("object")); err != nil {
+		t.Fatalf("Put of an object named like the pruned directory: %v", err)
+	}
+	l.pruneEmptyDirs("p")
+
+	r, err := l.Get("p")
+	if err != nil {
+		t.Fatalf("the second prune removed the object: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	if b, err := io.ReadAll(r); err != nil || string(b) != "object" {
+		t.Errorf("content = %q, %v, want object", b, err)
+	}
+}
+
+func TestRemoveDir(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(filepath.Join("a", "empty"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(filepath.Join("a", "file"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeDir(root, filepath.Join("a", "empty")); err != nil {
+		t.Errorf("an empty directory: %v", err)
+	}
+	if _, err := root.Stat(filepath.Join("a", "empty")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the empty directory is still there: %v", err)
+	}
+	if err := removeDir(root, filepath.Join("a", "empty")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing directory = %v, want fs.ErrNotExist", err)
+	}
+	if err := removeDir(root, filepath.Join("missing", "x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing parent = %v, want fs.ErrNotExist", err)
+	}
+	for _, name := range []string{"a", filepath.Join("a", "file")} {
+		if err := removeDir(root, name); err == nil {
+			t.Errorf("removeDir(%s) = nil, want an error", name)
+		}
+		if _, err := root.Stat(name); err != nil {
+			t.Errorf("%s after removeDir: %v", name, err)
+		}
 	}
 }
 
