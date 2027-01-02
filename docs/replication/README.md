@@ -25,7 +25,7 @@ The go-objstore replication system provides automated synchronization between st
 - **Multi-backend support**: Replicate between any combination of storage backends (local, S3, GCS, Azure, etc.)
 - **Flexible replication modes**: Choose between transparent (re-encryption) or opaque (direct copy) modes
 - **Three-layer encryption**: Backend at-rest, source DEK, and destination DEK encryption
-- **Change detection**: Efficient metadata-based change detection using ETag and LastModified
+- **Change detection**: Efficient metadata-based change detection using ETag and LastModified. Two different providers build their ETags in different ways, so between them only the size and the time count: an object that was at the destination before the first sync, with the same size and a newer time, is taken as current and is not copied
 - **Background sync**: Automated periodic synchronization with configurable intervals
 - **Incremental sync**: JSONL-based change log for efficient incremental updates
 - **Real-time sync**: File system watcher for immediate change propagation

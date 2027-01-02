@@ -24,6 +24,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- local: a symbolic link in the place of the lifecycle policy file, its lock file or its staging file is refused at every open (#248)
+- local: `Close` returns only when the scheduled lifecycle pass has ended (#248)
+- lifecycle: a failed policy save no longer undoes a change that another manager made in the meantime, and its error says when the previous policies were not put back (#248)
+- lifecycle: a pass leaves out a rule whose prefix, action or retention changed while the rules were read (#248)
+- lifecycle: a pass that is canceled during its last action returns the cancellation, with the count of finished actions (#248)
+- server: a change conflict (`ErrObjectChanged`), such as a policy write that lost against another change of the bucket, answers `412`, `FailedPrecondition` or `-32007` instead of an internal error (#248)
+- mcp: the lifecycle policy tools check the size of their arguments before they decode them (#248)
+- gcs: `GetMetadata` and listings return the ETag and update time of an object, so a sync copies an object again when one of the same size replaced it during the copy (#248)
+- azure: a lifecycle rule of less than one day is listed as provider-only, and is no longer replaced with a rule of one day (#248)
+- sdk/go: the SDK builds with the go-objstore version its `go.mod` requires (#248)
+- sdk/typescript: the retention and check interval of policies read over gRPC are numbers, so a listed policy can be added again (#248)
 - local: an object keeps its metadata when its data file cannot be deleted, so a repeated archive no longer replaces a verified copy with one that lost its metadata (#248)
 - lifecycle: on the local backend a pass no longer deletes or archives under a policy that was removed and added again after the pass began (#248)
 - lifecycle: a pass no longer blocks the local store while another process holds the policy file lock, and removes nothing after its context has ended (#248)
