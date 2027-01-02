@@ -18,8 +18,14 @@ package gcs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -74,6 +80,77 @@ func TestGCS_PutWithMetadata(t *testing.T) {
 	err := g.PutWithMetadata(ctx, "key", bytes.NewReader([]byte("data")), metadata)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+// TestGCS_PutWithMetadata_EncryptionKeys uploads through the client of the
+// service to a server that keeps the attributes it received. The two keys that
+// name the encryption of an object are not among them, and are not in the
+// metadata read back either: it has only the key the server adds.
+func TestGCS_PutWithMetadata_EncryptionKeys(t *testing.T) {
+	var attributes map[string]any
+	uploads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			// The first part of an upload holds the attributes as JSON.
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			part, err := multipart.NewReader(r.Body, params["boundary"]).NextPart()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err = json.NewDecoder(part).Decode(&attributes); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			uploads++
+			_ = json.NewEncoder(w).Encode(attributes)
+			return
+		}
+		custom := map[string]any{"added-by": "server"}
+		if stored, ok := attributes["metadata"].(map[string]any); ok {
+			maps.Copy(custom, stored)
+		}
+		answer := maps.Clone(attributes)
+		answer["metadata"] = custom
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer server.Close()
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	client, err := storage.NewClient(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	g := &GCS{client: clientWrapper{client}, bucket: "test-bucket"}
+
+	err = g.PutWithMetadata(t.Context(), "key", bytes.NewReader([]byte("data")), &common.Metadata{
+		Custom: map[string]string{"encryption_algorithm": "none", "encryption_key_id": ""},
+	})
+	if err != nil {
+		t.Fatalf("PutWithMetadata() error = %v", err)
+	}
+	if uploads != 1 || attributes["bucket"] != "test-bucket" || attributes["name"] != "key" {
+		t.Fatalf("server received %d uploads with the attributes %v", uploads, attributes)
+	}
+	sent, _ := attributes["metadata"].(map[string]any)
+	for _, name := range []string{"encryption_algorithm", "encryption_key_id"} {
+		if value, found := sent[name]; found {
+			t.Errorf("upload sent %s = %q, want no such key", name, value)
+		}
+	}
+	metadata, err := g.GetMetadata(t.Context(), "key")
+	if err != nil {
+		t.Fatalf("GetMetadata() error = %v", err)
+	}
+	if want := map[string]string{"added-by": "server"}; !maps.Equal(metadata.Custom, want) {
+		t.Errorf("custom metadata = %v, want %v", metadata.Custom, want)
 	}
 }
 

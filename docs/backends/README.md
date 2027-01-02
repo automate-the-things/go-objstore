@@ -1,178 +1,84 @@
 # Storage Backends
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-go-objstore provides a unified interface for multiple storage backends, letting you switch between local storage and cloud providers with no code changes.
+A backend is one implementation of `common.Storage`, or of `common.Archiver` for an archive destination. An application changes backend by changing the type and its settings.
 
-## Supported Backends
+- [User guide](user.md): types, build tags, settings, examples
+- [Storage layer](../storage-interface/architecture.md): the interface and its implementations
+- [Buckets and multipart upload](../buckets/README.md)
 
-### Local Storage
-- **Backend ID**: `local`
-- **Configuration**: `{"path": "/path/to/storage"}`
-- **Use Case**: Development, testing, local file storage
-- **Features**: Full feature support including lifecycle policies
+## Choose a backend
 
-### Amazon S3
-- **Backend ID**: `s3`
-- **Configuration**: `{"region": "us-east-1", "bucket": "my-bucket"}`
-- **Credentials**: Uses AWS SDK credential chain (env vars, ~/.aws/credentials, IAM roles)
-- **Features**: Full S3 API support, lifecycle policies
+| Need | Backend |
+|---|---|
+| Development, tests, on-premises storage on one host | `local` |
+| Tests that need no disk | `memory` |
+| Frequently read data | `s3`, `gcs` or `azure` |
+| An existing S3-compatible service | `s3` with a custom `endpoint` |
+| Long-term retention of rarely read data | `glacier` or `azurearchive`, as an archive destination |
 
-### Google Cloud Storage (GCS)
-- **Backend ID**: `gcs`
-- **Configuration**: `{"bucket": "my-gcs-bucket"}`
-- **Credentials**: Uses Google Application Default Credentials
-- **Features**: Full GCS API support, lifecycle policies
+go-objstore has no call that reads an object back from `glacier` or `azurearchive`. Restore it with the provider's own tools.
 
-### Azure Blob Storage
-- **Backend ID**: `azure`
-- **Configuration**: `{"accountName": "myaccount", "containerName": "mycontainer"}`
-- **Credentials**: the account key is passed as `common.Credentials{Secret: handle}`, never in the settings map
-- **Features**: Full Azure Blob API support, lifecycle policies
+## Spread objects over several backends
 
-## Archive-Only Backends
+`pkg/pool` picks one backend from a named pool for each new object. It is a Go
+building block: no server, CLI command or facade call uses it.
 
-These backends can only be used as archive destinations, not as primary storage:
+`pool.NewManager()` returns the registry. `Register(name, candidates, strategy)`
+adds a pool, and `Pick(ctx, name, hint)` returns the `common.Storage` to write
+to. The application records which backend holds each object.
 
-### AWS Glacier
-- **Backend ID**: `glacier`
-- **Configuration**: `{"region": "us-east-1", "vault": "my-vault"}`
-- **Use Case**: Long-term archival storage
-- **Retrieval**: Requires restore process before access
+| Strategy | Picks |
+|---|---|
+| `RoundRobinStrategy` | Each candidate in turn |
+| `LeastUtilizationStrategy` | The candidate with the fewest bytes assigned so far, from `Hint.SizeHint`; a pick without a size counts as 1 |
 
-### Azure Archive
-- **Backend ID**: `azure-archive`
-- **Configuration**: `{"accountName": "myaccount", "containerName": "archive"}`
-- **Credentials**: the account key is passed as `common.Credentials{Secret: handle}`, never in the settings map
-- **Use Case**: Cost-effective long-term storage
-- **Access Tier**: Archive tier with delayed retrieval
+Both keep their counters in `State`, a `pool.StateStore` you supply; without it a
+pick fails with `MissingStateStoreError`. Keep the candidate order stable across
+restarts. `LeastUtilizationStrategy` starts again from zero when the number of
+candidates changes.
 
-## Usage Examples
+`pool.LocalOnly(manager)` wraps a manager and refuses a pick that is not on the
+`local` backend. The strategy has counted the refused pick.
 
-### Creating a Backend
+Match the errors with `errors.As`, as pointers (`*pool.EmptyPoolError`):
 
-```go
-import "go-objstore/pkg/factory"
+| Error | Returned when |
+|---|---|
+| `InvalidPoolNameError`, `NilStrategyError`, `DuplicatePoolError` | `Register` gets an empty name, no strategy, or a name already in use |
+| `PoolNotFoundError`, `EmptyPoolError` | `Pick` names an unknown pool, or a pool without candidates |
+| `MissingStateStoreError` | The strategy has no `State` |
+| `NonLocalCandidateError` | A `LocalOnly` manager picked a backend that has no filesystem path |
 
-// Local storage
-storage, err := factory.NewStorage("local", map[string]string{
-    "path": "/var/data",
-}, common.Credentials{})
-
-// S3
-storage, err := factory.NewStorage("s3", map[string]string{
-    "region": "us-east-1",
-    "bucket": "my-bucket",
-}, common.Credentials{})
-
-// GCS
-storage, err := factory.NewStorage("gcs", map[string]string{
-    "bucket": "my-gcs-bucket",
-}, common.Credentials{})
-
-// Azure
-storage, err := factory.NewStorage("azure", map[string]string{
-    "accountName": "myaccount",
-    "containerName": "mycontainer",
-}, common.Credentials{Secret: accountKey}) // accountKey is an enclave.ByteAccess
-```
+## Credentials
 
 Credentials are go-enclave handles (`enclave.ByteAccess`), never settings
-values: an `accessKey`, `secretKey` or `accountKey` entry in the map is rejected
-with `common.ErrCredentialInSettings`. S3 reads `Key` (access key) and `Secret`
-(secret key); Azure reads `Secret` (account key). A nil field uses the SDK's
-default credential chain. See
-[Protected Memory](../architecture/protected-memory.md).
+values: an access key, secret key, account key, session token or SAS token entry
+in the map is rejected with `common.ErrCredentialInSettings`. Session tokens and
+SAS tokens have no handle, so they cannot be passed at all. S3 reads `Key`
+(access key) and `Secret` (secret key), both or neither: one alone is
+`common.ErrAccessKeyNotSet` or `common.ErrSecretKeyNotSet`, and with neither it
+uses the AWS default chain. A handle that cannot be read, or is empty, fails with
+`common.CredentialUnavailableError`; the default chain does not replace it.
+`azure` and `azurearchive` read `Secret` (account key), which is required. `gcs`
+and `glacier` authenticate with the provider's default chain. See
+[Protected Memory](../protected-memory/architecture.md).
 
 The handle is the credential path wherever a credential is accepted:
 
 - **Go API:** pass `common.Credentials` to `Configure` and the factory.
 - **Server archive:** the REST, gRPC, QUIC, unix and MCP servers still accept
   credential entries in `destination_settings`; at the API boundary they are
-  moved into a handle that is destroyed when the call ends, and the backend's
-  settings hold no credential. The wire format is unchanged.
+  moved into a handle that is destroyed once the archiver is built, and the
+  backend's settings hold no credential. The servers refuse a `local`
+  destination by default ([Servers](../servers/README.md#keys)).
 - **C library:** `ObjstoreNewStorageWithCredentials` takes the key and secret as
   buffers and copies them into a handle for the call. The caller wipes its own
-  buffers. See the [C client](../c_client/README.md).
-- **Replication policies:** persisted policies hold no credential and
-  `AddPolicy` refuses one in their settings; the embedding application supplies
-  a `replication.CredentialProvider` that yields a handle per target at sync
-  time, and without one the SDK default chain applies. See
+  buffers. See the [C client](../c-client/README.md).
+- **Replication policies:** `AddPolicy` refuses a credential in their settings.
+  The embedding application supplies a `replication.CredentialProvider` that
+  yields a handle per target at sync time. Without one, `s3` and `gcs` use the
+  SDK default chain and `azure` cannot be used. See
   [Replication](../replication/README.md).
-
-### Basic Operations
-
-All backends implement the same `Storage` interface:
-
-```go
-// Store data
-err := storage.Put("path/to/file.txt", bytes.NewReader(data))
-
-// Retrieve data
-reader, err := storage.Get("path/to/file.txt")
-defer reader.Close()
-data, _ := io.ReadAll(reader)
-
-// Delete data
-err := storage.Delete("path/to/file.txt")
-
-// List keys with prefix
-keys, err := storage.List("path/to/")
-```
-
-## Backend Selection Guide
-
-| Backend | Cost | Speed | Durability | Use Case |
-|---------|------|-------|------------|----------|
-| Local | Low | Fastest | Single machine | Development, testing |
-| S3 | Medium | Fast | 99.999999999% | Production, general purpose |
-| GCS | Medium | Fast | 99.999999999% | Production, Google Cloud |
-| Azure | Medium | Fast | High | Production, Azure ecosystem |
-| Glacier | Lowest | Slow (hours) | 99.999999999% | Long-term archive |
-| Azure Archive | Lowest | Slow (hours) | High | Long-term archive |
-
-## Configuration Best Practices
-
-1. **Use environment variables** for credentials rather than hardcoding
-2. **Validate configuration** before creating storage backend
-3. **Handle errors** from Configure() method
-4. **Test connectivity** after backend creation
-5. **Use appropriate backend** for your durability and cost requirements
-
-## Error Handling
-
-```go
-storage, err := factory.NewStorage("s3", config, creds)
-if err != nil {
-    if strings.Contains(err.Error(), "credentials") {
-        // Handle credential errors
-    }
-    if strings.Contains(err.Error(), "bucket") {
-        // Handle bucket configuration errors
-    }
-}
-```
-
-## Thread Safety
-
-All backend implementations are thread-safe and can be used concurrently from multiple goroutines.
-
-## Resource Cleanup
-
-Backends don't require explicit cleanup, but ensure you close all readers returned by `Get()`:
-
-```go
-reader, err := storage.Get(key)
-if err != nil {
-    return err
-}
-defer reader.Close()  // Always close readers
-
-data, err := io.ReadAll(reader)
-```
-
-## See Also
-
-- [Lifecycle Policies](../lifecycle/README.md)
-- [StorageFS Filesystem Abstraction](../storagefs/README.md)

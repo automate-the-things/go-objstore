@@ -1,6 +1,6 @@
 # go-objstore Rust SDK
 
-> **Status: NORMATIVE** · Scope: constructors, methods, transports and errors of the `go-objstore` crate · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: constructors, methods, transports and errors of the `go-objstore` crate · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Async client for the go-objstore server. The crate is `go-objstore` (imported as `go_objstore`), version 0.9.0-alpha, edition 2021.
@@ -20,6 +20,19 @@ futures = "0.3"   # only for streaming
 The build generates the gRPC code and needs `protoc` on the `PATH`. See [INSTALL.md](INSTALL.md).
 
 ## Quick start
+
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
+### Put and get an object
 
 ```rust
 use bytes::Bytes;
@@ -64,12 +77,55 @@ The caller chooses the transport. There is no fallback from one transport to ano
 
 | Capability | REST | gRPC | QUIC | MCP | Unix |
 |---|---|---|---|---|---|
-| All 19 operations | yes | yes | yes | yes | yes |
+| All 19 operations | yes | yes | all but `list` | yes | in part |
 | `get_stream` / `put_stream` | streamed | buffered in memory | buffered in memory | `MISSING` | `MISSING` |
 | TLS | `https://` URL | `MISSING` | always | `https://` URL | not applicable |
-| Skip certificate verification | `MISSING` | `MISSING` | `TlsVerification::Disabled` | `MISSING` | not applicable |
+| Skip certificate verification | `MISSING` | `MISSING` | `QuicClient::new_with_tls` with `TlsVerification::Disabled` | `MISSING` | not applicable |
 | Bearer token, tenant and extra headers | `MISSING` | `MISSING` | `MISSING` | `AuthConfig` | `MISSING` |
 | Client certificate | `MISSING` | `MISSING` | `MISSING` | `MISSING` | not applicable |
+
+Over QUIC, `list` returns `Error::Serialization` when the page has objects, and on a `local` or `memory` backend also when it has none: the client cannot read the server's answer. Use another transport to list.
+
+These clients send or return only a part of the data, without an error:
+
+| Call | REST | gRPC | QUIC | MCP | Unix |
+|---|---|---|---|---|---|
+| `put` returns an ETag | yes | only for a `put` with metadata on a `local` or `memory` backend | no | no | no |
+| `get` returns | all fields | all fields | all fields | `size` only | `content_type`, `content_encoding`, `custom` |
+| `get_metadata` returns | all but `content_encoding` | all fields | all fields | all fields | `content_type`, `content_encoding`, `custom` |
+| `list` returns for each object | all but `content_type` and `content_encoding` | all fields | fails | key only | key, `size`, `last_modified`, `etag` |
+| `list` with a `delimiter` | yes | yes | fails | ignores it | `common_prefixes` is always empty |
+| `trigger_replication` uses `parallel` and `worker_count` | yes | no | no | no | no |
+| `get_policies` returns the destination of an `archive` policy | no | no | no | no | no |
+| `get_policies` returns `retention_seconds` in | seconds | seconds | seconds | nanoseconds | seconds |
+
+The `list` rows apply to a server with a `local`, `memory` or `s3` backend. The `gcs` and `azure` backends list keys without metadata: over REST, `list` then fails when the page has objects, and over gRPC and Unix only the key is filled.
+
+The Unix client also has these limits:
+
+- `add_policy` drops the destination, so an `archive` policy is stored but never archives an object.
+- `get_policies` ignores the prefix and returns every policy.
+- `add_replication_policy` sends no source backend, source settings or check interval, so the policy cannot run. Use another transport.
+- `get_replication_policy` and `get_replication_policies` leave the source backend, the settings of the source, the interval and the last sync time empty.
+- `get_replication_status` fills only `policy_id`, `total_objects_synced`, `total_errors` and `last_sync_time`. `enabled` is always `true`.
+
+## Limits
+
+The server limits the size of one request. A deployment can change two of the limits: `grpc.max_recv_msg_size` for gRPC and `quic.max_body_size` for QUIC. The table gives their defaults:
+
+| Transport | Limit | Largest object |
+|---|---|---|
+| REST | 100 MiB body | 100 MiB |
+| gRPC | `grpc.max_recv_msg_size`, 32 MiB by default | just under the limit |
+| QUIC | `quic.max_body_size`, 100 MiB by default | the same as the limit |
+| MCP | 100 MiB body, base64 data | about 75 MiB |
+| Unix | 10 MiB line, base64 data | about 7.5 MiB |
+
+Check the size before a `put` over QUIC. The server stores a larger object cut off at `quic.max_body_size`, and the call still succeeds.
+
+The client sets no time limit on a call, except that a QUIC connection closes after 30 seconds without traffic. Use `tokio::time::timeout` to set one. The server has its own limits: over REST and MCP it closes the connection when an upload or a download takes more than 60 seconds. After a timeout on a `UnixClient`, call `close()`: the late answer otherwise makes the next call fail with `InvalidResponse`.
+
+A `QuicClient` opens a new connection for each call.
 
 ## Methods
 
@@ -100,12 +156,14 @@ Every method is `async` and returns `go_objstore::Result<T>`.
 
 The first eight are on the `ObjectStore` trait. The rest are on `ObjectStoreClient`.
 
+**Check every key before you pass it to an object call.** The rules are in [Check keys](../README.md#check-keys).
+
 ### List by page
 
 ```rust
 let mut request = ListRequest {
     prefix: Some("logs/".to_string()),
-    max_results: Some(100),
+    max_results: Some(500),
     ..Default::default()
 };
 loop {
@@ -120,6 +178,8 @@ loop {
 }
 ```
 
+Without `max_results`, a page has 100 objects over REST and gRPC. REST returns at most 1000 per page.
+
 ### Custom metadata
 
 ```rust
@@ -133,6 +193,8 @@ let metadata = Metadata {
 };
 client.put("doc.txt", Bytes::from("text"), Some(metadata)).await?;
 ```
+
+Only `content_type`, `content_encoding` and `custom` are for the caller to set. Over QUIC, custom metadata travels in HTTP headers: `put` stores the key `author` as `Author`, and `get` and `get_metadata` return every key in lower case. The client does not compress or decompress data.
 
 ### Lifecycle policy
 
@@ -154,7 +216,7 @@ client.add_policy(LifecyclePolicy {
 let (policies, objects) = client.apply_policies().await?;
 ```
 
-The server runs policies only when `apply_policies` is called.
+The server runs policies only when `apply_policies` is called. One call checks only the first page of the object list, 1000 objects by default, over all prefixes. An object that the server fails to delete or archive is not in the count, and the call still succeeds.
 
 ### Archive
 
@@ -172,13 +234,15 @@ client.archive(
 |---|---|
 | `local` | `path` |
 | `glacier` | `vaultName`, `region` |
-| `azurearchive` | `accountName`, `containerName` |
+| `azurearchive` | `accountName`, `containerName`, `accountKey` |
 
-The server refuses credentials in settings, and serves a destination only when it was built with that backend's tag.
+The server refuses a `local` destination unless `archive.allow_client_local_destinations` is true, so the example above needs that setting. `glacier` and `azurearchive` need a server built with that backend's tag.
+
+`azurearchive` needs the storage account key in `accountKey`; without it the archive call fails. The key travels in the request, so send it only over TLS. The server uses it for that call and does not store it. `glacier` takes no credentials in settings: the server uses its own AWS credentials.
 
 ### Replication
 
-`check_interval_seconds` is required by the server.
+`check_interval_seconds` must be positive: REST, QUIC and MCP refuse any other value. The server refuses a policy with a `local` source or destination unless `replication.allow_client_local_backends` is true, so this example needs that setting:
 
 ```rust
 use go_objstore::{ReplicationMode, ReplicationPolicy};
@@ -222,7 +286,7 @@ while let Some(chunk) = stream.next().await {
 
 ## Authentication
 
-`AuthConfig` applies to the MCP client only. It sends `Authorization: Bearer <token>`, `X-Tenant-ID` and any extra headers. The server binaries in this repository do not check bearer tokens, so the token is for a proxy or an embedding server that does.
+`AuthConfig` applies to the MCP client only. It sends `Authorization: Bearer <token>`, `X-Tenant-ID` and any extra headers. A value that is not valid in an HTTP header, such as a token that ends in a newline, is left out without an error. The server binaries in this repository do not check bearer tokens, so the token is for a proxy or an embedding server that does.
 
 ```rust
 use go_objstore::{AuthConfig, ObjectStoreClient};
@@ -270,15 +334,32 @@ match client.get("missing.txt").await {
 - Transport: `Http`, `GrpcTransport`, `GrpcStatus`, `QuicConnection`, `QuicRead`, `QuicWrite`, `H3`, `Tls`, `Io`.
 - Client: `Configuration`, `InvalidUrl`, `Serialization`, `Generic`.
 
-The client does not retry failed calls. `UnixClient` reconnects and sends the call once more when the server closed an idle connection.
+How a server answer becomes an error:
+
+| Variant | HTTP status (REST, QUIC) | gRPC status | JSON-RPC code (MCP, Unix) |
+|---|---|---|---|
+| `InvalidArgument` | 400 | `INVALID_ARGUMENT` | -32602 |
+| `Unauthenticated` | 401 | `UNAUTHENTICATED` | -32002 |
+| `Forbidden` | 403 | `PERMISSION_DENIED` | -32001 |
+| `NotFound` | 404 | `NOT_FOUND` | -32004 |
+| `AlreadyExists` | 409 | `ALREADY_EXISTS` | -32005 |
+| `RateLimited` | 429 | `RESOURCE_EXHAUSTED` | -32029 |
+| `OperationFailed` | any other | none; `GrpcStatus` holds any other status | any other |
+
+- Over REST and QUIC, the message has the HTTP status, not the text of the server. `NotFound` and `AlreadyExists` hold the key or the policy ID.
+- Over REST, the server answers 404 to `get` for every failure to read the object, so `NotFound` can also mean a backend error.
+- Over gRPC, `RateLimited` is also the answer to a message above the size limit.
+- Over MCP, an HTTP error status gives `OperationFailed`, also for 401 and 403.
+
+The client does not retry failed calls, with one exception: when a call fails on an open Unix connection, `UnixClient` reconnects and sends it once more. The server can then run the same call twice.
 
 ## Health
 
-`health()` returns `HealthStatus::Serving`, `NotServing` or `Unknown`. The Unix client reports `NotServing` for a healthy server, because it does not recognise the server's `ok` status. Treat `Ok(_)` as reachable on that transport.
+`health()` returns `HealthStatus::Serving`, `NotServing` or `Unknown`. The Unix client reports `NotServing` for a healthy server, because it does not recognise the server's `ok` status. Treat `Ok(_)` as reachable on that transport. The QUIC client reports an HTTP error status as `NotServing`, not as an error.
 
 ## Examples and tests
 
-`examples/` holds `rest_client`, `grpc_client`, `quic_client`, `unified_client`, `mcp_unix_client` and `e2e_smoke`. Run one with `cargo run --example rest_client` against a running server.
+`examples/` holds `rest_client`, `grpc_client`, `quic_client`, `unified_client`, `mcp_unix_client` and `e2e_smoke`. Run one with `cargo run --example rest_client` against a running server. `quic_client` verifies the server certificate, so it fails against `-quic-self-signed`. `e2e_smoke` expects MCP on `127.0.0.1:18081` and the Unix socket `/tmp/objstore-test.sock`.
 
 `make test` and `make integration-test` run in Docker. See [tests/README.md](tests/README.md).
 

@@ -1,9 +1,9 @@
 # ObjectStore Ruby SDK
 
-> **Status: NORMATIVE** · Scope: go-objstore Ruby SDK · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore Ruby SDK · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Ruby client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, MCP and a Unix socket. Requires Ruby 2.7 or later.
+Ruby client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, MCP and a Unix socket. Requires Ruby 2.7 or later. The Unix socket client needs Ruby 3.2 or later to report errors: on an older Ruby, most failed calls raise `NameError`, because `IO::TimeoutError` does not exist there.
 
 ## Installation
 
@@ -19,6 +19,17 @@ bundle install
 
 ## Quick Start
 
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
 ### Basic Usage
 
 ```ruby
@@ -30,7 +41,7 @@ client = ObjectStore::Client.new
 # Upload an object
 response = client.put("my-file.txt", "Hello, World!")
 puts "Upload successful: #{response.success?}"
-puts "ETag: #{response.etag}"
+puts "ETag: #{response.etag}" # nil over MCP and the Unix socket; empty over gRPC when the backend is S3, GCS or Azure
 
 # Download an object
 response = client.get("my-file.txt")
@@ -45,7 +56,7 @@ end
 # List objects
 list = client.list(prefix: "my-")
 list.objects.each do |obj|
-  puts "  #{obj.key} - #{obj.metadata.size} bytes"
+  puts "  #{obj.key}"
 end
 
 # Delete an object
@@ -83,7 +94,9 @@ client.switch_protocol(:unix)
 
 The server's default socket is `/var/run/objstore.sock`, which differs from the client's default. Pass `socket_path`.
 
-The constructor is `ObjectStore::Client.new(protocol: :rest, host: "localhost", port: nil, use_ssl: false, timeout: 30, token: nil, headers: {}, tenant_id: nil, socket_path: "/tmp/objstore.sock")`. `timeout` is in seconds. Certificates are verified against the system trust store; no transport takes a client certificate. Failed calls are not retried; the MCP and Unix socket clients reconnect once when the server has closed an idle connection.
+`switch_protocol` keeps the host, `use_ssl`, timeout, credentials and socket path, and takes the default port of the new protocol unless you pass `port`. After `:unix`, the host is `localhost` and `use_ssl` is false. It does not close the old connection: call `close` first.
+
+The constructor is `ObjectStore::Client.new(protocol: :rest, host: "localhost", port: nil, use_ssl: false, timeout: 30, token: nil, headers: {}, tenant_id: nil, socket_path: "/tmp/objstore.sock")`. `timeout` is in seconds. Over gRPC it is the deadline of the whole call, a complete `get_stream` included; over MCP and the Unix socket it applies to each wait for data. REST and MCP verify certificates against the system trust store; gRPC uses the default roots of the `grpc` gem, which `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` replaces. No transport takes a client certificate. Failed calls are not retried, with two exceptions: the MCP client reconnects once when the server has closed an idle connection, and REST `get_stream` requests the object again after an error. Over the Unix socket, the first call after the server closed an idle connection raises `ObjectStore::ConnectionError`, and the call after it reconnects.
 
 ### App-Layer Authentication
 
@@ -119,6 +132,19 @@ client = ObjectStore::Client.new(
 
 `get_stream` over REST and gRPC passes chunks to the block as they arrive. `put_stream` on every transport, and `get_stream` over MCP and the Unix socket, hold the whole object in memory.
 
+The server limits the size of an upload:
+
+| Transport | Default limit | A larger upload raises |
+|---|---|---|
+| REST | 100 MiB, no server flag | `ObjectStore::ValidationError` |
+| gRPC | 32 MiB for the whole message, `-grpc-max-recv-msg-size` on the server | `ObjectStore::RateLimitError` |
+| MCP | 100 MiB of JSON, about 75 MiB of data because of the base64 encoding | an `ObjectStore::Error` |
+| Unix | 10 MiB of JSON, about 7.5 MiB of data | `ObjectStore::ConnectionError` |
+
+The server also ends a REST or MCP request that takes more than 60 seconds to read or to answer, whatever `timeout` is.
+
+When REST `get_stream` fails part way, it requests the object again and passes it to the block from the start, so the block can receive data twice. An error that the block itself raises has the same effect. The body of an error response also reaches the block. Compare the received size with the returned metadata. Over MCP and the Unix socket an error that the block raises arrives as `ObjectStore::ConnectionError`. Over MCP and the Unix socket the block gets the whole object as one chunk, and the returned metadata has no size. Over MCP, `get_metadata` returns the size. Over the Unix socket it does not, and `size` is `nil`: count the bytes received, or use a size that you already know.
+
 #### Streaming Upload
 
 ```ruby
@@ -139,7 +165,7 @@ client.put_stream("documents/large.txt", io)
 
 # Custom chunk size for reading
 File.open("huge_file.bin", "rb") do |file|
-  client.put_stream("huge_file.bin", file, chunk_size: 65536)  # 64 KB chunks
+  client.put_stream("huge_file.bin", file, chunk_size: 65536)  # 64 KB chunks, default 8192
 end
 ```
 
@@ -151,7 +177,7 @@ File.open("output.mp4", "wb") do |file|
   metadata = client.get_stream("videos/large_video.mp4") do |chunk|
     file.write(chunk)
   end
-  puts "Downloaded #{metadata.size} bytes"
+  puts "Downloaded #{file.pos} bytes"
 end
 
 # Process chunks without saving to disk
@@ -162,18 +188,43 @@ client.get_stream("videos/large_video.mp4") do |chunk|
 end
 puts "Total size: #{total_size} bytes"
 
-# Progress tracking
+# Progress tracking. The size is nil over the Unix socket: the example then
+# shows the bytes received.
 downloaded = 0
 expected_size = client.get_metadata("videos/large_video.mp4").metadata.size
 
 client.get_stream("videos/large_video.mp4") do |chunk|
   downloaded += chunk.bytesize
-  progress = (downloaded.to_f / expected_size * 100).to_i
-  puts "Progress: #{progress}%"
+  if expected_size&.positive?
+    puts "Progress: #{(downloaded.to_f / expected_size * 100).to_i}%"
+  else
+    puts "Received: #{downloaded} bytes"
+  end
 end
 ```
 
 ### Object Operations
+
+A key has at most 1024 bytes and contains only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/`. It has no `..` path component.
+
+**Check every key before you pass it to an object call.** The client refuses only an empty or blank key, and the server does not refuse every other key that breaks these rules. It reads a colon as the end of a backend name: with the default backend, `client.delete("default:report")` deletes the object `report`, and a `put` overwrites it. Refuse such a key in your program:
+
+```ruby
+KEY_PATTERN = %r{\A[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*\z}
+
+def check_key(key)
+  valid = key.is_a?(String) && key.bytesize <= 1024 && KEY_PATTERN.match?(key) &&
+          key.split("/").none? { |part| [".", ".."].include?(part) }
+  raise ArgumentError, "invalid object key: #{key.inspect}" unless valid
+
+  key
+end
+
+client.put(check_key("documents/report.pdf"), pdf_data)
+client.delete(check_key("documents/old.pdf"))
+```
+
+The example is stricter than the server: it also refuses a `.` component, an empty component and a `/` at the start or end. The examples below use fixed keys that pass this check.
 
 #### Put Object
 
@@ -196,6 +247,8 @@ response = client.put("documents/report.pdf", pdf_data, metadata)
 
 #### Get Object
 
+Over REST, an object with content type `application/json` is parsed: `response.data` is then a Hash or an Array, not the stored text.
+
 ```ruby
 response = client.get("documents/report.pdf")
 File.write("downloaded.pdf", response.data)
@@ -204,6 +257,8 @@ puts "Content-Type: #{response.metadata.content_type}"
 puts "Size: #{response.metadata.size} bytes"
 puts "ETag: #{response.metadata.etag}"
 ```
+
+The metadata that `get` returns depends on the transport. REST fills every field, with one exception: an object stored with `content_encoding` `gzip` or `deflate` arrives decompressed, and `content_encoding` is nil. gRPC leaves out `last_modified`. The Unix socket returns only `content_type`, `content_encoding` and `custom`, and MCP returns no metadata. Use `get_metadata` for the other fields: over REST it leaves out `content_encoding`, over gRPC `last_modified`.
 
 #### Delete Object
 
@@ -229,7 +284,7 @@ list = client.list(max_results: 100, continue_from: next_token)
 
 # Process results
 list.objects.each do |obj|
-  puts "#{obj.key}: #{obj.metadata.size} bytes"
+  puts obj.key
 end
 
 # Check for more results
@@ -237,6 +292,12 @@ if list.truncated
   next_page = client.list(continue_from: list.next_token)
 end
 ```
+
+`max_results` defaults to 100, and REST returns at most 1000 for each call. Pass the same `prefix` and `delimiter` with `continue_from`. With a delimiter, REST and gRPC return the directories in `list.common_prefixes`; MCP and the Unix socket return none. MCP ignores `delimiter`.
+
+`obj.metadata` is empty over REST and MCP: call `get_metadata` for the size of an object. gRPC fills it except for `last_modified`, and the Unix socket returns the size, the ETag and the modification time.
+
+This applies to a server with a `local`, `memory` or `s3` backend. The `gcs` and `azure` backends list keys without metadata: over REST, `list` then fails when the page has objects, and over gRPC and the Unix socket only the key is filled.
 
 #### Check Existence
 
@@ -298,6 +359,8 @@ end
 
 ### Archive Operations
 
+The server must be built with the `glacier` or `azurearchive` build tag to use that type. It refuses a `local` destination unless `archive.allow_client_local_destinations` is true.
+
 ```ruby
 response = client.archive(
   "old-documents/archive.zip",
@@ -357,9 +420,13 @@ response[:policies].each do |policy|
   puts "  Action: #{policy.action}"
 end
 
-# Get policies for specific prefix
+# Get the policies whose prefix is exactly "logs/"
 response = client.get_policies(prefix: "logs/")
 ```
+
+The Unix socket client ignores `prefix` and returns every policy. Over MCP, `retention_seconds` comes back in nanoseconds.
+
+No transport returns `destination_type` or `destination_settings`. Over the Unix socket, the server also drops both when it adds a policy: add an `archive` policy over another transport.
 
 #### Remove Policy
 
@@ -377,7 +444,11 @@ puts "Applied #{response[:policies_count]} policies"
 puts "Processed #{response[:objects_processed]} objects"
 ```
 
+One call examines only the first 1000 objects that the backend lists. An object that it cannot delete or archive is left out of `objects_processed` and raises no error.
+
 ### Replication Policies
+
+The server refuses credentials in `source_settings` and `destination_settings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
 
 #### Add Replication Policy
 
@@ -404,6 +475,14 @@ response = client.add_replication_policy(policy)
 puts "Replication policy added: #{response[:success]}"
 ```
 
+`enabled` defaults to false, `check_interval_seconds` to 3600 and `replication_mode` to `"transparent"`.
+
+Not every transport sends the whole policy:
+
+- gRPC does not send `encryption`.
+- MCP does not send `replication_mode` and `encryption`.
+- The Unix socket client sends only the ID, `source_prefix`, the destination backend and its settings, and `enabled`.
+
 #### Get Replication Policies
 
 ```ruby
@@ -426,6 +505,8 @@ policy = response[:policy]
 puts "Policy: #{policy.id}"
 puts "Check interval: #{policy.check_interval_seconds}s"
 ```
+
+Over the Unix socket, `check_interval_seconds` is always 3600. Over gRPC, `replication_mode` is a symbol such as `:TRANSPARENT`.
 
 #### Trigger Replication
 
@@ -451,7 +532,7 @@ puts "Failed: #{result[:failed]}"
 puts "Bytes: #{result[:bytes_total]}"
 ```
 
-These keys apply to REST and gRPC. The elapsed time is `result[:duration_ms]`, an integer, over gRPC and `result[:duration]`, a string such as `"2.5s"`, over REST. The Unix socket client returns `:objects_synced`, `:objects_failed`, `:bytes_transferred` and `:errors`. The MCP and Unix socket clients do not send `parallel` or `worker_count`.
+These keys apply to REST, gRPC and MCP. The elapsed time is `result[:duration_ms]`, an integer, over gRPC and `result[:duration]`, a string such as `"2.5s"`, over REST and MCP. `worker_count` defaults to 4. The Unix socket client returns `:objects_synced`, `:objects_failed`, `:bytes_transferred` and `:errors`. `parallel` and `worker_count` take effect only over REST: the MCP and Unix socket clients do not send them, and the gRPC server ignores them.
 
 The server binaries run neither lifecycle policies nor replication on a schedule. A sync happens only when triggered.
 
@@ -465,10 +546,12 @@ puts "Total objects synced: #{status.total_objects_synced}"
 puts "Total objects deleted: #{status.total_objects_deleted}"
 puts "Total bytes synced: #{status.total_bytes_synced}"
 puts "Total errors: #{status.total_errors}"
-puts "Last sync: #{status.last_sync_time}"
+puts "Last sync: #{status.last_sync_time}" # REST only; nil elsewhere
 puts "Average duration: #{status.average_sync_duration_ms}ms" # gRPC only; 0 elsewhere
 puts "Sync count: #{status.sync_count}"
 ```
+
+The Unix socket client fills only `policy_id`, `total_objects_synced` and `total_errors`. The other counts are 0, and `enabled` is false.
 
 #### Remove Replication Policy
 
@@ -481,17 +564,27 @@ puts "Removed: #{response[:success]}"
 
 ### Exception Types
 
-- `ObjectStore::Error` - Base exception class
+Which exception a failure raises depends on the transport:
+
+| Failure | REST | gRPC | MCP, Unix |
+|---|---|---|---|
+| No connection | `Faraday::ConnectionFailed` | `ObjectStore::Error` | `ObjectStore::ConnectionError` |
+| Timeout | `Faraday::TimeoutError` | `ObjectStore::TimeoutError` | `ObjectStore::TimeoutError` |
+| Internal server error | `ObjectStore::ServerError` | `ObjectStore::Error` | `ObjectStore::ServerError` |
+
+The REST client does not translate Faraday errors, so `rescue ObjectStore::Error` does not catch them. Rescue `Faraday::Error` as well.
+
+- `ObjectStore::Error` - Base exception class, also raised for any other status
 - `ObjectStore::NotFoundError` - Resource not found (404)
-- `ObjectStore::ValidationError` - Server-side validation error (400)
+- `ObjectStore::ValidationError` - Server-side validation error (400), or a request body that is too large (413, REST only)
 - `ObjectStore::AuthenticationError` - Unauthenticated (401)
 - `ObjectStore::AuthorizationError` - Forbidden (403)
 - `ObjectStore::AlreadyExistsError` - Resource already exists (409)
 - `ObjectStore::RateLimitError` - Rate limited (429)
-- `ObjectStore::TimeoutError` - Request timeout
+- `ObjectStore::TimeoutError` - Request timeout (not REST)
 - `ObjectStore::ServerError` - Server error (5xx)
-- `ObjectStore::ConnectionError` - Network connection error
-- `ObjectStore::ProtocolError` - Malformed or unexpected wire response
+- `ObjectStore::ConnectionError` - Network connection error (MCP and Unix only)
+- `ObjectStore::ProtocolError` - Malformed or unexpected wire response (MCP and Unix only)
 - `ArgumentError` - Client-side input validation error (Ruby standard)
 
 ### Basic Error Handling
@@ -523,12 +616,14 @@ rescue ObjectStore::ConnectionError => e
   puts "Connection error: #{e.message}"
 rescue ObjectStore::Error => e
   puts "General error: #{e.message}"
+rescue Faraday::Error => e
+  puts "REST connection error or timeout: #{e.message}"
 end
 ```
 
 ### Input Validation
 
-Inputs are validated before the call is sent:
+Inputs are checked for presence before the call is sent. A key or policy ID of only spaces counts as empty. The client does not check the characters of a key; [check them yourself](#object-operations):
 
 ```ruby
 # Invalid key - raises ArgumentError
@@ -575,7 +670,7 @@ end
 
 ## Development
 
-Run from `api/sdks/ruby`. The test targets need Docker.
+Run from `api/sdks/ruby`. `make test` and `make integration-test` need Docker.
 
 | Target | Action |
 |---|---|

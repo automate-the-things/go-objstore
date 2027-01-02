@@ -22,7 +22,7 @@ cd /path/to/go-objstore
 make lib
 ```
 
-This creates `objstore.so` in `bin/` and `objstore.h` in `examples/c_client/`.
+This creates `libobjstore.so` in `bin/` and `libobjstore.h` in `examples/c_client/`.
 
 ## Building the Example
 
@@ -32,7 +32,7 @@ From this directory:
 make
 ```
 
-This compiles `test_objstore.c` and links it against the shared library.
+This compiles `test_objstore.c` and `simple_example.c` and links them against the shared library.
 
 ## Running the Example
 
@@ -40,11 +40,13 @@ This compiles `test_objstore.c` and links it against the shared library.
 make run
 ```
 
-Or manually:
+Or manually, from this directory. The Makefile links the library as `../../bin/libobjstore.so`, so the programs do not start from another one:
 
 ```bash
-LD_LIBRARY_PATH=../../bin:$LD_LIBRARY_PATH ./test_objstore
+./test_objstore
 ```
+
+`make example` runs the shorter `simple_example`. The programs write below `/tmp`.
 
 ## API Reference
 
@@ -54,7 +56,7 @@ LD_LIBRARY_PATH=../../bin:$LD_LIBRARY_PATH ./test_objstore
 char* ObjstoreVersion(void);
 ```
 
-Returns the library version string. The returned string must be freed using `ObjstoreFreeString()`.
+Returns the string `go-objstore v0.1.0`. It does not follow the release version. The returned string must be freed using `ObjstoreFreeString()`.
 
 ### Error Handling
 
@@ -62,7 +64,7 @@ Returns the library version string. The returned string must be freed using `Obj
 char* ObjstoreGetLastError(void);
 ```
 
-Returns the last error message as a string, or NULL if no error occurred. The returned string must be freed using `ObjstoreFreeString()`.
+Returns the error message of the most recent call, or NULL if that call succeeded: a success clears the message. The returned string must be freed using `ObjstoreFreeString()`.
 
 ### Storage Operations
 
@@ -77,10 +79,10 @@ int ObjstoreNewStorage(
 );
 ```
 
-Creates a new storage backend. Returns a handle (>= 0) on success, or -1 on error.
+Creates a new storage backend. Returns a handle (>= 1) on success, or -1 on error.
 
 Parameters:
-- `backendType`: Type of backend ("local", "s3", "gcs", "azure")
+- `backendType`: Type of backend ("local", "memory", "s3", "gcs", "azure"). A backend that the library was built without fails with `unknown backend type`
 - `settingsKeys`: Array of setting key strings
 - `settingsValues`: Array of setting value strings
 - `settingsCount`: Number of settings in the arrays
@@ -91,6 +93,23 @@ char *keys[] = {"path"};
 char *values[] = {"/tmp/storage"};
 int handle = ObjstoreNewStorage("local", keys, values, 1);
 ```
+
+#### Create Storage Backend with Credentials
+
+```c
+int ObjstoreNewStorageWithCredentials(
+    char* backendType,
+    char** settingsKeys,
+    char** settingsValues,
+    int settingsCount,
+    char* key,
+    int keyLen,
+    char* secret,
+    int secretLen
+);
+```
+
+Like `ObjstoreNewStorage`, and takes a credential in two byte buffers. The [API reference](../../docs/c-client/README.md#objstorenewstoragewithcredentials) has the details.
 
 #### Put Data
 
@@ -103,7 +122,7 @@ Stores data in the storage backend. Returns 0 on success, -1 on error.
 Parameters:
 - `handle`: Storage handle from ObjstoreNewStorage
 - `key`: Object key/path
-- `data`: Binary data to store
+- `data`: Binary data to store. `NULL` is valid only with a `dataLen` of 0; with a larger length the process aborts
 - `dataLen`: Length of data in bytes
 
 #### Get Data
@@ -117,10 +136,10 @@ Retrieves data from the storage backend. Returns the number of bytes read on suc
 Parameters:
 - `handle`: Storage handle
 - `key`: Object key/path
-- `buffer`: Buffer to store retrieved data
+- `buffer`: Buffer to store retrieved data. `NULL` is valid only with a `bufferSize` of 0
 - `bufferSize`: Size of the buffer
 
-Note: If the buffer is too small, the function returns -1 and sets an error.
+Note: If the buffer is too small, the function returns -1 and the error `buffer too small: need N bytes, have M`. The buffer is never NUL-terminated.
 
 #### Delete Data
 
@@ -128,7 +147,7 @@ Note: If the buffer is too small, the function returns -1 and sets an error.
 int ObjstoreDelete(int handle, char* key);
 ```
 
-Deletes an object from the storage backend. Returns 0 on success, -1 on error.
+Deletes an object from the storage backend. Returns 0 on success, -1 on error. A missing key is an error, except on `s3`, which reports success.
 
 Parameters:
 - `handle`: Storage handle
@@ -140,7 +159,7 @@ Parameters:
 void ObjstoreClose(int handle);
 ```
 
-Closes the storage backend and releases resources. Always call this when done.
+Removes the handle from the library. Always call this when done.
 
 Parameters:
 - `handle`: Storage handle to close
@@ -159,7 +178,6 @@ Frees a string returned by objstore functions (e.g., from `ObjstoreVersion()` or
 
 Settings:
 - `path`: Base directory path for storage (required)
-- `runLifecycle`: "true" to enable lifecycle management (optional)
 
 Example:
 ```c
@@ -171,23 +189,26 @@ int handle = ObjstoreNewStorage("local", keys, values, 1);
 ### Amazon S3
 
 Settings:
-- `region`: AWS region (required)
+- `region`: AWS region (required unless `AWS_REGION` is set)
 - `bucket`: S3 bucket name (required)
 - `endpoint`: Custom endpoint URL (optional, for S3-compatible services)
-- Credentials: not accepted here. The C library has no protected-memory credential channel (issue #16), so S3 uses the AWS credentials chain; a credential key in the arrays is rejected
+- `forcePathStyle`: "true" for path-style requests (optional, default off, read only with `endpoint`)
+- Credentials: a credential key in the arrays is rejected. Pass the access key and secret key to `ObjstoreNewStorageWithCredentials`. Without them, S3 uses the AWS credentials chain
 
 ### Google Cloud Storage
 
 Settings:
 - `bucket`: GCS bucket name (required)
-- `credentialsJSON`: Service account credentials as JSON string (optional)
+
+Credentials come from Google Application Default Credentials.
 
 ### Azure Blob Storage
 
 Settings:
 - `accountName`: Azure storage account name (required)
-- Account key: not accepted here (issue #16); the C library has no protected-memory credential channel yet
 - `containerName`: Blob container name (required)
+- `endpoint`: Blob endpoint (optional, default `https://<accountName>.blob.core.windows.net`)
+- Account key: required. Pass it as the secret of `ObjstoreNewStorageWithCredentials`; a credential key in the arrays is rejected
 
 ## Error Handling Pattern
 
@@ -230,7 +251,11 @@ The library uses internal locking to protect the storage handle registry. Multip
 - Create different storage backends
 - Perform operations on different handles
 
-However, concurrent operations on the same handle should be synchronized by the caller if the underlying backend requires it.
+Several threads can also use the same handle for different keys.
+
+Your application must make sure that only one thread at a time writes a given key, for example with a mutex per key; the library does not. This also holds for two handles on the same `path`. On `local`, a put writes the data and then the metadata file in two steps, so two puts of the same key at the same time can both succeed and leave the data of one with the size and ETag of the other.
+
+The last error is shared by the whole process, so a thread can read an error from another thread.
 
 ## Testing
 
@@ -244,7 +269,8 @@ The test program includes comprehensive tests:
 6. Delete operation
 7. Error handling (invalid handle)
 8. Error handling (buffer too small)
-9. Binary data handling
+9. Error handling (negative lengths)
+10. Binary data handling
 
 Run tests:
 ```bash
@@ -259,17 +285,19 @@ To verify there are no memory leaks:
 make valgrind
 ```
 
-This runs the test program under valgrind with full leak checking enabled.
+This runs the test program under valgrind with full leak checking enabled. It needs `valgrind` on the `PATH`. A leak does not make the target fail: read the leak summary in the output.
 
 ## Troubleshooting
 
 ### Library Not Found
 
-If you get "error while loading shared libraries", ensure `LD_LIBRARY_PATH` is set:
+If a program of this directory reports "error while loading shared libraries", build the library with `make lib` and start the program from this directory.
+
+For your own program, linked with `-lobjstore`, set `LD_LIBRARY_PATH`:
 
 ```bash
 export LD_LIBRARY_PATH=/path/to/go-objstore/bin:$LD_LIBRARY_PATH
-./test_objstore
+./myapp
 ```
 
 ### Compilation Errors
@@ -284,8 +312,8 @@ make
 
 ### Runtime Errors
 
-Check error messages using `ObjstoreGetLastError()` - they provide detailed information about what went wrong.
+Check error messages using `ObjstoreGetLastError()` - it returns the message of the most recent call, so read it before the next call. The [API reference](../../docs/c-client/README.md#objstoregetlasterror) lists the common messages.
 
 ## License
 
-Same as go-objstore project.
+AGPL-3.0 or a commercial license. See [LICENSE](../../LICENSE) and [LICENSE-COMMERCIAL.md](../../LICENSE-COMMERCIAL.md).

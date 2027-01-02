@@ -1,0 +1,129 @@
+go-objstore
+Copyright (c) 2025 Jeremy Hahn
+Copyright (c) 2025 Automate The Things, LLC
+
+This software is dual-licensed:
+
+1. GNU Affero General Public License v3.0 (AGPL-3.0)
+   See LICENSE file for full license text
+   https://www.gnu.org/licenses/agpl-3.0.html
+
+2. Commercial License
+   Contact: licensing@automatethethings.com
+   See LICENSE-COMMERCIAL.md file for details
+
+---
+
+THIRD-PARTY COMPONENTS
+
+This software uses the following open-source components:
+
+## Go Standard Library, golang.org/x/sys, golang.org/x/time
+Copyright 2009 The Go Authors
+License: BSD 3-Clause
+https://go.dev/LICENSE
+
+## AWS SDK for Go (v1 and v2)
+Copyright 2015 Amazon.com, Inc. or its affiliates
+Copyright 2014-2015 Stripe, Inc.
+License: Apache License 2.0
+https://github.com/aws/aws-sdk-go
+https://github.com/aws/aws-sdk-go-v2
+
+## Google Cloud Go (storage)
+Copyright 2014 Google LLC
+License: Apache License 2.0
+https://github.com/googleapis/google-cloud-go
+
+## Google API Go Client
+Copyright (c) 2011 Google Inc.
+License: BSD 3-Clause
+https://github.com/googleapis/google-api-go-client
+
+## Azure SDK for Go
+Copyright (c) Microsoft Corporation
+License: MIT License
+https://github.com/Azure/azure-sdk-for-go
+
+## Azure Storage Blob SDK for Go
+Copyright (c) Microsoft Corporation
+License: MIT License
+https://github.com/Azure/azure-storage-blob-go
+
+## gRPC-Go
+Copyright 2014 gRPC authors
+License: Apache License 2.0
+https://github.com/grpc/grpc-go
+
+## Protocol Buffers for Go
+Copyright (c) 2018 The Go Authors
+License: BSD 3-Clause
+https://github.com/protocolbuffers/protobuf-go
+
+## quic-go
+Copyright (c) 2016 the quic-go authors & Google, Inc.
+License: MIT License
+https://github.com/quic-go/quic-go
+
+## Gin
+Copyright (c) 2014 Manuel Martínez-Almeida
+License: MIT License
+https://github.com/gin-gonic/gin
+
+## swaggo/files and swaggo/gin-swagger
+Copyright (c) 2019 Swaggo
+Copyright (c) 2017 Swaggo
+License: MIT License
+https://github.com/swaggo/files
+https://github.com/swaggo/gin-swagger
+
+## Swagger UI
+Copyright 2020-2021 SmartBear Software Inc.
+License: Apache License 2.0
+https://github.com/swagger-api/swagger-ui
+Compiled into the REST server through swaggo/files.
+
+## jsonrpc2
+Copyright (c) 2016 Sourcegraph Inc
+License: MIT License
+https://github.com/sourcegraph/jsonrpc2
+
+## Cobra
+Copyright 2013-2023 The Cobra Authors
+License: Apache License 2.0
+https://github.com/spf13/cobra
+
+## Viper
+Copyright (c) 2014 Steve Francia
+License: MIT License
+https://github.com/spf13/viper
+
+## fsnotify
+Copyright (c) 2012 The Go Authors
+Copyright (c) fsnotify Authors
+License: BSD 3-Clause
+https://github.com/fsnotify/fsnotify
+
+## google/uuid
+Copyright (c) 2009,2014 Google Inc.
+License: BSD 3-Clause
+https://github.com/google/uuid
+
+The list names the direct dependencies of the Go modules, without those used
+only by tests. The SDKs under api/sdks/ for C#, Python, Ruby, Rust and
+TypeScript declare their dependencies in their package manifests. The package
+manager installs those under their own licenses; this repository does not
+contain them.
+
+---
+
+TRADEMARKS
+
+AWS, Amazon Web Services are trademarks of Amazon.com, Inc.
+Google Cloud, GCP are trademarks of Google LLC.
+Microsoft Azure is a trademark of Microsoft Corporation.
+
+---
+
+For licensing inquiries, contact:
+licensing@automatethethings.com

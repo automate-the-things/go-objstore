@@ -86,6 +86,23 @@ func TestValidateKey(t *testing.T) {
 	}
 }
 
+// TestValidateKey_AllowedCharacters names every ASCII character that is allowed
+// inside a key. The Go SDK guide shows a check that allows the same set; its
+// test is in api/sdks/go.
+func TestValidateKey_AllowedCharacters(t *testing.T) {
+	const allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./"
+	for c := range rune(128) {
+		key := "a" + string(c) + "b"
+		if err := ValidateKey(key); (err == nil) != strings.ContainsRune(allowed, c) {
+			t.Errorf("ValidateKey(%q) error = %v", key, err)
+		}
+	}
+	// The server takes a colon as the end of a backend name.
+	if err := ValidateKeyReference("default:report"); err != nil {
+		t.Errorf("ValidateKeyReference() error = %v", err)
+	}
+}
+
 func TestValidateKeyReference(t *testing.T) {
 	tests := []struct {
 		name    string
