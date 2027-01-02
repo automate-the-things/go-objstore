@@ -26,27 +26,12 @@ func load(path string) (*document, error) {
 // They are made on the open file, so the file that is checked is the file that
 // is read.
 func read(path string) (data []byte, err error) {
-	f, err := openNoFollow(path)
+	f, err := openChecked(path)
 	if err != nil {
-		if fi, serr := os.Lstat(path); serr == nil && fi.Mode()&fs.ModeSymlink != 0 {
-			return nil, ErrNotRegular
-		}
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case !fi.Mode().IsRegular():
-		return nil, ErrNotRegular
-	case !ownedByProcess(fi):
-		return nil, ErrNotOwner
-	case fi.Mode().Perm()&0o077 != 0:
-		return nil, ErrPermissions
-	}
 	// The size is what was read, not what Stat said: the file may grow.
 	data, err = io.ReadAll(io.LimitReader(f, MaxFileSize+1))
 	if err != nil {
@@ -56,6 +41,37 @@ func read(path string) (data []byte, err error) {
 		return nil, ErrTooLarge
 	}
 	return data, nil
+}
+
+// openChecked opens the file at path for reading when it is a regular file
+// that only the process's user has access to. The caller closes it.
+func openChecked(path string) (*os.File, error) {
+	f, err := openNoFollow(path)
+	if err != nil {
+		if fi, serr := os.Lstat(path); serr == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return nil, ErrNotRegular
+		}
+		return nil, err
+	}
+	if err := checkFile(f); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
+func checkFile(f *os.File) error {
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		return err
+	case !fi.Mode().IsRegular():
+		return ErrNotRegular
+	case !ownedByProcess(fi):
+		return ErrNotOwner
+	case fi.Mode().Perm()&0o077 != 0:
+		return ErrPermissions
+	}
+	return nil
 }
 
 // writeNew writes doc to a file that does not exist yet.
