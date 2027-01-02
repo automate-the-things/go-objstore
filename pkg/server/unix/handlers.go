@@ -454,6 +454,24 @@ func (p *policyPrefix) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*string)(p))
 }
 
+// errBadKeepNewest is the answer to a policy request with a bad keep_newest.
+var errBadKeepNewest = errors.New("keep_newest must be a whole number from 0 to 2147483647")
+
+// keepNewestCount is the keep_newest of an add-policy request. It has the range
+// of the gRPC field. encoding/json reads a null into a number as 0, which makes
+// the policy remove backup sets it was to keep, so null is refused.
+type keepNewestCount int32
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (n *keepNewestCount) UnmarshalJSON(data []byte) error {
+	var count *int32
+	if err := json.Unmarshal(data, &count); err != nil || count == nil || *count < 0 {
+		return errBadKeepNewest
+	}
+	*n = keepNewestCount(*count)
+	return nil
+}
+
 // handleAddPolicy handles the add_policy method
 func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 	if err := policyrequest.RefuseBucket(req.Params); err != nil {
@@ -462,10 +480,14 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 
 	var params struct {
 		PolicyParams
-		Prefix policyPrefix `json:"prefix"` // read in place of the embedded field
+		// Read in place of the embedded fields.
+		Prefix     policyPrefix    `json:"prefix"`
+		KeepNewest keepNewestCount `json:"keep_newest"`
 	}
 	if err := json.Unmarshal(req.Params, &params); errors.Is(err, errNullPrefix) {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, errNullPrefix.Error())
+	} else if errors.Is(err, errBadKeepNewest) {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, errBadKeepNewest.Error())
 	} else if err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
 	}
@@ -486,10 +508,11 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 	}
 
 	policy := common.LifecyclePolicy{
-		ID:        params.ID,
-		Prefix:    string(params.Prefix),
-		Action:    params.Action,
-		Retention: retention,
+		ID:         params.ID,
+		Prefix:     string(params.Prefix),
+		Action:     params.Action,
+		Retention:  retention,
+		KeepNewest: int(params.KeepNewest),
 	}
 
 	if err := objstore.AddPolicy(h.backend, policy); err != nil {
@@ -543,6 +566,7 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 			AfterDays:        int(p.Retention.Hours() / 24),
 			RetentionSeconds: int64(p.Retention / time.Second),
 			ProviderOnly:     providerrule.Marked(&p),
+			KeepNewest:       p.KeepNewest,
 		})
 	}
 

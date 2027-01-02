@@ -846,6 +846,9 @@ func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 		if providerrule.Marked(&policy) {
 			policyResults[i]["provider_only"] = true
 		}
+		if policy.KeepNewest != 0 {
+			policyResults[i]["keep_newest"] = policy.KeepNewest
+		}
 	}
 
 	response := map[string]any{
@@ -875,6 +878,24 @@ func (p *policyPrefix) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*string)(p))
 }
 
+// errBadKeepNewest is the answer to a policy request with a bad keep_newest.
+var errBadKeepNewest = errors.New("keep_newest must be a whole number from 0 to 2147483647")
+
+// keepNewestCount is the keep_newest of an add-policy request. It has the range
+// of the gRPC field. encoding/json reads a null into a number as 0, which makes
+// the policy remove backup sets it was to keep, so null is refused.
+type keepNewestCount int32
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (n *keepNewestCount) UnmarshalJSON(data []byte) error {
+	var count *int32
+	if err := json.Unmarshal(data, &count); err != nil || count == nil || *count < 0 {
+		return errBadKeepNewest
+	}
+	*n = keepNewestCount(*count)
+	return nil
+}
+
 // handleAddPolicy handles POST requests to add a lifecycle policy.
 func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
@@ -894,10 +915,14 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 		DestinationType     string            `json:"destination_type,omitempty"`
 		DestinationSettings map[string]string `json:"destination_settings,omitempty"`
 		ProviderOnly        bool              `json:"provider_only,omitempty"`
+		KeepNewest          keepNewestCount   `json:"keep_newest,omitempty"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); errors.Is(err, errNullPrefix) {
 		http.Error(w, errNullPrefix.Error(), http.StatusBadRequest)
+		return
+	} else if errors.Is(err, errBadKeepNewest) {
+		http.Error(w, errBadKeepNewest.Error(), http.StatusBadRequest)
 		return
 	} else if err != nil {
 		http.Error(w, common.SanitizeErrorMessage(err), http.StatusBadRequest)
@@ -932,10 +957,11 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
-		ID:        req.ID,
-		Prefix:    string(req.Prefix),
-		Retention: retention,
-		Action:    req.Action,
+		ID:         req.ID,
+		Prefix:     string(req.Prefix),
+		Retention:  retention,
+		Action:     req.Action,
+		KeepNewest: int(req.KeepNewest),
 	}
 
 	// Create archiver if action is "archive"

@@ -113,7 +113,9 @@ type ArchiveParams struct {
 // precedence over AfterDays in requests, and responses always populate it
 // (exact) alongside AfterDays (rounded down to whole days) for backward
 // compatibility. ProviderOnly is set in responses on a policy that does not
-// state its rule in full; add_policy refuses a request with it set.
+// state its rule in full; add_policy refuses a request with it set. KeepNewest
+// is the number of newest complete backup sets the policy keeps at any age; zero
+// means not set, and responses leave it out.
 type PolicyParams struct {
 	ID               string `json:"id"`
 	Prefix           string `json:"prefix"`
@@ -121,6 +123,7 @@ type PolicyParams struct {
 	AfterDays        int    `json:"after_days"`
 	RetentionSeconds int64  `json:"retention_seconds,omitempty"`
 	ProviderOnly     bool   `json:"provider_only,omitempty"`
+	KeepNewest       int    `json:"keep_newest,omitempty"`
 }
 
 // RemovePolicyParams represents parameters for remove_policy
