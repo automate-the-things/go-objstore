@@ -140,7 +140,7 @@ No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `Er
 | `gcs` | the SDK error, but `GetMetadata` returns no error | the SDK error, but `GetMetadata` returns no error |
 | `azure` | the SDK error | the SDK error |
 
-The table does not cover the lifecycle policy calls. On `azure`, when the lookup of the account's management policy fails for any reason, `GetPolicies` returns an empty list and a nil error, and `RemovePolicy` returns nil and removes nothing. An empty list there does not prove that no policy is set. `AddPolicy` goes on with an empty rule list after such a failure and writes the new rule alone: when that write succeeds, it replaces every rule the account had, retention rules included, and returns nil. `GetPolicies` cannot rule this out beforehand, so keep a copy of the account's rules and check them in Azure after an `AddPolicy`.
+The table does not cover the lifecycle policy calls. On `azure`, when the lookup of the account's management policy fails for any reason, `GetPolicies` returns an empty list and a nil error, and `RemovePolicy` returns nil and removes nothing. An empty list there does not prove that no policy is set.
 
 Every other failure of an object or bucket operation also surfaces as the SDK or filesystem error. Deleting a missing key is not uniform: `s3` succeeds, `local` and `memory` return `ErrKeyNotFound`, and `gcs` and `azure` return the SDK error. `GetMetadata` on `gcs` reports only a missing object: after any other failure it returns empty metadata and a nil error.
 

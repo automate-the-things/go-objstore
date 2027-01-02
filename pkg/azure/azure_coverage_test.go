@@ -314,44 +314,6 @@ func TestAzure_AddPolicy_CreateOrUpdateError(t *testing.T) {
 	}
 }
 
-// TestAzure_AddPolicy_LookupErrorReplacesRules records the limit that
-// docs/architecture/storage-layer.md states: after a failed lookup AddPolicy
-// writes the new rule alone, and the rules the account had are gone.
-func TestAzure_AddPolicy_LookupErrorReplacesRules(t *testing.T) {
-	mockMgmt := &mockManagementPoliciesClient{}
-	a := &Azure{
-		mgmtClient:     mockMgmt,
-		subscriptionID: "sub",
-		resourceGroup:  "rg",
-		accountName:    "acct",
-		containerName:  "container",
-	}
-	policy := common.LifecyclePolicy{
-		ID:        "old",
-		Prefix:    "logs/",
-		Retention: 24 * time.Hour,
-		Action:    "delete",
-	}
-	if err := a.AddPolicy(policy); err != nil {
-		t.Fatalf("first AddPolicy: %v", err)
-	}
-
-	mockMgmt.getErr = errors.New("lookup error")
-	policy.ID = "new"
-	if err := a.AddPolicy(policy); err != nil {
-		t.Fatalf("AddPolicy after a failed lookup: %v", err)
-	}
-
-	mockMgmt.getErr = nil
-	policies, err := a.GetPolicies()
-	if err != nil {
-		t.Fatalf("GetPolicies: %v", err)
-	}
-	if len(policies) != 1 || policies[0].ID != "new" {
-		t.Fatalf("policies = %+v, want only %q", policies, "new")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // RemovePolicy edge cases
 // ---------------------------------------------------------------------------

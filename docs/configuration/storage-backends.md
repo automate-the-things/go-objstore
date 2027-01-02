@@ -196,7 +196,7 @@ archiver, err := factory.NewArchiver("azurearchive", map[string]string{
 
 ### Important Notes
 - `Put` sets no access tier: a blob is stored in the default tier of the account and billed at its rate. "Archive-only" means that the factory refuses the backend as primary storage, not that the blobs are archived
-- To move the blobs to the Archive tier, add a tiering rule to the storage account, in Azure or with `AddPolicy` and the action `archive` on an `azure` backend for the same container
+- To move the blobs to the Archive tier, add a tiering rule to the storage account in Azure
 - Only a blob that such a rule has moved needs rehydration (hours) before it is read and is subject to the 180-day minimum storage duration
 - Use as lifecycle policy destination only
 
