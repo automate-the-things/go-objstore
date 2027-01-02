@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
-	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 )
 
 // lowerPageSize makes the local pass list n objects a page during the test.
@@ -124,7 +124,7 @@ func TestApplyLocalPolicies_ListingStalled(t *testing.T) {
 				return nil
 			}
 			err := store.command().applyPolicies([]common.LifecyclePolicy{deletePolicy("expire", "")})
-			if !errors.Is(err, objstore.ErrListingStalled) {
+			if !errors.Is(err, lifecycle.ErrListingStalled) {
 				t.Errorf("error = %v, want ErrListingStalled", err)
 			}
 			if got := store.keys(); !slices.Equal(got, tt.left) {

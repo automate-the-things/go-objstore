@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
@@ -155,7 +156,7 @@ func TestApplyPolicies_StalledListingKeepsCounts(t *testing.T) {
 	fillPaged(t, inner)
 	store := &pagedStore{Storage: inner, stallAt: 3}
 	result, err := pagedPass(t, store)
-	if !errors.Is(err, ErrListingStalled) {
+	if !errors.Is(err, lifecycle.ErrListingStalled) {
 		t.Fatalf("error = %v, want ErrListingStalled", err)
 	}
 	if result == nil || result.ObjectsProcessed != 1 {
