@@ -54,6 +54,10 @@ type BlobProperties struct {
 type BlobAPI interface {
 	UploadFromReader(ctx context.Context, r io.Reader) error
 	NewReader(ctx context.Context) (io.ReadCloser, error)
+	// NewRangeReader reads count bytes from offset on, on the condition that
+	// the blob still has the ETag ifMatch. When it has not, the error carries
+	// the service code ConditionNotMet.
+	NewRangeReader(ctx context.Context, offset, count int64, ifMatch string) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	GetProperties(ctx context.Context) (*BlobProperties, error)
 	SetMetadata(ctx context.Context, metadata map[string]string) error
@@ -91,6 +95,23 @@ var (
 			return nil, err
 		}
 		return resp.Body(azblob.RetryReaderOptions{}), nil
+	}
+	azureDownloadRangeFn = func(ctx context.Context, b azblob.BlockBlobURL, offset, count int64, ifMatch string) (io.ReadCloser, error) {
+		resp, err := b.Download(ctx, offset, count, azblob.BlobAccessConditions{
+			ModifiedAccessConditions: azblob.ModifiedAccessConditions{IfMatch: azblob.ETag(ifMatch)},
+		}, false, azblob.ClientProvidedKeyOptions{})
+		if err != nil {
+			return nil, err
+		}
+		body := resp.Body(azblob.RetryReaderOptions{})
+		// The HTTP client decompresses the answer for a blob with the content
+		// encoding gzip. A part of a gzip stream cannot be decompressed, and
+		// the range counts the stored bytes.
+		if resp.Response().Uncompressed {
+			_ = body.Close()
+			return nil, fmt.Errorf("%w: ranged read of a gzip-encoded blob", common.ErrNotSupported)
+		}
+		return body, nil
 	}
 	azureDeleteFn = func(ctx context.Context, b azblob.BlockBlobURL) error {
 		_, err := b.Delete(ctx, azblob.DeleteSnapshotsOptionNone, azblob.BlobAccessConditions{})
@@ -155,6 +176,9 @@ func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader) error {
 }
 func (b blobWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return azureDownloadFn(ctx, b.BlockBlobURL)
+}
+func (b blobWrapper) NewRangeReader(ctx context.Context, offset, count int64, ifMatch string) (io.ReadCloser, error) {
+	return azureDownloadRangeFn(ctx, b.BlockBlobURL, offset, count, ifMatch)
 }
 func (b blobWrapper) Delete(ctx context.Context) error {
 	return azureDeleteFn(ctx, b.BlockBlobURL)

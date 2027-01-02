@@ -81,6 +81,10 @@ func (m *mockBlob) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(nil), nil
 }
 
+func (m *mockBlob) NewRangeReader(ctx context.Context, offset, count int64, ifMatch string) (io.ReadCloser, error) {
+	return m.NewReader(ctx)
+}
+
 func (m *mockBlob) Delete(ctx context.Context) error {
 	if m.deleteFn != nil {
 		return m.deleteFn(ctx)

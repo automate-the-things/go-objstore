@@ -62,6 +62,13 @@ func (m *memBlob) NewReader(_ context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(m.data)), nil
 }
 
+func (m *memBlob) NewRangeReader(_ context.Context, offset, count int64, _ string) (io.ReadCloser, error) {
+	if m.rdErr != nil {
+		return nil, m.rdErr
+	}
+	return io.NopCloser(io.NewSectionReader(bytes.NewReader(m.data), offset, count)), nil
+}
+
 func (m *memBlob) Delete(_ context.Context) error {
 	if m.delErr != nil {
 		return m.delErr

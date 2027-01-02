@@ -60,6 +60,9 @@ type svcObject struct {
 	metadata map[string]string
 }
 
+// etag is the ETag the service reports for the object.
+func (o *svcObject) etag() string { return fmt.Sprintf("%x", len(o.data)) }
+
 type svcBlock struct {
 	id   string
 	data []byte
@@ -263,6 +266,25 @@ func (b *svcBlob) NewReader(_ context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
+func (b *svcBlob) NewRangeReader(_ context.Context, offset, count int64, ifMatch string) (io.ReadCloser, error) {
+	var data []byte
+	err := b.locked("readRange", func(bk *svcBucket) error {
+		o, ok := bk.objects[b.name]
+		switch {
+		case !ok:
+			return &svcError{azblob.ServiceCodeBlobNotFound}
+		case o.etag() != ifMatch:
+			return &svcError{azblob.ServiceCodeConditionNotMet}
+		}
+		data = append([]byte(nil), o.data[offset:offset+count]...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
 func (b *svcBlob) Delete(_ context.Context) error {
 	return b.locked("delete", func(bk *svcBucket) error {
 		if _, ok := bk.objects[b.name]; !ok {
@@ -285,7 +307,7 @@ func (b *svcBlob) GetProperties(_ context.Context) (*BlobProperties, error) {
 			ContentType:     o.headers.ContentType,
 			ContentEncoding: o.headers.ContentEncoding,
 			LastModified:    o.modified,
-			ETag:            fmt.Sprintf("%x", len(o.data)),
+			ETag:            o.etag(),
 			Metadata:        o.metadata,
 		}
 		return nil
