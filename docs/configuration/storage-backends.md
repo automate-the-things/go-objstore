@@ -63,7 +63,7 @@ No required settings and no credentials. The contents are lost when the process 
 
 ### Required Settings
 - `bucket` - S3 bucket name. Without it `Configure` returns `common.ErrBucketNotSet`.
-- `region` - AWS region, for example `us-east-1`. `Configure` does not check it: without it the SDK takes the region from its environment (`AWS_REGION`), and requests fail when there is none.
+- `region` - AWS region, for example `us-east-1`. `Configure` does not check it: without it the SDK takes the region from its environment (`AWS_REGION`), and requests fail when there is none. Creating a bucket outside `us-east-1` needs this setting: `CreateBucket` sends only the configured `region` as the location of the bucket, never the region from the environment.
 
 ### Optional Settings
 - `endpoint` - Custom endpoint URL, for an S3-compatible service
