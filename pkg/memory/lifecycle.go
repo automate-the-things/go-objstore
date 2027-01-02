@@ -16,11 +16,14 @@ package memory
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/keepnewest"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -51,13 +54,17 @@ func NewLifecycleManager() *LifecycleManager {
 	}
 }
 
-// AddPolicy adds a new lifecycle policy.
+// AddPolicy adds a new lifecycle policy. It refuses a KeepNewest that
+// common.ValidateKeepNewest refuses beside the policies held.
 func (lm *LifecycleManager) AddPolicy(policy common.LifecyclePolicy) error {
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
+	if err := common.ValidateKeepNewest(policy, slices.Collect(maps.Values(lm.policies))); err != nil {
+		return err
+	}
 	lm.policies[policy.ID] = policy
 	lm.adds++
 	lm.revisions[policy.ID] = lm.adds
@@ -210,7 +217,9 @@ func (lm *LifecycleManager) Run(storage *Memory) {
 	}
 }
 
-// Process runs a single pass applying lifecycle policies to the storage.
+// Process runs a single pass applying lifecycle policies to the storage. A policy
+// that sets KeepNewest removes whole backup sets only, and the other policies
+// leave the objects of those sets alone.
 func (lm *LifecycleManager) Process(storage *Memory) {
 	lm.mutex.RLock()
 	policies := make([]common.LifecyclePolicy, 0, len(lm.policies))
@@ -219,12 +228,18 @@ func (lm *LifecycleManager) Process(storage *Memory) {
 	}
 	lm.mutex.RUnlock()
 
-	for _, policy := range common.EnforceablePolicies(context.Background(), policies) {
+	held := lifecycle.KeepNewestRules(policies)
+	enforced := common.EnforceablePolicies(context.Background(), policies)
+	storage.removeExpiredSets(lifecycle.KeepNewestRules(enforced))
+	for _, policy := range enforced {
+		if policy.KeepNewest > 0 {
+			continue
+		}
 		// Get all keys matching the prefix
 		storage.mu.RLock()
 		var keysToProcess []string
 		for key, obj := range storage.objects {
-			if strings.HasPrefix(key, policy.Prefix) {
+			if strings.HasPrefix(key, policy.Prefix) && !keepnewest.Holds(held, key) {
 				if time.Since(obj.metadata.LastModified) > policy.Retention {
 					keysToProcess = append(keysToProcess, key)
 				}
@@ -242,6 +257,25 @@ func (lm *LifecycleManager) Process(storage *Memory) {
 					_ = storage.Archive(key, policy.Destination)
 				}
 			}
+		}
+	}
+}
+
+// removeExpiredSets removes the backup sets that rules expire. No write comes
+// between the selection and the removal.
+func (m *Memory) removeExpiredSets(rules []keepnewest.Rule) {
+	if len(rules) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries := make([]keepnewest.Entry, 0, len(m.objects))
+	for key, obj := range m.objects {
+		entries = append(entries, keepnewest.Entry{Key: key, Modified: obj.metadata.LastModified})
+	}
+	for _, set := range lifecycle.ExpiredSets(context.Background(), entries, rules, time.Now()) {
+		for _, object := range set.Objects {
+			delete(m.objects, object.Key)
 		}
 	}
 }

@@ -582,6 +582,10 @@ func AddPolicy(backendName string, policy common.LifecyclePolicy) error {
 		}
 	}
 
+	if err := common.ValidateKeepNewest(policy, nil); err != nil {
+		return err
+	}
+
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
