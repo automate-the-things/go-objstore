@@ -505,14 +505,21 @@ func isComparable(named *types.Named) bool {
 	return err == nil && types.Comparable(instance)
 }
 
+// kindUnexportedMethod is the kind of a method without which a type that the package
+// gives for embedding no longer satisfies the interface.
+const kindUnexportedMethod = requiredPrefix + "unexported-method"
+
 // addInterface lists an interface that the package pkg declares.
 func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 	if !i.IsMethodSet() {
 		s.add(symbol, "constraint%s %s", params, s.typeText(i))
 		return
 	}
-	// A type outside the package cannot implement an interface that has an
-	// unexported method, so a new method breaks nobody.
+	// A type outside the package can have an unexported method of the interface only from
+	// an embedded type of the package. Such a type is there to be embedded, as
+	// UnimplementedObjectStoreServer is, and gets each new exported method with the
+	// interface, so that one counts as compatible. A new unexported method does not: an
+	// embedded type that had all of them, as UnsafeObjectStoreServer, can lack it.
 	kind, methodKind := kindInterface, kindInterfaceMethod
 	for m := range i.Methods() {
 		if !m.Exported() {
@@ -523,7 +530,10 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 	for m := range i.Methods() {
 		if m.Exported() {
 			s.add(symbol+"."+m.Name(), "%s %s", methodKind, s.typeText(m.Type()))
+			continue
 		}
+		// Unexported methods of two packages are different ones, also with one name.
+		s.add(symbol+"."+m.Name(), "%s %s of %s", kindUnexportedMethod, s.typeText(m.Type()), m.Pkg().Path())
 	}
 }
 

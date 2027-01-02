@@ -393,6 +393,7 @@ github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.RemovePolicy seale
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.RemoveReplicationPolicy sealed-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse, error)
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.TriggerReplication sealed-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest) (*github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse, error)
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.UpdateMetadata sealed-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest) (*github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.mustEmbedUnimplementedObjectStoreServer required-unexported-method func() of github.com/jeremyhahn/go-objstore/api/proto
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_AddPolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/AddPolicy"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_AddReplicationPolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/AddReplicationPolicy"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_ApplyPolicies_FullMethodName const untyped string = "/objstore.v1.ObjectStore/ApplyPolicies"
@@ -674,6 +675,7 @@ github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.Remov
 github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.TriggerReplication method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest) (*github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse, error)
 github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.UpdateMetadata method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest) (*github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse, error)
 github.com/jeremyhahn/go-objstore/api/proto.UnsafeObjectStoreServer sealed-interface
+github.com/jeremyhahn/go-objstore/api/proto.UnsafeObjectStoreServer.mustEmbedUnimplementedObjectStoreServer required-unexported-method func() of github.com/jeremyhahn/go-objstore/api/proto
 github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest struct
 github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.Descriptor pointer-method func() ([]uint8, []int)
 github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.GetKey pointer-method func() string
@@ -695,6 +697,7 @@ github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Reset pointer
 github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.String pointer-method func() string
 github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Success field bool "protobuf:\"varint,1,opt,name=success,proto3\" json:\"success,omitempty\""
 github.com/jeremyhahn/go-objstore/api/proto.isPutStreamRequest_Payload sealed-interface
+github.com/jeremyhahn/go-objstore/api/proto.isPutStreamRequest_Payload.isPutStreamRequest_Payload required-unexported-method func() of github.com/jeremyhahn/go-objstore/api/proto
 github.com/jeremyhahn/go-objstore/api/sdks/go package objstore
 github.com/jeremyhahn/go-objstore/api/sdks/go runtime go >=1.27.4
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult comparable
