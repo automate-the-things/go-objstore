@@ -1279,7 +1279,9 @@ func (l *Local) makeArchiveID(root *os.Root) (string, error) {
 //
 // whileAllowed gets the removal, after the copy, and makes it if the policy is
 // still held; see whileHeld. Its error is returned and the object stays. So it
-// does when the copy is not outside the store at that moment, see checkCopies.
+// does when the copy that was read back is not at the destination at that moment,
+// or not outside the store, see copyFiles. The writers of the copy's name wait
+// from before that check until the source is removed.
 func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Time, destination common.Archiver, whileAllowed func(remove func() error) error) error {
 	readBack, err := l.archiveReadBackOf(destination)
 	if err != nil {
@@ -1306,13 +1308,23 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 		l.afterArchiveOpen(key)
 	}
 
-	places, err := l.archiveCopy(ctx, key, name, file, metadata, destination, readBack)
+	copies := &copyFiles{}
+	defer copies.close()
+	err = l.archiveCopy(context.WithValue(ctx, copyFilesKey{}, copies), key, name, file, metadata, destination, readBack)
 	if err != nil {
 		return err
 	}
 	return l.removeRevision(ctx, key, judged, file, func(remove func() error) error {
+		if err := copies.check(l, key); err != nil {
+			return err
+		}
+		unlock, err := copies.lock(ctx, key)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		return whileAllowed(func() error {
-			if err := l.checkCopies(key, places); err != nil {
+			if err := copies.check(l, key); err != nil {
 				return err
 			}
 			return remove()
@@ -1562,77 +1574,298 @@ func (e *refusedCopyError) Unwrap() error { return e.err }
 // one after the other. The copy that comes second gets the name nameByDigest
 // tells, and the first one stays as it is. A copy that is there already is not
 // made again. The key of the copy is kept too, see keepKey.
-func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) ([]copyPlace, error) {
+func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	second := nameByDigest(name[:archiveIDLength], key)
 	if second == name || !hasOnlySecond(destination, name, second) {
-		places, err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
+		err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
 		var refused *refusedCopyError
 		if err == nil {
-			return l.keepCopy(ctx, key, name, metadata, destination, readBack, places)
+			return l.keepKey(ctx, key, name, metadata, destination, readBack)
 		}
 		if second == name || !errors.As(err, &refused) || !nameTaken(ctx, name, destination, refused.cause) {
-			return nil, err
-		}
-	}
-	var places []copyPlace
-	there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack)
-	if err == nil && !there {
-		places, err = l.copyApart(ctx, key, second, file, metadata, destination, readBack)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return l.keepCopy(ctx, key, second, metadata, destination, readBack, places)
-}
-
-// copyPlace is where a directory store has a copy, or the record of its key.
-type copyPlace struct {
-	store *Local
-	name  string
-	// readBack is set when the archive read the object under this name. What a
-	// wrapper that does not tell its store does with the name is not known.
-	readBack bool
-}
-
-// keepCopy is keepKey for the copy under name, and returns the places that
-// checkCopies looks at before the source is removed: for a destination that is
-// known to be a directory store the copy and the record of its key, for any
-// other those where a directory store reported the copy.
-func (l *Local) keepCopy(ctx context.Context, key, name string, source *common.Metadata, destination common.Archiver, readBack archiveReadBack, reported []copyPlace) ([]copyPlace, error) {
-	if err := l.keepKey(ctx, key, name, source, destination, readBack); err != nil {
-		return nil, err
-	}
-	store := localStoreOf(destination)
-	if store == nil {
-		return reported, nil
-	}
-	places := []copyPlace{{store: store, name: name, readBack: true}}
-	if _, tellsKey := copyMetadata(key, name, source, destination); !tellsKey {
-		places = append(places, copyPlace{store: store, name: keyRecordName(name[:archiveIDLength], key), readBack: true})
-	}
-	return places, nil
-}
-
-// checkCopies is called right before key is removed, when its copies were read
-// back. A directory of the destination can have been moved since copyLanded
-// looked. The error is errCopyInStore when a copy is in this store now, and wraps
-// errArchiveNotVerified when it is not under its name any more.
-func (l *Local) checkCopies(key string, places []copyPlace) error {
-	for _, place := range places {
-		if place.readBack {
-			there, err := place.store.hasObject(place.name)
-			if err != nil {
-				return fmt.Errorf("%w: %s: looking for the copy: %v", errArchiveNotVerified, key, err)
-			}
-			if !there {
-				return fmt.Errorf("%w: %s: the copy is gone", errArchiveNotVerified, key)
-			}
-		}
-		if err := place.store.checkStoredCopy(l, place.name); err != nil {
 			return err
 		}
 	}
+	there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack)
+	if err == nil && !there {
+		err = l.copyApart(ctx, key, second, file, metadata, destination, readBack)
+	}
+	if err != nil {
+		return err
+	}
+	return l.keepKey(ctx, key, second, metadata, destination, readBack)
+}
+
+// copyPlace is an object of a directory store that an archive wrote or read
+// back: the copy, or the record of its key. Its files are open, so their inodes
+// cannot pass to other files and os.SameFile is exact. A file that is nil was
+// not there. They are opened before the object is read. Writers publish by
+// rename, so what was read since is these files if the name still leads to them.
+type copyPlace struct {
+	store         *Local
+	name          string
+	data, sidecar *os.File
+}
+
+// openCopyPlace opens the files store has under name.
+func openCopyPlace(store *Local, name string) (*copyPlace, error) {
+	root, err := store.fsRoot()
+	if err != nil {
+		return nil, err
+	}
+	place := &copyPlace{store: store, name: name}
+	for path, file := range map[string]**os.File{
+		rootName(name):                  &place.data,
+		rootName(name) + metadataSuffix: &place.sidecar,
+	} {
+		*file, err = root.Open(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			place.close()
+			return nil, err
+		}
+	}
+	return place, nil
+}
+
+func (p *copyPlace) close() {
+	for _, file := range []*os.File{p.data, p.sidecar} {
+		if file != nil {
+			_ = file.Close()
+		}
+	}
+}
+
+// unchanged reports whether the name still leads to the files of p.
+func (p *copyPlace) unchanged() (bool, error) {
+	root, err := p.store.fsRoot()
+	if err != nil {
+		return false, err
+	}
+	if p.data == nil {
+		return false, nil
+	}
+	same, err := isNamedFile(root, rootName(p.name), p.data)
+	if err != nil || !same {
+		return false, err
+	}
+	sidecar := rootName(p.name) + metadataSuffix
+	if p.sidecar != nil {
+		return isNamedFile(root, sidecar, p.sidecar)
+	}
+	_, err = root.Stat(sidecar)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
+}
+
+// copyFiles are the objects in directory stores that one archive made and read
+// back. The context of the archive carries it, so a store also adds to it behind
+// a wrapper that does not tell what it wraps.
+type copyFiles struct {
+	mu sync.Mutex
+	// read has the objects that were read back, each as the last read found it.
+	read []*copyPlace
+	// landed has the copies that a store wrote.
+	landed []*copyPlace
+	// err is why the files of an object could not be opened.
+	err error
+}
+
+type copyFilesKey struct{}
+
+// copyFilesOf returns what ctx carries, or nil, which keeps nothing.
+func copyFilesOf(ctx context.Context) *copyFiles {
+	files, _ := ctx.Value(copyFilesKey{}).(*copyFiles)
+	return files
+}
+
+// keepRead is called before store reads the object under name.
+func (c *copyFiles) keepRead(store *Local, name string) {
+	if c != nil {
+		c.keep(&c.read, store, name)
+	}
+}
+
+// keepLanded is called after store wrote the copy under name.
+func (c *copyFiles) keepLanded(store *Local, name string) {
+	if c != nil {
+		c.keep(&c.landed, store, name)
+	}
+}
+
+// keep puts the object into places, for the one of that name that is there.
+func (c *copyFiles) keep(places *[]*copyPlace, store *Local, name string) {
+	place, err := openCopyPlace(store, name)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		c.err = errors.Join(c.err, err)
+		return
+	}
+	dropPlace(places, store, name)
+	*places = append(*places, place)
+}
+
+// dropRead is called when store could not open the object under name. What a
+// wrapper reads next is what counts.
+func (c *copyFiles) dropRead(store *Local, name string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dropPlace(&c.read, store, name)
+}
+
+// dropPlace closes and removes the object of store under name.
+func dropPlace(places *[]*copyPlace, store *Local, name string) {
+	*places = slices.DeleteFunc(*places, func(p *copyPlace) bool {
+		dropped := p.store == store && p.name == name
+		if dropped {
+			p.close()
+		}
+		return dropped
+	})
+}
+
+// all returns the places kept so far.
+func (c *copyFiles) all() (read, landed []*copyPlace, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.read), slices.Clone(c.landed), c.err
+}
+
+func (c *copyFiles) close() {
+	read, landed, _ := c.all()
+	for _, place := range append(read, landed...) {
+		place.close()
+	}
+}
+
+// check is called right before key is removed from source, when its copies were
+// read back. The error wraps errArchiveNotVerified when a name does not lead to
+// the files that were read any more, and is errCopyInStore when a directory of
+// the destination was moved since copyLanded looked, and a copy is in source now.
+//
+// A wrapper may give a copy another name after a store wrote it. The name it had
+// may be free then, if the copy was read from a store under another one.
+func (c *copyFiles) check(source *Local, key string) error {
+	read, landed, err := c.all()
+	if err != nil {
+		return fmt.Errorf("%w: %s: opening the copy: %v", errArchiveNotVerified, key, err)
+	}
+	for i, place := range append(read, landed...) {
+		there, err := place.store.hasObject(place.name)
+		if err != nil {
+			return fmt.Errorf("%w: %s: looking for the copy: %v", errArchiveNotVerified, key, err)
+		}
+		if !there && i >= len(read) && len(read) > 0 {
+			continue
+		}
+		if !there {
+			return fmt.Errorf("%w: %s: the copy is gone", errArchiveNotVerified, key)
+		}
+		if err := place.store.checkStoredCopy(source, place.name); err != nil {
+			return err
+		}
+		same, err := place.unchanged()
+		if err != nil {
+			return fmt.Errorf("%w: %s: looking for the copy: %v", errArchiveNotVerified, key, err)
+		}
+		if !same {
+			return fmt.Errorf("%w: %s: the copy was replaced", errArchiveNotVerified, key)
+		}
+	}
 	return nil
+}
+
+// copyLockWait bounds the wait of lock. The caller keeps the writers of its own
+// store waiting meanwhile, so it is much shorter than storeLockWait.
+var copyLockWait = time.Second
+
+// lock keeps every process from replacing or deleting the objects, until release
+// is called. It takes the locks of lockToPublish in the stores that have them,
+// once for each directory, while the caller has the store lock of the source. Of
+// two stores that archive into each other each can have the lock the other waits
+// for. The wait ends after copyLockWait with an error that wraps
+// errArchiveNotVerified, and the source stays for the next pass.
+//
+// Where the platform has no lock nothing is locked, and check alone tells whether
+// an object was replaced. No object is archived from a store there.
+func (c *copyFiles) lock(ctx context.Context, key string) (release func(), err error) {
+	read, landed, _ := c.all()
+	var releases []func()
+	unlock := func() {
+		for _, r := range slices.Backward(releases) {
+			r()
+		}
+	}
+	waiting, cancel := context.WithTimeout(ctx, copyLockWait)
+	defer cancel()
+	defer func() {
+		if err == nil {
+			return
+		}
+		unlock()
+		if ended := ctx.Err(); ended != nil {
+			err = ended
+			return
+		}
+		// The cause is in the message only, see copyError.
+		err = fmt.Errorf("%w: %s: taking the locks of the destination: %v", errArchiveNotVerified, key, err)
+	}()
+
+	places := append(read, landed...)
+	for len(places) > 0 {
+		store := places[0].store
+		root, err := store.fsRoot()
+		if err != nil {
+			return nil, err
+		}
+		own, err := root.Stat(".")
+		if err != nil {
+			return nil, err
+		}
+		var names []string
+		var others []*copyPlace
+		for _, place := range places {
+			if place.store != store {
+				placeRoot, err := place.store.fsRoot()
+				if err != nil {
+					return nil, err
+				}
+				dir, err := placeRoot.Stat(".")
+				if err != nil {
+					return nil, err
+				}
+				if !os.SameFile(own, dir) {
+					others = append(others, place)
+					continue
+				}
+			}
+			names = append(names, publishLocksFor(root, place.name)...)
+		}
+		places = others
+
+		releaseStore, err := lockStoreFile(store, waiting, false)
+		if errors.Is(err, common.ErrNotSupported) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		releases = append(releases, releaseStore)
+		slices.Sort(names)
+		for _, name := range slices.Compact(names) {
+			releaseName, err := lockFileBelow(waiting, root, name, true, time.Now().Add(copyLockWait), errPublishBusy)
+			if err != nil {
+				return nil, err
+			}
+			releases = append(releases, releaseName)
+		}
+	}
+	return unlock, nil
 }
 
 // hasOnlySecond reports whether destination is a local store that has a copy
@@ -1762,7 +1995,8 @@ type archiveOrigin struct {
 	mu      sync.Mutex
 	refused error
 	stored  bool
-	places  []copyPlace
+	// files gets the copy when a store has written it.
+	files *copyFiles
 }
 
 type archiveOriginKey struct{}
@@ -1770,7 +2004,7 @@ type archiveOriginKey struct{}
 // newArchiveOrigin returns the origin of a copy that gets name, and a context
 // that carries it.
 func (l *Local) newArchiveOrigin(ctx context.Context, name string) (*archiveOrigin, context.Context) {
-	origin := &archiveOrigin{source: l, name: name}
+	origin := &archiveOrigin{source: l, name: name, files: copyFilesOf(ctx)}
 	return origin, context.WithValue(ctx, archiveOriginKey{}, origin)
 }
 
@@ -1827,7 +2061,8 @@ func (l *Local) copyLanded(origin *archiveOrigin, key string) error {
 		origin.refuse(err)
 		return err
 	}
-	origin.landed(copyPlace{store: l, name: key})
+	origin.files.keepLanded(l, key)
+	origin.landed()
 	return nil
 }
 
@@ -1838,22 +2073,14 @@ func (o *archiveOrigin) refuse(err error) {
 	o.refused = err
 }
 
-// landed records that a store in another directory has the copy, and where.
-func (o *archiveOrigin) landed(places ...copyPlace) {
+// landed records that a store in another directory has the copy.
+func (o *archiveOrigin) landed() {
 	if o == nil {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.stored = true
-	o.places = append(o.places, places...)
-}
-
-// reported returns the places that landed got.
-func (o *archiveOrigin) reported() []copyPlace {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return slices.Clone(o.places)
 }
 
 // result returns the error of a store that refused the copy, and whether a store
@@ -1896,27 +2123,27 @@ func isApart(destination common.Archiver) bool {
 // no other store reported that it took the copy. That the copy is not found in
 // this store shows nothing, since a wrapper may change its name and its content.
 // The copy stays where it is. The source may be removed only after nil, and when
-// the places returned pass checkCopies.
-func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) ([]copyPlace, error) {
+// the copyFiles of ctx pass their check.
+func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	apart := isApart(destination)
 	if !apart {
 		if _, err := l.knownApart(ctx, key, name, readBack); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	origin, copying := l.newArchiveOrigin(ctx, name)
 	err := l.copyRevision(copying, key, name, file, metadata, destination, readBack)
 	stored, refused := origin.result()
 	if refused != nil {
-		return nil, refused
+		return refused
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !apart && !stored {
-		return nil, fmt.Errorf("%w: %s: %T", errArchiveUnknown, key, destination)
+		return fmt.Errorf("%w: %s: %T", errArchiveUnknown, key, destination)
 	}
-	return origin.reported(), nil
+	return nil
 }
 
 // knownApart is called before a copy of key is written under name. It reports
@@ -2140,6 +2367,10 @@ func copyError(key string, err error) error {
 
 // readCopy writes what the destination stored under name to w, to the end.
 func readCopy(ctx context.Context, name string, readBack archiveReadBack, w io.Writer) error {
+	if store := localStoreOf(readBack); store != nil {
+		// It may not hand on ctx, see Local.GetWithContext.
+		copyFilesOf(ctx).keepRead(store, name)
+	}
 	stored, err := readBack.GetWithContext(ctx, name)
 	if err != nil {
 		return err
