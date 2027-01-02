@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -59,10 +60,13 @@ func (k ringKey) Decrypt(ctx context.Context, r io.Reader) (io.ReadCloser, error
 	return k.Encrypt(ctx, r)
 }
 
-// readAll returns the content of an object.
+// readAll returns the content of an object. The deadline ends the retries of an
+// SDK that cannot read the object.
 func readAll(t *testing.T, store common.Storage, key string) string {
 	t.Helper()
-	r, err := store.GetWithContext(t.Context(), key)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	r, err := store.GetWithContext(ctx, key)
 	if err != nil {
 		t.Fatal(err)
 	}
