@@ -45,10 +45,6 @@ var (
 	// ErrInitializationFailed wraps the error from the first Initialize call
 	// when it failed; later calls return the same error.
 	ErrInitializationFailed = errors.New("objstore facade initialization failed")
-
-	// ErrListingStalled is returned by ApplyPolicies when a backend reports
-	// a truncated listing page but gives no new continuation token.
-	ErrListingStalled = lifecycle.ErrListingStalled
 )
 
 // Facade singleton instance
@@ -662,7 +658,7 @@ type PolicyActionError func(key, action string, err error)
 // skipped and logged, and so is an object the listing gives no modification
 // time for.
 //
-// A listing that does not advance returns ErrListingStalled with the result so
+// A listing that does not advance returns an error with the result so
 // far, since the pass has already acted on the earlier pages. The page that
 // shows it is not acted on.
 //

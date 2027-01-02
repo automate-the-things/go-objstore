@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
@@ -250,7 +251,7 @@ func TestApplyPolicies_StalledListing(t *testing.T) {
 				t.Fatal(err)
 			}
 			res, err := ApplyPolicies(context.Background(), "stalled", nil)
-			if !errors.Is(err, ErrListingStalled) {
+			if !errors.Is(err, lifecycle.ErrListingStalled) {
 				t.Fatalf("ApplyPolicies() = %+v, %v; want ErrListingStalled", res, err)
 			}
 		})
