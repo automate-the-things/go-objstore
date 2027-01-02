@@ -280,8 +280,40 @@ func (a *fileSystemAdapter) Rename(src, dst string) error {
 	return a.rename(src, dst)
 }
 
+// policyLocker is the lock of a policyLockFileSystem.
+type policyLocker interface {
+	// LockPolicyFile takes the exclusive lock on the file name, creating it
+	// when needed, and returns the function that releases it. The file stays
+	// in place: removing it would let two holders lock different files.
+	LockPolicyFile(name string) (unlock func(), err error)
+}
+
+// policyContextLocker is the lock of a policyLockFileSystem with a wait that ends
+// with ctx.
+type policyContextLocker interface {
+	LockPolicyFileContext(ctx context.Context, name string) (unlock func(), err error)
+}
+
+// lockingFileSystemAdapter is a fileSystemAdapter for a filesystem with
+// LockPolicyFile.
+type lockingFileSystemAdapter struct {
+	*fileSystemAdapter
+	policyLocker
+}
+
+// contextLockingFileSystemAdapter is a lockingFileSystemAdapter for a filesystem
+// with LockPolicyFileContext too.
+type contextLockingFileSystemAdapter struct {
+	*fileSystemAdapter
+	policyLocker
+	policyContextLocker
+}
+
 // NewFileSystemAdapter creates a FileSystem adapter from any object that has
 // OpenFile, Remove, and Rename methods, where OpenFile returns its file as any.
+// When fs has LockPolicyFile, as a local store's file system does, the adapter has
+// it too, and with it LockPolicyFileContext. So managers over different adapters
+// do not undo each other's changes.
 func NewFileSystemAdapter(fs interface {
 	OpenFile(name string, flag int, perm os.FileMode) (any, error)
 	Remove(name string) error
@@ -291,7 +323,7 @@ func NewFileSystemAdapter(fs interface {
 	if r, ok := fs.(replacesInPlace); ok {
 		inPlace = r.ReplacesInPlace()
 	}
-	return &fileSystemAdapter{
+	adapter := &fileSystemAdapter{
 		inPlace: inPlace,
 		openFile: func(name string, flag int, perm os.FileMode) (LifecycleFile, error) {
 			file, err := fs.OpenFile(name, flag, perm)
@@ -308,6 +340,14 @@ func NewFileSystemAdapter(fs interface {
 		remove: fs.Remove,
 		rename: fs.Rename,
 	}
+	locker, ok := fs.(policyLocker)
+	if !ok {
+		return adapter
+	}
+	if withContext, ok := fs.(policyContextLocker); ok {
+		return &contextLockingFileSystemAdapter{adapter, locker, withContext}
+	}
+	return &lockingFileSystemAdapter{adapter, locker}
 }
 
 // fileAdapter wraps any object that has Read/Write/Close/Seek/Truncate/Sync methods
@@ -613,9 +653,7 @@ func (h persistentHolder) WhileHeld(ctx context.Context, want []policyrev.Held[L
 
 // lockPolicyFileContext is lockPolicyFile with a wait that ends with ctx.
 func (lm *PersistentLifecycleManager) lockPolicyFileContext(ctx context.Context) (unlock func(), err error) {
-	if locker, ok := lm.fs.(interface {
-		LockPolicyFileContext(ctx context.Context, name string) (unlock func(), err error)
-	}); ok {
+	if locker, ok := lm.fs.(policyContextLocker); ok {
 		// The wait for the lock ends with ctx, but the open of its file may not.
 		unlock, err = awaitCall(ctx, &lm.locking, func() (func(), error) {
 			return locker.LockPolicyFileContext(ctx, policyLockName(lm.policyFile))
@@ -826,12 +864,14 @@ func (lm *PersistentLifecycleManager) save(policies []persistedPolicy) error {
 	if err := lm.stagePolicyFile(jsonData); err != nil {
 		// A Rename can fail after it replaced the file, when the directory
 		// does not sync. The caller is told that nothing changed, so the
-		// previous document goes back.
-		if !lm.policyFileHolds(jsonData) {
+		// previous document goes back, also when nobody can tell which one is
+		// there now.
+		holds, unread := lm.policyFileHolds(jsonData)
+		if unread == nil && !holds {
 			return err
 		}
 		if rerr := lm.unstagePolicyFile(prev, existed); rerr != nil {
-			return errors.Join(err, fmt.Errorf("%w: %w", errPolicyWriteNotUndone, rerr))
+			return errors.Join(err, fmt.Errorf("%w: %w", errPolicyWriteNotUndone, errors.Join(rerr, unread)))
 		}
 		return err
 	}
@@ -849,10 +889,11 @@ func (lm *PersistentLifecycleManager) unstagePolicyFile(prev []byte, existed boo
 	return lm.stagePolicyFile(prev)
 }
 
-// policyFileHolds reports whether the policy file can be read and holds data.
-func (lm *PersistentLifecycleManager) policyFileHolds(data []byte) bool {
+// policyFileHolds reports whether the policy file holds data. The error says that
+// it cannot be read, so that the answer is not known.
+func (lm *PersistentLifecycleManager) policyFileHolds(data []byte) (bool, error) {
 	now, exists, err := lm.readPolicyFile()
-	return err == nil && exists && bytes.Equal(now, data)
+	return err == nil && exists && bytes.Equal(now, data), err
 }
 
 // stagePolicyFile writes data to the staging file, syncs it and renames it
@@ -1019,10 +1060,7 @@ type replacesInPlace interface {
 // FileSystem only changes made through one manager are safe from each other.
 type policyLockFileSystem interface {
 	FileSystem
-	// LockPolicyFile takes the exclusive lock on the file name, creating it
-	// when needed, and returns the function that releases it. The file stays
-	// in place: removing it would let two holders lock different files.
-	LockPolicyFile(name string) (unlock func(), err error)
+	policyLocker
 }
 
 // policyLockName returns the name of the lock file of policyFile.
