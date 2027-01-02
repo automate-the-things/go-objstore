@@ -1,7 +1,8 @@
-// Package keyseam is the backup agent's key seam: the interface through which a
-// key-encryption key (KEK) provider wraps and unwraps a repository's data key,
-// the data key's locked-memory lifecycle, and the standalone provider that
-// derives its KEK from a passphrase.
+// Package keyseam is the key seam of the backup agent and of the S3 API's key
+// file: the interface through which a key-encryption key (KEK) provider wraps
+// and unwraps a data key, the data key's locked-memory lifecycle, and the
+// standalone provider that derives its KEK from a passphrase. The text below
+// speaks of a backup repository; a key file uses its file key in the same way.
 //
 // A repository is encrypted under one random 32-byte data key. Only its wrapped
 // form is ever persisted; the unwrapped key lives in go-enclave locked memory
