@@ -185,7 +185,7 @@ grpc_client = ObjectStoreClient(
 
 #### Timeouts and retries
 
-`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts with exponential backoff, on any error. gRPC and Unix socket calls are not retried. `max_retries` is accepted but has no effect.
+`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts with exponential backoff, on any error. A REST `put_stream` from a source that cannot seek is sent once, because it cannot be read again. gRPC and Unix socket calls are not retried. `max_retries` is accepted but has no effect.
 
 #### Working with Large Files
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+from io import BytesIO
 
 import pytest
 import responses
@@ -134,6 +135,19 @@ def test_mcp_put_not_found() -> None:
     responses.add(responses.POST, RPC_URL, json=_rpc_error(-32004, "not found"), status=200)
     with pytest.raises(ObjectNotFoundError):
         _client().put("k", b"data")
+
+
+@responses.activate
+def test_retry_put_file_sends_full_body() -> None:
+    responses.add(responses.POST, RPC_URL, json={"message": "unavailable"}, status=503)
+    responses.add(responses.POST, RPC_URL, json=_tool_result({"success": True}), status=200)
+    result = _client().put("k", BytesIO(b"file bytes"))
+    assert result.success is True
+    sent = [
+        base64.b64decode(json.loads(call.request.body)["params"]["arguments"]["data"])
+        for call in responses.calls
+    ]
+    assert sent == [b"file bytes", b"file bytes"]
 
 
 # =====================================================================

@@ -163,11 +163,6 @@ class McpClient:
         except (ValueError, TypeError) as exc:
             raise ServerError(f"Could not parse tool result: {exc}")
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        reraise=True,
-    )
     def put(
         self,
         key: str,
@@ -175,6 +170,9 @@ class McpClient:
         metadata: Optional[Metadata] = None,
     ) -> PutResponse:
         """Upload an object.
+
+        A file-like object is read once, before the first attempt, so that
+        every attempt sends the full body.
 
         Args:
             key: Object key/path
@@ -187,11 +185,21 @@ class McpClient:
         Raises:
             ObjectStoreError: On failure
         """
-        if isinstance(data, bytes):
-            body = data
-        else:
-            body = data.read()
+        body = data if isinstance(data, bytes) else data.read()
+        return self._put_bytes(key, body, metadata)
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
+    def _put_bytes(
+        self,
+        key: str,
+        body: bytes,
+        metadata: Optional[Metadata],
+    ) -> PutResponse:
+        """Upload bytes, with up to three attempts."""
         # Object data travels base64-encoded so the transport is binary-safe.
         args: Dict = {
             "key": key,
