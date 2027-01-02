@@ -28,7 +28,7 @@ import (
 
 ### Setting of every storage backend
 
-- `multipartExpiry` - Go duration after which an open multipart upload counts as aborted (default: `168h`). See [Buckets](../buckets/README.md). The archive-only backends do not read it.
+- `multipartExpiry` - Go duration after which an open multipart upload counts as aborted (default: `168h`). `UploadPart` and `CompleteMultipartUpload` then return `common.ErrUploadNotFound`. On `s3` only `CompleteMultipartUpload` checks it: an expired upload still accepts parts, and the service keeps and bills them until `AbortMultipartUpload` or a lifecycle rule of the bucket removes the upload. See [Buckets](../buckets/README.md). The archive-only backends do not read it.
 
 ## Local Filesystem
 

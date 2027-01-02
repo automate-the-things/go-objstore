@@ -89,7 +89,7 @@ Each object can have associated metadata:
 
 What a backend does with it differs:
 - `PutWithMetadata`: `local`, `memory` and `s3` store the content type, content encoding and custom pairs. `gcs` and `azure` do not: they write the object and drop the metadata without an error. A caller that needs it there calls `UpdateMetadata` after the write.
-- `UpdateMetadata`: all five replace the stored content type, content encoding and custom pairs.
+- `UpdateMetadata`: all five replace the stored content type, content encoding and custom pairs. `local` keeps the `at_rest_encryption_*` pairs it wrote itself and ignores pairs of the caller with that prefix.
 - `ListWithOptions`: `local` and `memory` return the full metadata of each object, `s3` its size, ETag and modification time, and `gcs` and `azure` leave `Metadata` nil. When `local` cannot read or parse an object's sidecar file, or finds none, the listing still succeeds and gives the file's size and modification time and an ETag made from them, without content type, content encoding or custom pairs. A caller that must tell these states apart calls `GetMetadata`: it returns `ErrMetadataNotFound` without a sidecar file, and the filesystem or JSON error when the file cannot be read or parsed.
 - `s3` returns the names of custom pairs in lower case.
 
@@ -124,7 +124,7 @@ Where a backend normalizes a failure, it returns or wraps a sentinel of `pkg/com
 | `ErrBucketNotFound` | all five | a bucket operation names a missing bucket; of the object operations only `Get`, `GetWithContext` and `UpdateMetadata` on `s3` return it |
 | `ErrAlreadyExists` | all five | a bucket being created already exists (`ErrBucketAlreadyExists`, which wraps it) |
 | `ErrBucketNotEmpty` | all five | a bucket being deleted holds objects or uploads when it is checked; see [Deleting a bucket](#deleting-a-bucket) for writes that run at the same time |
-| `ErrUploadNotFound` | all five | the multipart upload is unknown, finished or expired |
+| `ErrUploadNotFound` | all five | the multipart upload is unknown or finished, or has expired: `UploadPart` and `CompleteMultipartUpload` report an expired upload, on `s3` only `CompleteMultipartUpload`. An expired upload can still be aborted |
 | `ErrNotSupported` | `gcs`, `azure` | the backend's client lacks a bucket or multipart capability |
 | `ErrNotConfigured` | `azure` | `Put`, `Get`, `Delete` or `List` is called before `Configure` succeeds |
 
@@ -149,7 +149,7 @@ Every other failure of an object or bucket operation also surfaces as the SDK or
 
 | Backend | An object written at the same time as `DeleteBucket` |
 |---------|------------------------------------------------------|
-| `local` | can be lost: empty directories are listed first and removed by name later. When a delete of an object prunes such a directory and a write stores an object at the same name in between, that object is removed. Stop all writers and deleters of a local bucket before it is deleted |
+| `local` | no stored object is lost: each directory is removed by a call that refuses a file and a directory that holds anything. A write or an upload at the same time can fail because its directory is gone |
 | `memory` | can be lost: a write through a `Storage` that `Bucket` returned earlier succeeds between the check and the delete, and also after the delete, but the bucket no longer exists |
 | `s3` | no stored object is lost: the service refuses a bucket that holds one. Uploads are checked in a separate request first, so an upload started in between does not stop the delete |
 | `gcs` | no stored object is lost: the service refuses a bucket that holds one, and the staged parts of an upload are objects |
