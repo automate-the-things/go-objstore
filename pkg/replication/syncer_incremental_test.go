@@ -613,17 +613,23 @@ func TestSyncIncremental_SourceReplacedDuringCopy(t *testing.T) {
 	}
 }
 
-// TestSyncAll_ETagsOfTwoProviders: stores of one provider are compared by ETag,
-// stores of two providers are not, as their ETags always differ.
+// TestSyncAll_ETagsOfTwoProviders: stores of one provider are compared by ETag.
+// Stores of two providers are not, as their ETags always differ: a replica is
+// current when it tells the revision of its source, and is copied without one.
 func TestSyncAll_ETagsOfTwoProviders(t *testing.T) {
 	copied := time.Date(2026, 12, 23, 10, 0, 9, 0, time.UTC)
 	for _, tc := range []struct {
 		destBackend string
+		revision    bool
 		synced      int
-	}{{"azure", 1}, {"local", 0}} {
-		t.Run(tc.destBackend, func(t *testing.T) {
+	}{{"azure", false, 1}, {"local", false, 1}, {"local", true, 0}} {
+		t.Run(fmt.Sprintf("%s, revision %v", tc.destBackend, tc.revision), func(t *testing.T) {
 			source := &sourceReplacedDuringRead{newExtendedMockStorage(), 0}
 			source.replace("file1.txt", "rev 1")
+			var custom map[string]string
+			if tc.revision {
+				custom = withSourceRevision(source.objects["file1.txt"]).Custom
+			}
 			dest := newExtendedMockStorage()
 			dest.data["file1.txt"] = []byte("rev 1")
 
@@ -631,7 +637,7 @@ func TestSyncAll_ETagsOfTwoProviders(t *testing.T) {
 				"SyncAll":         func(s *Syncer) (*common.SyncResult, error) { return s.SyncAll(t.Context()) },
 				"SyncAllParallel": func(s *Syncer) (*common.SyncResult, error) { return s.SyncAllParallel(t.Context(), 1) },
 			} {
-				dest.objects["file1.txt"] = &common.Metadata{Size: 5, ETag: "etag of the copy", LastModified: copied}
+				dest.objects["file1.txt"] = &common.Metadata{Size: 5, ETag: "etag of the copy", LastModified: copied, Custom: custom}
 				result, err := sync(syncerBetween(source, dest, "azure", tc.destBackend))
 				require.NoError(t, err)
 				assert.Equal(t, tc.synced, result.Synced, name)

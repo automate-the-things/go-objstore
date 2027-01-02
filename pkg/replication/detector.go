@@ -42,6 +42,8 @@ func NewChangeDetector(source, dest common.Storage) *ChangeDetector {
 // It compares the source with the source revision that the replica was copied
 // from, and the size and the LastModified time of both. A replica without that
 // revision has its ETag compared when both stores are of the same provider.
+// Between two providers it is out of date, unless the source tells neither an
+// ETag nor a time.
 // Returns a list of keys that have changed or are new, or for which the metadata
 // cannot tell.
 func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]string, error) {
@@ -83,7 +85,8 @@ func (cd *ChangeDetector) changed(src, dest *common.Metadata) bool {
 		return !same || differs(src, dest)
 	}
 	if cd.otherProvider {
-		return differs(src, dest)
+		// Nothing tells which revision of the source the replica holds.
+		return differs(src, dest) || revisionTag(src.ETag) != "" || !src.LastModified.IsZero()
 	}
 	return hasChanged(src, dest)
 }
