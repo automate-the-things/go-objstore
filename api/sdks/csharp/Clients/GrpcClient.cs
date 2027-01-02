@@ -453,6 +453,7 @@ public class GrpcClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(Models.LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
+        policy.ThrowIfProviderOnly();
 
         _logger?.LogDebug("Adding lifecycle policy: {PolicyId}", policy.Id);
 
@@ -464,7 +465,8 @@ public class GrpcClient : IObjectStoreClient
                 Prefix = policy.Prefix,
                 RetentionSeconds = policy.RetentionSeconds,
                 Action = policy.Action,
-                DestinationType = policy.DestinationType ?? string.Empty
+                DestinationType = policy.DestinationType ?? string.Empty,
+                ProviderOnly = policy.ProviderOnly
             }
         };
 
@@ -502,7 +504,8 @@ public class GrpcClient : IObjectStoreClient
             RetentionSeconds = p.RetentionSeconds,
             Action = p.Action,
             DestinationType = p.DestinationType,
-            DestinationSettings = p.DestinationSettings.ToDictionary(kvp => kvp.Key, kvp => kvp.Value)
+            DestinationSettings = p.DestinationSettings.ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+            ProviderOnly = p.ProviderOnly
         }).ToList();
     }
 

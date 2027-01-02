@@ -1,7 +1,8 @@
 namespace ObjStore.SDK.Exceptions;
 
 /// <summary>
-/// Exception thrown when the server rejects a request as invalid (HTTP 400)
+/// Exception thrown when the server rejects a request as invalid (HTTP 400), or when a client
+/// refuses to send a lifecycle policy that only the storage provider can apply
 /// </summary>
 public class ValidationException : ObjectStoreException
 {

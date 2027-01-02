@@ -416,6 +416,9 @@ impl UnixClient {
     /// Retention is sent as `retention_seconds`; the server gives it
     /// precedence over the legacy whole-day `after_days` field.
     pub async fn add_policy(&self, policy: LifecyclePolicy) -> Result<()> {
+        if let Some(err) = policy.refusal() {
+            return Err(err);
+        }
         let params = serde_json::json!({
             "id": policy.id,
             "prefix": policy.prefix,
@@ -463,6 +466,7 @@ impl UnixClient {
                 action: v["action"].as_str().unwrap_or("").to_string(),
                 destination_type: None,
                 destination_settings: HashMap::new(),
+                provider_only: v["provider_only"].as_bool().unwrap_or(false),
             })
             .collect())
     }
@@ -906,6 +910,7 @@ mod tests {
                 action: "delete".to_string(),
                 destination_type: None,
                 destination_settings: HashMap::new(),
+                provider_only: false,
             })
             .await
             .unwrap();
@@ -1154,6 +1159,7 @@ mod tests {
                 action: "delete".to_string(),
                 destination_type: None,
                 destination_settings: HashMap::new(),
+                provider_only: false,
             })
             .await
             .unwrap();
@@ -1182,6 +1188,34 @@ mod tests {
         let ps = client.get_policies(None).await.unwrap();
         assert_eq!(ps.len(), 1);
         assert_eq!(ps[0].retention_seconds, 90_000);
+    }
+
+    // A listed policy that only the provider can apply keeps its mark and is
+    // refused before a request is sent; a plain policy can be added again.
+    #[tokio::test]
+    async fn unix_provider_only_policy_round_trip() {
+        let server = spawn_mock_server(make_result(serde_json::json!([
+                { "id": "tagged", "prefix": "logs/", "retention_seconds": 3600, "action": "delete", "provider_only": true },
+                { "id": "plain", "prefix": "tmp/", "retention_seconds": 3600, "action": "delete" }
+        ])));
+        let client = UnixClient::new(&server.path).unwrap();
+        let policies = client.get_policies(None).await.unwrap();
+        let marks: Vec<bool> = policies.iter().map(|p| p.provider_only).collect();
+        assert_eq!(marks, [true, false]);
+        let mut policies = policies.into_iter();
+        let err = client
+            .add_policy(policies.next().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidArgument(m) if m.contains("only the storage provider"))
+        );
+        client.add_policy(policies.next().unwrap()).await.unwrap();
+
+        // One list and one add: the refused policy was never sent.
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1]["params"]["id"], "plain");
     }
 
     #[tokio::test]

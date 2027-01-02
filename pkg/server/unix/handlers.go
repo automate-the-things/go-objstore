@@ -21,15 +21,17 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -437,23 +439,55 @@ func (h *Handler) handleArchive(ctx context.Context, req *Request) *Response {
 	return h.successResponse(req.ID, map[string]string{fieldStatus: "ok"})
 }
 
+// errNullPrefix is the answer to a policy request with a null prefix.
+var errNullPrefix = errors.New("prefix must be a string, not null")
+
+// policyPrefix is the prefix of an add-policy request. encoding/json reads a
+// null into a string as "", which covers every object, so null is refused.
+type policyPrefix string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *policyPrefix) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errNullPrefix
+	}
+	return json.Unmarshal(data, (*string)(p))
+}
+
 // handleAddPolicy handles the add_policy method
 func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
-	var params PolicyParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
+	if err := policyrequest.RefuseBucket(req.Params); err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
+	var params struct {
+		PolicyParams
+		Prefix policyPrefix `json:"prefix"` // read in place of the embedded field
+	}
+	if err := json.Unmarshal(req.Params, &params); errors.Is(err, errNullPrefix) {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, errNullPrefix.Error())
+	} else if err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
 	}
 
+	if params.ProviderOnly {
+		return h.backendErrorResponse(req.ID, common.ErrProviderOnlyPolicy)
+	}
+
 	// retention_seconds takes precedence over after_days when positive,
-	// allowing sub-day retention over the unix transport.
-	retention := time.Duration(params.AfterDays) * 24 * time.Hour
-	if params.RetentionSeconds > 0 {
-		retention = time.Duration(params.RetentionSeconds) * time.Second
+	// allowing sub-day retention over the unix transport. A negative
+	// retention_seconds is refused, not ignored.
+	retention, err := lifecycle.RetentionFromDays(int64(params.AfterDays))
+	if params.RetentionSeconds != 0 {
+		retention, err = lifecycle.RetentionFromSeconds(params.RetentionSeconds)
+	}
+	if err != nil {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, err.Error())
 	}
 
 	policy := common.LifecyclePolicy{
 		ID:        params.ID,
-		Prefix:    params.Prefix,
+		Prefix:    string(params.Prefix),
 		Action:    params.Action,
 		Retention: retention,
 	}
@@ -467,6 +501,10 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 
 // handleRemovePolicy handles the remove_policy method
 func (h *Handler) handleRemovePolicy(ctx context.Context, req *Request) *Response {
+	if err := policyrequest.RefuseBucket(req.Params); err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	var params RemovePolicyParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
@@ -485,6 +523,10 @@ func (h *Handler) handleRemovePolicy(ctx context.Context, req *Request) *Respons
 
 // handleGetPolicies handles the get_policies method
 func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response {
+	if err := policyrequest.RefuseBucket(req.Params); err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	policies, err := objstore.GetPolicies(h.backend)
 	if err != nil {
 		return h.backendErrorResponse(req.ID, err)
@@ -500,6 +542,7 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 			// retention_seconds carries the exact retention.
 			AfterDays:        int(p.Retention.Hours() / 24),
 			RetentionSeconds: int64(p.Retention / time.Second),
+			ProviderOnly:     providerrule.Marked(&p),
 		})
 	}
 
@@ -508,69 +551,25 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 
 // handleApplyPolicies handles the apply_policies method
 func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Response {
-	// Get policies
-	policies, err := objstore.GetPolicies(h.backend)
-	if err != nil {
+	if err := policyrequest.RefuseBucket(req.Params); err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
 
-	if len(policies) == 0 {
-		return h.successResponse(req.ID, &ApplyPoliciesResult{
-			PoliciesCount:    0,
-			ObjectsProcessed: 0,
-		})
+	// The facade pages through the whole listing.
+	result, err := objstore.ApplyPolicies(ctx, h.backend, policyrequest.ErrorLogger(ctx, h.logger))
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if result != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		return h.errorResponse(req.ID, ErrCodeUnimplemented, err.Error())
 	}
-
-	// Apply policies by listing objects and checking retention
-	objectsProcessed := 0
-	opts := &common.ListOptions{
-		Prefix: "",
-	}
-
-	listResult, err := objstore.ListWithOptions(ctx, h.backend, opts)
 	if err != nil {
 		return h.backendErrorResponse(req.ID, err)
-	}
-
-	for _, policy := range policies {
-		for _, obj := range listResult.Objects {
-			// Check if object matches policy prefix
-			if policy.Prefix != "" && !strings.HasPrefix(obj.Key, policy.Prefix) {
-				continue
-			}
-
-			// Get metadata to check last modified time
-			if obj.Metadata == nil {
-				continue
-			}
-
-			// Check if object is older than retention period
-			age := time.Since(obj.Metadata.LastModified)
-			if age <= policy.Retention {
-				continue
-			}
-
-			// Apply action
-			switch policy.Action {
-			case "delete":
-				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
-					continue
-				}
-				objectsProcessed++
-			case "archive":
-				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
-						continue
-					}
-					objectsProcessed++
-				}
-			}
-		}
 	}
 
 	return h.successResponse(req.ID, &ApplyPoliciesResult{
-		PoliciesCount:    len(policies),
-		ObjectsProcessed: objectsProcessed,
+		PoliciesCount:    result.PoliciesCount,
+		ObjectsProcessed: result.ObjectsProcessed,
 	})
 }
 

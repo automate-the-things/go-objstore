@@ -14,6 +14,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,6 +39,12 @@ func main() {
 	os.Exit(run(rootCmd.Execute, func() error { return globalConfig.Destroy() }, os.Stderr))
 }
 
+// printedError marks an error the command has already printed in the output
+// format, so run does not print it again.
+type printedError struct{ error }
+
+func (e printedError) Unwrap() error { return e.error }
+
 // run executes the command, then destroys the locked-memory backend
 // credentials. It returns the process exit code: 1 when the command failed or
 // when the credentials could not be destroyed, so a failed zeroization is
@@ -45,7 +52,9 @@ func main() {
 func run(execute, destroy func() error, stderr io.Writer) int {
 	code := 0
 	if err := execute(); err != nil {
-		fmt.Fprintln(stderr, err)
+		if printed := (printedError{}); !errors.As(err, &printed) {
+			fmt.Fprintln(stderr, err)
+		}
 		code = 1
 	}
 	if err := destroy(); err != nil {
@@ -526,8 +535,10 @@ Use this command in cron jobs for scheduled policy execution.`,
 		defer func() { _ = ctx.Close() }()
 
 		if err := ctx.ApplyPoliciesCommand(); err != nil {
+			// The error names each policy the pass left out: print it once.
 			fmt.Fprintln(os.Stderr, cli.FormatError(err, cli.OutputFormat(globalConfig.OutputFormat)))
-			return err
+			cmd.SilenceErrors = true
+			return printedError{err}
 		}
 
 		result := &cli.OperationResult{

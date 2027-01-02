@@ -283,6 +283,7 @@ mod lifecycle_policy_tests {
             action: "delete".to_string(),
             destination_type: Some("glacier".to_string()),
             destination_settings: settings,
+            provider_only: false,
         };
 
         assert_eq!(policy.id, "policy-1");
@@ -301,10 +302,24 @@ mod lifecycle_policy_tests {
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
+            provider_only: false,
         };
 
         assert!(policy.destination_type.is_none());
         assert!(policy.destination_settings.is_empty());
+    }
+
+    #[test]
+    fn test_lifecycle_policy_provider_only_json() {
+        // Absent in JSON reads as false; a set mark survives a round trip.
+        let absent = r#"{"id":"p","prefix":"","retention_seconds":1,"action":"delete","destination_type":null,"destination_settings":{}}"#;
+        let mut policy: LifecyclePolicy = serde_json::from_str(absent).unwrap();
+        assert!(!policy.provider_only);
+
+        policy.provider_only = true;
+        let json = serde_json::to_string(&policy).unwrap();
+        let back: LifecyclePolicy = serde_json::from_str(&json).unwrap();
+        assert!(back.provider_only);
     }
 }
 

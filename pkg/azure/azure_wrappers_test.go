@@ -28,7 +28,9 @@ import (
 func TestAzure_Wrappers_Coverage(t *testing.T) {
 	// Stub wrapper functions to avoid network
 	oldUp, oldDn, oldDel := azureUploadFn, azureDownloadFn, azureDeleteFn
-	azureUploadFn = func(_ context.Context, _ io.Reader, _ azblob.BlockBlobURL) error { return nil }
+	azureUploadFn = func(context.Context, io.Reader, azblob.BlockBlobURL, azblob.BlobHTTPHeaders, map[string]string) error {
+		return nil
+	}
 	azureDownloadFn = func(_ context.Context, _ azblob.BlockBlobURL) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewBufferString("ok")), nil
 	}
@@ -56,8 +58,8 @@ func TestAzure_Wrappers_Coverage(t *testing.T) {
 func TestContainerWrapper_ListBlobsFlat(t *testing.T) {
 	// Stub the list function
 	oldList := azureListFn
-	azureListFn = func(_ context.Context, _ azblob.ContainerURL, prefix string) ([]string, error) {
-		return []string{"file1.txt", "file2.txt"}, nil
+	azureListFn = func(_ context.Context, _ azblob.ContainerURL, prefix string) ([]listedBlob, error) {
+		return []listedBlob{{name: "file1.txt"}, {name: "file2.txt"}}, nil
 	}
 	defer func() { azureListFn = oldList }()
 

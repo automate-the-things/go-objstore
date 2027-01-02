@@ -12,6 +12,10 @@ import (
 	"io"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 )
 
@@ -126,6 +130,10 @@ type LifecyclePolicy struct {
 	Action              string
 	DestinationType     string
 	DestinationSettings map[string]string
+	// ProviderOnly is set by GetPolicies on a policy that does not state its
+	// rule in full, so only the storage provider can apply it. AddPolicy
+	// refuses such a policy with ErrProviderOnlyPolicy.
+	ProviderOnly bool
 }
 
 // ApplyPoliciesResult contains the results of applying lifecycle policies.
@@ -332,7 +340,7 @@ func lifecyclePolicyToProto(p *LifecyclePolicy) *objstorepb.LifecyclePolicy {
 	if p == nil {
 		return nil
 	}
-	return &objstorepb.LifecyclePolicy{
+	policy := &objstorepb.LifecyclePolicy{
 		Id:                  p.ID,
 		Prefix:              p.Prefix,
 		RetentionSeconds:    p.RetentionSeconds,
@@ -340,6 +348,10 @@ func lifecyclePolicyToProto(p *LifecyclePolicy) *objstorepb.LifecyclePolicy {
 		DestinationType:     p.DestinationType,
 		DestinationSettings: p.DestinationSettings,
 	}
+	if field := providerOnlyField(policy); field != nil && p.ProviderOnly {
+		policy.ProtoReflect().Set(field, protoreflect.ValueOfBool(true))
+	}
+	return policy
 }
 
 func lifecyclePolicyFromProto(p *objstorepb.LifecyclePolicy) *LifecyclePolicy {
@@ -353,7 +365,46 @@ func lifecyclePolicyFromProto(p *objstorepb.LifecyclePolicy) *LifecyclePolicy {
 		Action:              p.Action,
 		DestinationType:     p.DestinationType,
 		DestinationSettings: p.DestinationSettings,
+		ProviderOnly:        providerOnly(p),
 	}
+}
+
+// providerOnlyField returns the field of a policy message that marks it as
+// provider-only. It is nil when the go-objstore module this SDK is built with
+// has no such field, so the SDK looks the field up by its name.
+func providerOnlyField(policy proto.Message) protoreflect.FieldDescriptor {
+	return policy.ProtoReflect().Descriptor().Fields().ByName("provider_only")
+}
+
+// providerOnlyNumber is the number of the provider_only field on the wire.
+const providerOnlyNumber protowire.Number = 7
+
+// providerOnly reports whether a policy message is marked as provider-only. A
+// go-objstore module without the field keeps what the server sent for it among
+// the unknown fields of the message, so the mark is read from there.
+func providerOnly(policy proto.Message) bool {
+	message := policy.ProtoReflect()
+	if field := providerOnlyField(policy); field != nil {
+		return message.Get(field).Bool()
+	}
+	marked := false
+	for unknown := message.GetUnknown(); len(unknown) > 0; {
+		number, wireType, tagSize := protowire.ConsumeTag(unknown)
+		if tagSize < 0 {
+			break
+		}
+		value := unknown[tagSize:]
+		size := protowire.ConsumeFieldValue(number, wireType, value)
+		if size < 0 {
+			break
+		}
+		if number == providerOnlyNumber && wireType == protowire.VarintType {
+			mark, _ := protowire.ConsumeVarint(value)
+			marked = protowire.DecodeBool(mark) // the last value counts
+		}
+		unknown = value[size:]
+	}
+	return marked
 }
 
 func encryptionConfigToProto(e *EncryptionConfig) *objstorepb.EncryptionConfig {

@@ -13,12 +13,19 @@ import json
 from typing import BinaryIO, Dict, Iterator, List, Optional, Union
 
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 from objstore._http import build_auth_headers, handle_http_error
 from objstore._jsonrpc import raise_rpc_error
+from objstore._policies import require_writable
 from objstore.exceptions import (
     ConnectionError,
+    ProviderOnlyPolicyError,
     ServerError,
     TimeoutError,
 )
@@ -503,6 +510,7 @@ class McpClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_not_exception_type(ProviderOnlyPolicyError),
         reraise=True,
     )
     def add_policy(self, policy: LifecyclePolicy) -> PolicyResponse:
@@ -515,8 +523,10 @@ class McpClient:
             PolicyResponse with operation result
 
         Raises:
+            ProviderOnlyPolicyError: If only the storage provider can apply the policy
             ObjectStoreError: On failure
         """
+        require_writable(policy)
         args: Dict = {
             "id": policy.id,
             "prefix": policy.prefix,
@@ -591,6 +601,7 @@ class McpClient:
                     prefix=p.get("prefix", ""),
                     action=p.get("action", "delete"),
                     retention_seconds=retention,
+                    provider_only=bool(p.get("provider_only")),
                 )
             )
 

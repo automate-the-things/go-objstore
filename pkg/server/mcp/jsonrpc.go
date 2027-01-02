@@ -14,9 +14,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 	"github.com/jeremyhahn/go-objstore/pkg/server/middleware"
@@ -40,6 +43,12 @@ const (
 
 	// methodToolsCall is the JSON-RPC method name for invoking an MCP tool.
 	methodToolsCall = "tools/call"
+
+	// The lifecycle policy tools.
+	toolAddPolicy     = "objstore_add_policy"
+	toolRemovePolicy  = "objstore_remove_policy"
+	toolGetPolicies   = "objstore_get_policies"
+	toolApplyPolicies = "objstore_apply_policies"
 )
 
 // JSON Schema field keys and values used when building MCP tool definitions
@@ -48,6 +57,7 @@ const (
 	schemaType        = "type"
 	schemaObject      = "object"
 	schemaString      = "string"
+	schemaBoolean     = "boolean"
 	schemaProperties  = "properties"
 	schemaRequired    = "required"
 	schemaDescription = "description"
@@ -61,6 +71,8 @@ const (
 	fieldSourceBackend       = "source_backend"
 	fieldDestinationBackend  = "destination_backend"
 	fieldDestinationSettings = "destination_settings"
+	fieldDestinationType     = "destination_type"
+	fieldProviderOnly        = "provider_only"
 )
 
 // JSONRPCRequest, JSONRPCResponse, and JSONRPCError are the JSON-RPC 2.0
@@ -239,6 +251,51 @@ func (h *RPCHandler) handleToolsList(ctx context.Context) (any, error) {
 	}, nil
 }
 
+// errRepeatedArguments refuses a lifecycle policy call with more than one
+// arguments entry. The entries are merged, so no single one of them shows the
+// size or the bucket of the call.
+var errRepeatedArguments = fmt.Errorf("%w: a lifecycle policy tool takes one arguments object", ErrInvalidParameter)
+
+// errInvalidArguments refuses arguments that are not a JSON object.
+var errInvalidArguments = errors.New("the arguments are not a JSON object")
+
+// toolArguments are the arguments entries of a tools/call request. They stay
+// raw until the name of the tool is known, which may come after them.
+type toolArguments []json.RawMessage
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for each
+// entry of a repeated arguments name, null among them, and owns data.
+func (a *toolArguments) UnmarshalJSON(data []byte) error {
+	*a = append(*a, bytes.Clone(data))
+	return nil
+}
+
+// decode returns the arguments for a call of tool. Repeated entries are merged,
+// but a lifecycle policy tool takes none. Its arguments are refused before they
+// are decoded when they are repeated or too large, and also when they name a
+// bucket, which a decoded map could hide.
+func (a toolArguments) decode(tool string) (map[string]any, error) {
+	switch tool {
+	case toolAddPolicy, toolRemovePolicy, toolGetPolicies, toolApplyPolicies:
+		if len(a) > 1 {
+			return nil, errRepeatedArguments
+		}
+		if len(a) == 0 {
+			return nil, nil
+		}
+		if err := policyrequest.RefuseBucket(a[0]); err != nil {
+			return nil, err
+		}
+	}
+	var values map[string]any
+	for _, entry := range a {
+		if err := json.Unmarshal(entry, &values); err != nil {
+			return nil, errInvalidArguments
+		}
+	}
+	return values, nil
+}
+
 // handleToolsCall handles the tools/call request
 func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessage) (any, error) {
 	if params == nil {
@@ -249,8 +306,8 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 	}
 
 	var callParams struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
+		Name      string        `json:"name"`
+		Arguments toolArguments `json:"arguments"`
 	}
 
 	if err := json.Unmarshal(*params, &callParams); err != nil {
@@ -260,11 +317,31 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 		}
 	}
 
-	result, err := h.server.CallTool(ctx, callParams.Name, callParams.Arguments)
+	var result string
+	arguments, err := callParams.Arguments.decode(callParams.Name)
+	if errors.Is(err, errInvalidArguments) {
+		return nil, &jsonrpc2.Error{
+			Code:    ErrCodeInvalidParams,
+			Message: "invalid call parameters",
+		}
+	}
+	if err == nil {
+		result, err = h.server.CallTool(ctx, callParams.Name, arguments)
+	}
 	if err != nil {
 		// Map backend errors through the shared taxonomy so not-found and
 		// permission errors surface with their proper JSON-RPC codes.
 		code, message := servererrors.JSONRPCError(err)
+		// The policies a pass left out are the one message a client gets as is.
+		var leftOut *policiesLeftOutError
+		if errors.As(err, &leftOut) {
+			message = leftOut.Error()
+		}
+		// The text of a refused argument is this package's own and names only
+		// the argument.
+		if errors.Is(err, ErrInvalidParameter) {
+			message = err.Error()
+		}
 		return nil, &jsonrpc2.Error{
 			Code:    int64(code),
 			Message: message,

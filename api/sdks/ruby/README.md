@@ -361,6 +361,8 @@ end
 response = client.get_policies(prefix: "logs/")
 ```
 
+`policy.provider_only` is true on a policy that does not state its rule in full, for example one that also filters by tag or size. Only the storage provider can apply it. `add_policy` refuses such a policy with `ObjectStore::ProviderOnlyPolicyError`, a `ValidationError`, because the new rule would match more objects.
+
 #### Remove Policy
 
 ```ruby
@@ -491,6 +493,7 @@ puts "Removed: #{response[:success]}"
 - `ObjectStore::TimeoutError` - Request timeout
 - `ObjectStore::ServerError` - Server error (5xx)
 - `ObjectStore::ConnectionError` - Network connection error
+- `ObjectStore::ProviderOnlyPolicyError` - Only the storage provider can apply the lifecycle policy; a `ValidationError`
 - `ObjectStore::ProtocolError` - Malformed or unexpected wire response
 - `ArgumentError` - Client-side input validation error (Ruby standard)
 

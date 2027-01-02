@@ -26,11 +26,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
@@ -791,10 +794,28 @@ func (h *Handler) handlePolicies(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refusePolicyRequest returns the error of a lifecycle policy request that must
+// not act: its body is over the limit of the server or malformed, or it names a
+// bucket.
+func (h *Handler) refusePolicyRequest(w http.ResponseWriter, r *http.Request) error {
+	if r.ContentLength > h.maxRequestBodySize {
+		return &http.MaxBytesError{Limit: h.maxRequestBodySize}
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBodySize)
+	}
+	return policyrequest.RefuseBucketRequest(r)
+}
+
 // handleGetPolicies handles GET requests to list lifecycle policies.
 func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
+
+	if err := h.refusePolicyRequest(w, r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
 
 	prefix := r.URL.Query().Get("prefix")
 
@@ -822,6 +843,9 @@ func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
 		}
+		if providerrule.Marked(&policy) {
+			policyResults[i]["provider_only"] = true
+		}
 	}
 
 	response := map[string]any{
@@ -836,22 +860,46 @@ func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errNullPrefix is the answer to a policy request with a null prefix.
+var errNullPrefix = errors.New("prefix must be a string, not null")
+
+// policyPrefix is the prefix of an add-policy request. encoding/json reads a
+// null into a string as "", which covers every object, so null is refused.
+type policyPrefix string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *policyPrefix) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errNullPrefix
+	}
+	return json.Unmarshal(data, (*string)(p))
+}
+
 // handleAddPolicy handles POST requests to add a lifecycle policy.
 func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
+	if err := h.refusePolicyRequest(w, r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Parse request body
 	var req struct {
 		ID                  string            `json:"id"`
-		Prefix              string            `json:"prefix,omitempty"`
+		Prefix              policyPrefix      `json:"prefix,omitempty"`
 		RetentionSeconds    int64             `json:"retention_seconds"`
 		Action              string            `json:"action"`
 		DestinationType     string            `json:"destination_type,omitempty"`
 		DestinationSettings map[string]string `json:"destination_settings,omitempty"`
+		ProviderOnly        bool              `json:"provider_only,omitempty"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); errors.Is(err, errNullPrefix) {
+		http.Error(w, errNullPrefix.Error(), http.StatusBadRequest)
+		return
+	} else if err != nil {
 		http.Error(w, common.SanitizeErrorMessage(err), http.StatusBadRequest)
 		return
 	}
@@ -871,16 +919,22 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.RetentionSeconds < 0 {
-		http.Error(w, "retention_seconds must not be negative", http.StatusBadRequest)
+	if req.ProviderOnly {
+		writeBackendError(ctx, w, common.ErrProviderOnlyPolicy)
+		return
+	}
+
+	retention, err := lifecycle.RetentionFromSeconds(req.RetentionSeconds)
+	if err != nil {
+		http.Error(w, "invalid retention_seconds: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
 		ID:        req.ID,
-		Prefix:    req.Prefix,
-		Retention: time.Duration(req.RetentionSeconds) * time.Second,
+		Prefix:    string(req.Prefix),
+		Retention: retention,
 		Action:    req.Action,
 	}
 
@@ -900,7 +954,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Add policy using facade
-	err := objstore.AddPolicy(h.backend, policy)
+	err = objstore.AddPolicy(h.backend, policy)
 	if err != nil {
 		// Classify maps "policy already exists" to 409 Conflict.
 		writeBackendError(ctx, w, err)
@@ -926,6 +980,11 @@ func (h *Handler) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
+
+	if err := h.refusePolicyRequest(w, r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
 
 	// Extract policy ID from path
 	id := strings.TrimPrefix(r.URL.Path, "/policies/")
@@ -965,14 +1024,26 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
-	// Get policies using facade
-	policies, err := objstore.GetPolicies(h.backend)
+	if err := h.refusePolicyRequest(w, r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
+	// The facade pages through the whole listing.
+	result, err := objstore.ApplyPolicies(ctx, h.backend, policyrequest.ErrorLogger(ctx, h.logger))
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if result != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		http.Error(w, err.Error(), http.StatusNotImplemented)
+		return
+	}
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
 	}
 
-	if len(policies) == 0 {
+	if result.PoliciesCount == 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -985,68 +1056,12 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Apply policies by listing objects and checking retention
-	objectsProcessed := 0
-	opts := &common.ListOptions{
-		Prefix: "",
-	}
-	// List objects using facade
-	result, err := objstore.ListWithOptions(ctx, h.backend, opts)
-	if err != nil {
-		writeBackendError(ctx, w, err)
-		return
-	}
-
-	for _, policy := range policies {
-		for _, obj := range result.Objects {
-			// Check if object matches policy prefix
-			if policy.Prefix != "" && !strings.HasPrefix(obj.Key, policy.Prefix) {
-				continue
-			}
-
-			// Get metadata to check last modified time
-			if obj.Metadata == nil {
-				continue
-			}
-
-			// Check if object is older than retention period
-			age := time.Since(obj.Metadata.LastModified)
-			if age <= policy.Retention {
-				continue
-			}
-
-			// Apply action using facade
-			switch policy.Action {
-			case "delete":
-				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
-					h.logger.Error(ctx, "Failed to delete object during policy application",
-						adapters.Field{Key: fieldKey, Value: obj.Key},
-						adapters.Field{Key: fieldError, Value: err.Error()},
-					)
-					continue
-				}
-				objectsProcessed++
-			case "archive":
-				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
-						h.logger.Error(ctx, "Failed to archive object during policy application",
-							adapters.Field{Key: fieldKey, Value: obj.Key},
-							adapters.Field{Key: fieldError, Value: err.Error()},
-						)
-						continue
-					}
-					objectsProcessed++
-				}
-			}
-		}
-	}
-
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(map[string]any{
 		fieldMessage:        "lifecycle policies applied successfully",
-		"policies_count":    len(policies),
-		"objects_processed": objectsProcessed,
+		"policies_count":    result.PoliciesCount,
+		"objects_processed": result.ObjectsProcessed,
 	}); err != nil {
 		h.logger.Error(r.Context(), "failed to encode response", adapters.Field{Key: fieldError, Value: err.Error()})
 	}

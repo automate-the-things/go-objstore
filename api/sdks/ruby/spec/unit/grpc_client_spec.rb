@@ -219,7 +219,7 @@ RSpec.describe ObjectStore::Clients::GrpcClient do
   describe "get_policies" do
     it "grpc_get_policies_success" do
       policy = double(id: "p1", prefix: "", retention_seconds: 0, action: "",
-                      destination_type: "", destination_settings: nil)
+                      destination_type: "", destination_settings: nil, provider_only: false)
       allow(stub).to receive(:get_policies).and_return(double(policies: [policy], success: true))
       expect(client.get_policies[:policies].first.id).to eq("p1")
     end

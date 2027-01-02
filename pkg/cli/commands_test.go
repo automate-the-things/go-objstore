@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,24 @@ func (m *mockStorage) DeleteWithContext(ctx context.Context, key string) error {
 	return nil
 }
 
+// DeleteIfUnmodified implements common.ConditionalDeleter, the only delete a
+// local lifecycle pass uses.
+func (m *mockStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if md, ok := m.metadata[key]; ok && !md.LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.DeleteWithContext(ctx, key)
+}
+
+// ArchiveIfUnmodified implements common.ConditionalArchiver, the only archive a
+// local lifecycle pass uses.
+func (m *mockStorage) ArchiveIfUnmodified(_ context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	if md, ok := m.metadata[key]; ok && !md.LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.Archive(key, destination)
+}
+
 func (m *mockStorage) Exists(ctx context.Context, key string) (bool, error) {
 	_, exists := m.data[key]
 	return exists, nil
@@ -133,7 +152,7 @@ func (m *mockStorage) ListWithOptions(ctx context.Context, opts *common.ListOpti
 				Key: key,
 				Metadata: &common.Metadata{
 					Size:         int64(len(content)),
-					LastModified: time.Now(),
+					LastModified: time.Now().Add(-time.Minute),
 				},
 			})
 		}
@@ -1084,4 +1103,58 @@ func (m *mockClient) TriggerReplication(ctx context.Context, policyID string) (*
 
 func (m *mockClient) GetReplicationStatus(ctx context.Context, policyID string) (*replication.ReplicationStatus, error) {
 	return nil, nil
+}
+
+// needsStoreLock skips a test whose pass removes objects of a local store, on a
+// platform where the store has no lock and a pass removes none. It names the
+// platforms, as the tests of pkg/objstore do, so a lock that is lost on one of
+// them fails the tests.
+func needsStoreLock(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "darwin", "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
+	default:
+		t.Skip("the local backend has no store lock on this platform")
+	}
+}
+
+// TestApplyPoliciesCommand_KeepsUnreadableSidecar checks that the CLI's own
+// pass keeps an object whose sidecar gives no age and still deletes the one
+// beside it.
+func TestApplyPoliciesCommand_KeepsUnreadableSidecar(t *testing.T) {
+	needsStoreLock(t)
+	for _, sidecar := range []string{"{", "{}", "null"} {
+		t.Run(sidecar, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, err := NewCommandContext(&Config{Backend: BackendLocal, BackendPath: dir, OutputFormat: "text"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"logs/a", "logs/b"} {
+				if err := ctx.Storage.Put(key, strings.NewReader("x")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sidecars, err := filepath.Glob(filepath.Join(dir, "logs", "a.*"))
+			if err != nil || len(sidecars) != 1 {
+				t.Fatalf("sidecars of logs/a = %v, %v, want one", sidecars, err)
+			}
+			if err := os.WriteFile(sidecars[0], []byte(sidecar), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ctx.Storage.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: 1, Action: "delete"}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+
+			if err := ctx.ApplyPoliciesCommand(); err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]bool{"logs/a": true, "logs/b": false} {
+				if got, err := ctx.Storage.Exists(context.Background(), key); err != nil || got != want {
+					t.Errorf("%s exists = %v, %v, want %v", key, got, err, want)
+				}
+			}
+		})
+	}
 }

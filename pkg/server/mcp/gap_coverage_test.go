@@ -1341,7 +1341,7 @@ func TestToolExecutor_executeApplyPolicies_NilMetadata(t *testing.T) {
 	policy := common.LifecyclePolicy{
 		ID:        "bare-policy",
 		Prefix:    "",
-		Retention: 0, // matches everything regardless of age
+		Retention: 1, // 1ns: matches every object with an age
 		Action:    "delete",
 	}
 	storage.AddPolicy(policy)

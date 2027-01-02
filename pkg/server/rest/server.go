@@ -272,6 +272,7 @@ func NewServer(storage common.Storage, config *ServerConfig) (*Server, error) {
 	if err != nil {
 		return nil, &HandlerInitError{Err: err}
 	}
+	handler.logger = config.Logger
 	handler.wireOpts = factory.WireOptions{AllowLocalDestinations: config.AllowClientLocalArchiveDestinations}
 
 	// Setup routes

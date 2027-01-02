@@ -87,6 +87,10 @@ table notes one.
 | `rate_limit.per_client` | `OBJSTORE_RATE_LIMIT_PER_CLIENT` | `false` | `-rate-limit-per-client` | `-rate-limit-per-client` (all) |
 | `audit.enabled` | `OBJSTORE_AUDIT_ENABLED` | `true` | `-audit` | `-audit` (all) |
 | `archive.allow_client_local_destinations` | `OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS` | `false` | `-allow-client-local-archive` | `-allow-client-local-archive` (all) |
+| `lifecycle.run` | `OBJSTORE_LIFECYCLE_RUN` | `true` | `-lifecycle-run` | `-lifecycle-run` (all) |
+| `lifecycle.manager` | `OBJSTORE_LIFECYCLE_MANAGER` | `persistent` | `-lifecycle-manager` | `-lifecycle-manager` (all) |
+| `lifecycle.policy_file` | `OBJSTORE_LIFECYCLE_POLICY_FILE` | `""` (`.lifecycle-policies.json`) | `-lifecycle-policy-file` | `-lifecycle-policy-file` (all) |
+| `lifecycle.interval` | `OBJSTORE_LIFECYCLE_INTERVAL` | `1h` | `-lifecycle-interval` | `-lifecycle-interval` (all) |
 | `auth.client_ca` | `OBJSTORE_AUTH_CLIENT_CA` | — | — | — |
 | `auth.roles` | file only | — | — | — |
 | `auth.identities` | file only | — | — | — |
@@ -108,11 +112,79 @@ standalone or combined, with one audit logger per process. Audit records go to
 standard output, or to standard error when `mcp.mode` is `stdio`, where standard
 output carries the JSON-RPC stream.
 
+The `lifecycle` section applies to every server binary (`objstore-server` and
+the `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server` and
+`objstore-mcp-server` single-transport servers) with the `local` backend; other
+backends ignore it (one info line at startup). With `lifecycle.run: true` the server applies every
+lifecycle policy once each `lifecycle.interval`; with `false` it starts no
+scheduled pass (`ApplyPolicies` still runs one on request). The `persistent`
+manager keeps policies across restarts in a file in `path`; `memory` loses them
+on exit. `lifecycle.manager` must be `persistent` or
+`memory`, and `lifecycle.interval` a positive duration, also when `run` is
+`false`.
+
+`lifecycle.run` is on by default, so the server deletes and archives by itself,
+without a request, as soon as a stored rule is due. **No `delete` or `archive`
+rule may cover a backup repository.** A rule covers one when its prefix is the
+start of the repository's prefix, is empty, or lies inside the repository. Such a
+rule removes data that kept snapshots still need, because it knows only the age
+of an object. The retention of a repository is the `prune` of the
+[backup agent](../backup-agent/README.md) and nothing else. The server does not
+check this. The check belongs to the backup agent, which is to refuse to run
+beside such a rule (#384). The agent does not have that check yet, so make it
+yourself before you start the server on a store with backups:
+
+1. Start the server with the configuration it will run with (the same flags,
+   environment and config file) and add `-lifecycle-run=false`. A flag wins over
+   the environment and the file, so no scheduled pass runs. Send no apply
+   request.
+2. List the policies through that server, for example over REST:
+
+   ```bash
+   objstore --server http://localhost:8080 policy list
+   ```
+
+   Compare the prefix of each rule with the prefix of every repository. Remove a
+   rule that covers one through the same server.
+3. Only then start the server without `-lifecycle-run=false`.
+
+Make the same comparison before you add a rule. Do not make it with
+`objstore policy list` without `--server`: that command opens a store of its own,
+`./storage` unless `--backend-path` names another, and reads
+`.lifecycle-policies.json` there. The server uses the store in its own `path` and
+the policy file below, so the two lists can differ.
+
+The policy file is `.lifecycle-policies.json` in `path`. With
+`lifecycle.policy_file` set to another name it is a file below `.tmp-lifecycle`
+in `path`: `conf/policies.json` is stored as
+`.tmp-lifecycle/conf/policies.json`. Every server reserves both names, whatever
+its settings, so no object can have them. The server refuses to start when the
+setting has a parent segment (`..`), or is a name the store keeps for something
+else: a metadata sidecar, a temporary file, the multipart staging directory or
+the replication policy file.
+
+An older release stored a policy file with a custom name directly in `path`. The
+server does not read that file, because a client could have written it. It
+refuses to start while the file exists there and not below `.tmp-lifecycle`. See
+[Move a policy file with a custom name](../lifecycle/README.md#persistent-manager-cli-default).
+
+Several servers, and the CLI, may use one `path` with the `local` backend. Every
+process must run a release with both locks, the store lock and the archive lock,
+and run as the same user. They must be on one host, or on a file system that
+carries `flock` locks between hosts. The lock files are `.tmp-objstore.lock` and
+`.tmp-objstore-archive.lock` in `path`; do not remove them while a server runs.
+A put or a pass that waits longer than ten seconds for the store lock fails as
+unavailable. An archive waits as long for the archive lock. On a platform
+without the locks, such as Windows, a pass deletes and archives nothing. See
+[Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory).
+
 `archive.allow_client_local_destinations` is off by default: gRPC, REST, QUIC,
 MCP and the Unix socket refuse an archive call or lifecycle policy that names a
 `local` (filesystem path) destination, because the client would choose a
 directory the server's user writes into. Turn it on only where every client is
-trusted with the server's filesystem.
+trusted with the server's filesystem. When it is on, `path` is the only setting
+a client may send for a `local` destination; any other is refused as an invalid
+argument.
 
 A replication policy's source and destination backend type and settings come
 from the client, so a backend whose settings take a filesystem path (`local`)

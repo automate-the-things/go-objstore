@@ -18,9 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +106,32 @@ func (m *mockLifecycleStorage) ListWithOptions(ctx context.Context, opts *common
 		return nil, m.listErr
 	}
 	return m.MockStorage.ListWithOptions(ctx, opts)
+}
+
+// ArchiveIfUnmodified implements common.ConditionalArchiver, the only archive a
+// lifecycle pass makes.
+func (m *mockLifecycleStorage) ArchiveIfUnmodified(_ context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	obj, exists := m.objects[key]
+	if !exists {
+		return common.ErrKeyNotFound
+	}
+	if obj.metadata == nil || !obj.metadata.LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.Archive(key, destination)
+}
+
+// DeleteIfUnmodified implements common.ConditionalDeleter, the only delete a
+// lifecycle pass makes.
+func (m *mockLifecycleStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	obj, exists := m.objects[key]
+	if !exists {
+		return common.ErrKeyNotFound
+	}
+	if obj.metadata == nil || !obj.metadata.LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.DeleteWithContext(ctx, key)
 }
 
 // mockArchiver for testing
@@ -364,6 +392,32 @@ func TestRemovePolicyEndpoint(t *testing.T) {
 	}
 }
 
+// TestPolicyWriteConflict: a policy write that lost against another change of the
+// bucket's rules answers 412, and is no internal error.
+func TestPolicyWriteConflict(t *testing.T) {
+	conflict := fmt.Errorf("%w: the bucket was changed after its lifecycle rules were read", common.ErrObjectChanged)
+	storage := newMockLifecycleStorage()
+	storage.addPolicyError, storage.removePolicyError = conflict, conflict
+	handler := newTestHandler(t, storage)
+	router := gin.New()
+	router.POST("/policies", handler.AddPolicy)
+	router.DELETE("/policies/:id", handler.RemovePolicy)
+
+	for name, req := range map[string]*http.Request{
+		"add":    httptest.NewRequest(http.MethodPost, "/policies", strings.NewReader(`{"id":"p","prefix":"logs/","retention_seconds":86400,"action":"delete"}`)),
+		"remove": httptest.NewRequest(http.MethodDelete, "/policies/p", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusPreconditionFailed {
+				t.Errorf("status = %d, want %d, body: %s", w.Code, http.StatusPreconditionFailed, w.Body.String())
+			}
+		})
+	}
+}
+
 // TestGetPoliciesEndpoint tests the get policies REST endpoint
 func TestGetPoliciesEndpoint(t *testing.T) {
 	tests := []struct {
@@ -540,6 +594,8 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 		wantStatusCode int
 		wantProcessed  int
 		wantMessage    string
+		wantNamed      string // policy ID the error message holds
+		wantKept       string // key that is still in the store
 	}{
 		{
 			name: "delete old objects matching prefix",
@@ -619,7 +675,7 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 			wantMessage:    "Lifecycle policies applied successfully",
 		},
 		{
-			name: "skip archive without destination",
+			name: "archive without destination is named",
 			policies: []common.LifecyclePolicy{
 				{
 					ID:          "archive-no-dest",
@@ -637,9 +693,9 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 					},
 				},
 			},
-			wantStatusCode: http.StatusOK,
-			wantProcessed:  0,
-			wantMessage:    "Lifecycle policies applied successfully",
+			wantStatusCode: http.StatusNotImplemented,
+			wantNamed:      "archive-no-dest",
+			wantKept:       "file.txt",
 		},
 		{
 			name: "error listing objects",
@@ -698,6 +754,21 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 				processed, _ := response["objects_processed"].(float64)
 				if int(processed) != tt.wantProcessed {
 					t.Errorf("ApplyPolicies() objects_processed = %d, want %d", int(processed), tt.wantProcessed)
+				}
+			}
+
+			if tt.wantNamed != "" {
+				var response ErrorResponse
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+					t.Fatalf("Failed to unmarshal response: %v", err)
+				}
+				if !strings.Contains(response.Message, `"`+tt.wantNamed+`"`) {
+					t.Errorf("ApplyPolicies() message = %q, does not name policy %q", response.Message, tt.wantNamed)
+				}
+			}
+			if tt.wantKept != "" {
+				if _, ok := storage.objects[tt.wantKept]; !ok {
+					t.Errorf("object %q is gone from the store", tt.wantKept)
 				}
 			}
 		})

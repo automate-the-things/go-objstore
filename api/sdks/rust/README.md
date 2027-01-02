@@ -149,12 +149,15 @@ client.add_policy(LifecyclePolicy {
     action: "delete".to_string(),
     destination_type: None,
     destination_settings: HashMap::new(),
+    provider_only: false,
 }).await?;
 
 let (policies, objects) = client.apply_policies().await?;
 ```
 
 The server runs policies only when `apply_policies` is called.
+
+`get_policies` sets `provider_only` on a policy that does not state its rule in full, so only the storage provider can apply it; `add_policy` refuses such a policy with `Error::InvalidArgument`, before it sends a request.
 
 ### Archive
 
