@@ -226,6 +226,24 @@ func suspendRemovesNothing(s *suite) {
 	s.expectIDs(s.expectHistory(otherKey, len(deleted)), deleted...)
 	s.expectVersion(testKey, replaced[1], firstContent, firstType)
 	s.expectVersion(otherKey, deleted[len(deleted)-1], firstContent, firstType)
+
+	// A suspended store gives no new version IDs: the first put adds one entry
+	// to the history and the second replaces that entry under the same ID. The
+	// versions from before stay.
+	s.put(testKey, firstContent, firstType)
+	s.expectCurrent(testKey, firstContent, firstType)
+	suspended := ids(s.expectHistory(testKey, len(replaced)+1))
+	s.expectIDs(s.expectHistory(testKey, len(suspended)), append(suspended[:1:1], replaced...)...)
+
+	s.put(testKey, secondContent, secondType)
+	s.expectCurrent(testKey, secondContent, secondType)
+	got := s.expectHistory(testKey, len(suspended))
+	s.expectIDs(got, suspended...)
+	s.expectLatest(&got[0])
+	s.expectEarlier(&got[1])
+	s.expectVersion(testKey, suspended[0], secondContent, secondType)
+	s.expectVersion(testKey, replaced[0], secondContent, secondType)
+	s.expectVersion(testKey, replaced[1], firstContent, firstType)
 }
 
 func neverOffAgain(s *suite) {

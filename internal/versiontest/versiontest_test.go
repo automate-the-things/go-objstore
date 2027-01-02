@@ -40,6 +40,9 @@ const (
 	noMarkerOnDelete  fault = "a delete leaves no marker"
 	dropOnSwitch      fault = "the switch drops the version stored before it"
 	dropOnSuspend     fault = "suspending drops the earlier versions"
+	issuesSuspended   fault = "a suspended store goes on issuing version IDs"
+	renamesSuspended  fault = "a suspended store gives the replaced entry a new ID"
+	dropsSuspended    fault = "a put on a suspended store drops the earlier versions"
 	returnsToOff      fault = "the state returns to off"
 	keepsCallerID     fault = "a put keeps the version ID of the caller"
 	restoresNothing   fault = "a restore changes nothing"
@@ -69,6 +72,7 @@ type fakeStore struct {
 	lastID  map[string]int     // by key, or only "" when the keys share the numbers
 	history map[string][]entry // by key, newest first
 	hidden  string             // an ID that answers as unknown
+	renamed map[string]bool    // by key, set by the first put of renamesSuspended
 
 	// perKey numbers the versions of each key from 1, so that two keys have
 	// the same IDs.
@@ -76,7 +80,7 @@ type fakeStore struct {
 }
 
 func newFake(f fault) *fakeStore {
-	s := &fakeStore{fault: f, state: common.VersioningOff, lastID: map[string]int{}, history: map[string][]entry{}}
+	s := &fakeStore{fault: f, state: common.VersioningOff, lastID: map[string]int{}, history: map[string][]entry{}, renamed: map[string]bool{}}
 	if f == onByDefault {
 		s.state = common.VersioningEnabled
 	}
@@ -86,7 +90,8 @@ func newFake(f fault) *fakeStore {
 // push makes e the newest entry of the key, as the state says.
 func (f *fakeStore) push(key string, e entry) string {
 	id := common.NullVersionID
-	if f.state == common.VersioningEnabled {
+	suspended := f.state == common.VersioningSuspended
+	if f.state == common.VersioningEnabled || suspended && (f.fault == issuesSuspended || f.fault == renamesSuspended) {
 		counter := ""
 		if f.perKey {
 			counter = key
@@ -103,7 +108,13 @@ func (f *fakeStore) push(key string, e entry) string {
 	if id == common.NullVersionID {
 		old = slices.DeleteFunc(old, func(o entry) bool { return o.info.VersionID == id })
 	}
-	if f.state == common.VersioningOff {
+	if suspended && f.fault == renamesSuspended {
+		if f.renamed[key] {
+			old = old[1:]
+		}
+		f.renamed[key] = true
+	}
+	if f.state == common.VersioningOff || suspended && f.fault == dropsSuspended {
 		old = nil
 	}
 	f.retire(old)
@@ -395,6 +406,9 @@ func TestSuiteFailsOnBrokenRule(t *testing.T) {
 		{noMarkerOnDelete, "deleted object"},
 		{dropOnSwitch, "stored before the switch"},
 		{dropOnSuspend, "suspending removes nothing"},
+		{issuesSuspended, "suspending removes nothing"},
+		{renamesSuspended, "suspending removes nothing"},
+		{dropsSuspended, "suspending removes nothing"},
 		{returnsToOff, "state never returns to off"},
 		{answersCurrent, "unknown version"},
 		{removesUnknown, "unknown version"},
