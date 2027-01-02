@@ -287,6 +287,7 @@ export class RestClient implements IObjectStoreClient {
         action: request.policy.action,
         destination_type: request.policy.destinationType,
         destination_settings: request.policy.destinationSettings,
+        keep_newest: request.policy.keepNewest || undefined,
       });
 
       return {
@@ -325,6 +326,7 @@ export class RestClient implements IObjectStoreClient {
           destinationType: p.destination_type,
           destinationSettings: p.destination_settings,
           providerOnly: p.provider_only ?? false,
+          keepNewest: p.keep_newest ?? 0,
         })),
         success: response.data.success || true,
         message: response.data.message,

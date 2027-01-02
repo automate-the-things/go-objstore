@@ -269,6 +269,7 @@ export class QuicClient implements IObjectStoreClient {
         action: request.policy.action,
         destination_type: request.policy.destinationType,
         destination_settings: request.policy.destinationSettings,
+        keep_newest: request.policy.keepNewest || undefined,
       },
     });
 
@@ -300,6 +301,7 @@ export class QuicClient implements IObjectStoreClient {
         destinationType: p.destination_type,
         destinationSettings: p.destination_settings,
         providerOnly: p.provider_only ?? false,
+        keepNewest: p.keep_newest ?? 0,
       })),
       success: response.success || true,
       message: response.message,

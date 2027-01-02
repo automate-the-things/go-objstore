@@ -190,6 +190,7 @@ export interface ProtoLifecyclePolicy {
   destinationType: string;
   destinationSettings: Record<string, string>;
   providerOnly: boolean;
+  keepNewest: number;
 }
 
 /**

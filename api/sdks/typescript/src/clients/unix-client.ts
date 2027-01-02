@@ -377,6 +377,7 @@ export class UnixClient implements IObjectStoreClient {
       prefix: request.policy.prefix,
       action: request.policy.action,
       retention_seconds: request.policy.retentionSeconds,
+      keep_newest: request.policy.keepNewest || undefined,
     });
     return { success: true };
   }
@@ -395,6 +396,7 @@ export class UnixClient implements IObjectStoreClient {
       after_days?: number;
       retention_seconds?: number;
       provider_only?: boolean;
+      keep_newest?: number;
     };
     // The server returns a BARE JSON array as the JSON-RPC result; accept a
     // wrapped { policies: [...] } shape too, defensively.
@@ -411,6 +413,7 @@ export class UnixClient implements IObjectStoreClient {
         // Prefer second-granular retention; fall back to legacy whole days.
         retentionSeconds: p.retention_seconds ?? (p.after_days ?? 0) * 86400,
         providerOnly: p.provider_only ?? false,
+        keepNewest: p.keep_newest ?? 0,
       })),
     };
   }
