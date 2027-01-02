@@ -873,7 +873,9 @@ func ruleDays(retention time.Duration) float32 {
 
 // retentionFromAge returns the age since modification of a rule, and whether
 // that is the rule's whole age condition and AddPolicy writes the same age for
-// it: it writes no age below one day.
+// it: it writes no age below one day. The age is in whole seconds when those
+// give the days of the rule, because the servers and their clients pass a
+// retention on in whole seconds. Otherwise they would lose a part of it.
 func retentionFromAge(after armstorage.DateAfterModification) (retention time.Duration, whole bool) {
 	days := after.DaysAfterModificationGreaterThan
 	if days == nil {
@@ -883,9 +885,11 @@ func retentionFromAge(after armstorage.DateAfterModification) (retention time.Du
 	if !(age >= 1 && age < math.MaxInt64) {
 		return 0, false
 	}
-	retention = time.Duration(age)
 	after.DaysAfterModificationGreaterThan = nil
-	return retention, ruleDays(retention) == *days && reflect.ValueOf(after).IsZero()
+	if seconds := time.Duration(age).Round(time.Second); ruleDays(seconds) == *days {
+		return seconds, reflect.ValueOf(after).IsZero()
+	}
+	return time.Duration(age), false
 }
 
 // GetReplicationManager returns the replication manager for this backend.
