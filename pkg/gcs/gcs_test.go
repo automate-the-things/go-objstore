@@ -795,6 +795,7 @@ type fakeObj struct {
 	attrsErr  bool
 	updateErr bool
 	updated   *storage.ObjectAttrsToUpdate
+	written   *storage.ObjectAttrs // the attributes of the last upload
 }
 
 func (f *fakeObj) NewWriter(ctx context.Context) io.WriteCloser {
@@ -802,6 +803,11 @@ func (f *fakeObj) NewWriter(ctx context.Context) io.WriteCloser {
 		return &errorWriter{closeErr: f.closeErr}
 	}
 	return &nopWriteCloser{buf: &f.data, closeErr: f.closeErr}
+}
+
+func (f *fakeObj) NewAttrsWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+	f.written = attrs
+	return f.NewWriter(ctx)
 }
 
 func (f *fakeObj) NewReader(ctx context.Context) (io.ReadCloser, error) {

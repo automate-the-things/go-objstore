@@ -275,7 +275,7 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	}
 	a.sharedKey = credential
 
-	p := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+	p := storedBytes{azblob.NewPipeline(credential, azblob.PipelineOptions{})}
 
 	base := settings["endpoint"]
 	if base == "" {

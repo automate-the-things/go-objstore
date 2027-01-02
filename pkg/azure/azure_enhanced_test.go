@@ -65,6 +65,14 @@ type mockBlob struct {
 	getPropertiesFn  func(ctx context.Context) (*BlobProperties, error)
 	setMetadataFn    func(ctx context.Context, metadata map[string]string) error
 	setHTTPHeadersFn func(ctx context.Context, headers azblob.BlobHTTPHeaders) error
+	uploadMetadataFn func(headers azblob.BlobHTTPHeaders, metadata map[string]string) error
+}
+
+func (m *mockBlob) UploadWithMetadata(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error {
+	if m.uploadMetadataFn != nil {
+		return m.uploadMetadataFn(headers, metadata)
+	}
+	return m.UploadFromReader(ctx, r)
 }
 
 func (m *mockBlob) UploadFromReader(ctx context.Context, r io.Reader) error {

@@ -59,6 +59,9 @@ const (
 // Small internal interfaces to enable unit tests without real GCS.
 type gcsObject interface {
 	NewWriter(ctx context.Context) io.WriteCloser
+	// NewAttrsWriter is NewWriter with the content type, content encoding and
+	// custom metadata of attrs, which the upload itself carries.
+	NewAttrsWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	Attrs(ctx context.Context) (*storage.ObjectAttrs, error)
@@ -107,8 +110,13 @@ func (i iteratorWrapper) Next() (*storage.ObjectAttrs, error) {
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	gcsNewWriterFn    = func(o *storage.ObjectHandle, ctx context.Context) io.WriteCloser { w := o.NewWriter(ctx); return w }
-	gcsNewReaderFn    = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) { return o.NewReader(ctx) }
+	gcsNewWriterFn = func(o *storage.ObjectHandle, ctx context.Context) io.WriteCloser { w := o.NewWriter(ctx); return w }
+	// The reader gives back the stored bytes. Without ReadCompressed an object
+	// with the content encoding gzip is unpacked on the way, which fails for an
+	// encrypted one.
+	gcsNewReaderFn = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) {
+		return o.ReadCompressed(true).NewReader(ctx)
+	}
 	gcsDeleteFn       = func(o *storage.ObjectHandle, ctx context.Context) error { return o.Delete(ctx) }
 	gcsAttrsFn        = func(o *storage.ObjectHandle, ctx context.Context) (*storage.ObjectAttrs, error) { return o.Attrs(ctx) }
 	gcsUpdateObjectFn = func(o *storage.ObjectHandle, ctx context.Context, uattrs storage.ObjectAttrsToUpdate) (*storage.ObjectAttrs, error) {
@@ -122,6 +130,15 @@ var (
 
 func (o objectWrapper) NewWriter(ctx context.Context) io.WriteCloser {
 	return gcsNewWriterFn(o.ObjectHandle, ctx)
+}
+func (o objectWrapper) NewAttrsWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+	w := gcsNewWriterFn(o.ObjectHandle, ctx)
+	if sw, ok := w.(*storage.Writer); ok {
+		sw.ContentType = attrs.ContentType
+		sw.ContentEncoding = attrs.ContentEncoding
+		sw.Metadata = attrs.Metadata
+	}
+	return w
 }
 func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
@@ -390,6 +407,7 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 			return err
 		}
 	}
+	rounded := policy.Retention != time.Duration(days)*day
 
 	switch policy.Action {
 	case "delete":
@@ -403,7 +421,6 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 			StorageClass: storageClassArchive,
 		}
 	}
-	rounded := policy.Retention != time.Duration(days)*day
 
 	// The ID of a policy is the index of its rule, so the rule that an earlier
 	// AddPolicy wrote for this prefix and age is replaced where it is, as is each
