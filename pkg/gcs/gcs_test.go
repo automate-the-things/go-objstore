@@ -191,20 +191,24 @@ func TestGCS_AddPolicy_Archive(t *testing.T) {
 }
 
 // A policy added again with another action replaces its rule. GCS counts whole
-// days, so the retention is rounded up in the rule and in the search for it.
+// days, so the retention is rounded up in the rule and in the search for it. A
+// rounded retention can meet the rule of another policy, so it replaces no rule
+// of the other action and the bucket stays as it is.
 func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		retention time.Duration
 		days      int64
+		refused   bool
 	}{
-		{"60 seconds", 60 * time.Second, 1},
-		{"just below a day", 24*time.Hour - time.Second, 1},
-		{"one day", 24 * time.Hour, 1},
-		{"just above a day", 24*time.Hour + time.Nanosecond, 2},
-		{"a day and a half", 36 * time.Hour, 2},
-		{"seven days", 7 * 24 * time.Hour, 7},
-		{"the longest duration", math.MaxInt64, 106752},
+		{"no retention", 0, 1, true},
+		{"60 seconds", 60 * time.Second, 1, true},
+		{"just below a day", 24*time.Hour - time.Second, 1, true},
+		{"one day", 24 * time.Hour, 1, false},
+		{"just above a day", 24*time.Hour + time.Nanosecond, 2, true},
+		{"a day and a half", 36 * time.Hour, 2, true},
+		{"seven days", 7 * 24 * time.Hour, 7, false},
+		{"the longest duration", math.MaxInt64, 106752, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockBucket := &mockGCSBucket{objects: make(map[string][]byte)}
@@ -213,10 +217,20 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 			other := common.LifecyclePolicy{ID: "o", Prefix: "other/", Retention: tc.retention, Action: "delete"}
 			archive := policy
 			archive.Action = "archive"
-			for _, p := range []common.LifecyclePolicy{policy, other, archive} {
+			for _, p := range []common.LifecyclePolicy{other, policy, policy} {
 				if err := g.AddPolicy(p); err != nil {
 					t.Fatal(err)
 				}
+			}
+			action := "SetStorageClass"
+			err := g.AddPolicy(archive)
+			if tc.refused {
+				action = "Delete"
+				if !errors.Is(err, common.ErrAlreadyExists) || !strings.Contains(err.Error(), "rule-1") {
+					t.Errorf("AddPolicy = %v, want an ErrAlreadyExists that names rule-1", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
 			}
 
 			attrs, err := mockBucket.Attrs(context.Background())
@@ -241,7 +255,7 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 					t.Errorf("GetPolicies reports %v for %s, which is less than %v", p.Retention, p.Prefix, tc.retention)
 				}
 			}
-			want := map[string][]string{"logs/": {"SetStorageClass"}, "other/": {"Delete"}}
+			want := map[string][]string{"logs/": {action}, "other/": {"Delete"}}
 			if !maps.EqualFunc(got, want, slices.Equal) {
 				t.Errorf("actions of the rules by prefix = %v, want %v", got, want)
 			}
@@ -386,7 +400,7 @@ func TestGCS_Policies_KeepForeignRule(t *testing.T) {
 				Action:    storage.LifecycleAction{Type: storage.DeleteAction},
 				Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}},
 			}
-			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Minute, Action: "delete"}
+			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
 
 			if err := g.AddPolicy(policy); err != nil {
 				t.Fatal(err)

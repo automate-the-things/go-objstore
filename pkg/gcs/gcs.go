@@ -359,7 +359,9 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 // the same day count are one rule. Earlier versions cut the retention to whole
 // days. When the bucket has a rule for the prefix and the cut age, it can be the
 // earlier rule of this policy or a rule of its own, so AddPolicy returns an error
-// and leaves the bucket as it is.
+// and leaves the bucket as it is. It does the same when a retention that was
+// rounded up meets a rule of the other action for the same prefix and age: only
+// a retention of whole days replaces that rule.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
@@ -401,6 +403,7 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 			StorageClass: storageClassArchive,
 		}
 	}
+	rounded := policy.Retention != time.Duration(days)*day
 
 	// The ID of a policy is the index of its rule, so the rule that an earlier
 	// AddPolicy wrote for this prefix and age is replaced where it is, as is each
@@ -409,6 +412,12 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	replaced := false
 	for i := range rules {
 		if isPolicyRule(&rules[i], &newRule.Condition) {
+			if rounded && rules[i].Action != newRule.Action {
+				return fmt.Errorf("%w: lifecycle policy rule-%d for the prefix %q and an age of %d days has another action, "+
+					"and the retention %v is that age only when it is rounded up: "+
+					"remove that policy first, or use a retention of whole days",
+					common.ErrAlreadyExists, i, policy.Prefix, days, policy.Retention)
+			}
 			rules[i] = newRule
 			replaced = true
 		}
