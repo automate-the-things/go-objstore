@@ -281,8 +281,9 @@ type Options struct {
 type Result struct {
 	// ObjectsProcessed counts the objects deleted or archived.
 	ObjectsProcessed int
-	// NotApplied is nil, or an error that wraps common.ErrNotSupported and
-	// names the policies the pass left out or ended.
+	// NotApplied is nil, or an error that wraps common.ErrNotSupported. It
+	// names the policies the pass left out or ended, and gives the number of
+	// objects it left alone because the listing gave no time for them.
 	NotApplied error
 }
 
@@ -297,8 +298,11 @@ type Result struct {
 // when that happens during its action: a storage that can tell the revision of a
 // policy (the local backend) then keeps the object, also when an equal policy
 // was added again. A policy without a positive
-// retention is skipped and logged, and so is an object the listing gives no
-// modification time for.
+// retention is skipped and logged.
+//
+// An object under the prefix of a policy that the listing gives no modification
+// time for is left alone, logged and counted, since its age is unknown.
+// Result.NotApplied gives the count.
 //
 // A policy is left out when only the provider can apply its rule, when storage
 // lacks the capability its action needs (common.ConditionalDeleter or
@@ -337,6 +341,7 @@ type pass struct {
 	leftOut      []string
 	unverified   []string // archive policies the storage did not find again
 	providerOnly []string
+	undated      int // objects under a policy that the listing gave no time for
 }
 
 // applicable returns the policies the pass can apply and keeps the IDs of those
@@ -391,7 +396,7 @@ func (p *pass) run(ctx context.Context, policies []common.LifecyclePolicy, now t
 			return fmt.Errorf("%w: listing backend %q reported a truncated page without a new continuation token",
 				ErrListingStalled, p.opts.Backend)
 		}
-		due := slices.Concat(held, dueActions(ctx, page.Objects, policies, now))
+		due := slices.Concat(held, p.dueActions(ctx, page.Objects, policies, now))
 		held = nil
 		if page.Truncated {
 			// A backend that resumes by looking up the token's key would
@@ -425,11 +430,11 @@ type action struct {
 }
 
 // dueActions returns what policies are due to do to objects at now, in the
-// order of the listing.
-func dueActions(ctx context.Context, objects []*common.ObjectInfo, policies []common.LifecyclePolicy, now time.Time) []action {
+// order of the listing. It counts the objects it cannot judge.
+func (p *pass) dueActions(ctx context.Context, objects []*common.ObjectInfo, policies []common.LifecyclePolicy, now time.Time) []action {
 	var due []action
 	for _, obj := range objects {
-		if obj == nil || obj.Metadata == nil {
+		if obj == nil {
 			continue
 		}
 		for i := range policies {
@@ -437,7 +442,8 @@ func dueActions(ctx context.Context, objects []*common.ObjectInfo, policies []co
 			if !strings.HasPrefix(obj.Key, policy.Prefix) {
 				continue
 			}
-			if obj.Metadata.LastModified.IsZero() {
+			if obj.Metadata == nil || obj.Metadata.LastModified.IsZero() {
+				p.undated++
 				slog.WarnContext(ctx, "Object skipped by the lifecycle policies",
 					slog.String("key", obj.Key),
 					slog.String("reason", "the listing gave no modification time, so its age is unknown"))
@@ -627,8 +633,8 @@ func warnNotApplied(ctx context.Context, policyID string, reason error) {
 		slog.String("error", reason.Error()))
 }
 
-// notApplied returns the error that names the policies the pass did not apply,
-// and nil when there are none.
+// notApplied returns the error that names the policies the pass did not apply
+// and counts the objects it could not judge, and nil when there are none.
 func (p *pass) notApplied() error {
 	var reasons []string
 	if len(p.leftOut) > 0 {
@@ -642,6 +648,10 @@ func (p *pass) notApplied() error {
 	if len(p.providerOnly) > 0 {
 		reasons = append(reasons, fmt.Sprintf("only the storage provider of backend %q can apply these lifecycle rules, so the pass did not: %q",
 			p.opts.Backend, p.providerOnly))
+	}
+	if p.undated > 0 {
+		reasons = append(reasons, fmt.Sprintf("the listing of backend %q gave no modification time, so the pass left these objects alone: %d",
+			p.opts.Backend, p.undated))
 	}
 	if len(reasons) == 0 {
 		return nil
