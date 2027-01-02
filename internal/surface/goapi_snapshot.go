@@ -464,6 +464,9 @@ func (s *snapshot) addMembers(symbol, params string, named *types.Named) {
 		s.add(symbol, "struct%s", params)
 		if isComparable(named) {
 			s.add(symbol, "comparable")
+			for _, param := range freeParams(named) {
+				s.add(symbol, "%s %s", kindComparableForAny, param)
+			}
 		}
 		s.addFields(symbol, "", "", named, u, map[*types.Struct]bool{})
 		s.addPromotedFields(symbol, named, u, map[*types.Struct]bool{})
@@ -495,11 +498,45 @@ func positional(u *types.Struct) []string {
 // unexported field can end that. A generic type counts as comparable when it is
 // with comparable type arguments.
 func isComparable(named *types.Named) bool {
-	n := named.TypeParams().Len()
-	if n == 0 || named.TypeArgs().Len() > 0 {
+	return isComparableWith(named, nil)
+}
+
+// kindComparableForAny names a type parameter of a generic type that is comparable
+// with any argument for it, also with one that is not comparable itself.
+const kindComparableForAny = "comparable-for-any"
+
+// freeParams returns the names of the type parameters that do not decide whether a
+// comparable generic type is comparable. An unexported field can change that, and
+// then == and map keys no longer accept the type with some arguments. A parameter
+// whose constraint allows only comparable arguments is not in the list, because no
+// argument shows the difference.
+func freeParams(named *types.Named) []string {
+	if named.TypeArgs().Len() > 0 {
+		return nil
+	}
+	var free []string
+	for param := range named.TypeParams().TypeParams() {
+		if !types.Comparable(param) && isComparableWith(named, param) {
+			free = append(free, param.Obj().Name())
+		}
+	}
+	return free
+}
+
+// isComparableWith is isComparable with an argument for the parameter changed that
+// is not comparable. A nil changed stands for none.
+func isComparableWith(named *types.Named, changed *types.TypeParam) bool {
+	if named.TypeParams().Len() == 0 || named.TypeArgs().Len() > 0 {
 		return types.Comparable(named)
 	}
-	args := slices.Repeat([]types.Type{types.Typ[types.Int]}, n)
+	var args []types.Type
+	for param := range named.TypeParams().TypeParams() {
+		if param == changed {
+			args = append(args, types.NewSlice(types.Typ[types.Int]))
+		} else {
+			args = append(args, types.Typ[types.Int])
+		}
+	}
 	// The arguments need not satisfy the constraints: nothing uses the type.
 	instance, err := types.Instantiate(nil, named, args, false)
 	return err == nil && types.Comparable(instance)
