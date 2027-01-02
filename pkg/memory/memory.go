@@ -172,10 +172,11 @@ func (m *Memory) GetMetadata(ctx context.Context, key string) (*common.Metadata,
 	default:
 	}
 
+	// The lock is held through the copy: UpdateMetadata swaps obj.metadata.
 	m.mu.RLock()
-	obj, exists := m.objects[key]
-	m.mu.RUnlock()
+	defer m.mu.RUnlock()
 
+	obj, exists := m.objects[key]
 	if !exists {
 		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
 	}

@@ -465,7 +465,6 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 			_ = file.Close()
 			return nil, fmt.Errorf("decryption failed: %w", err)
 		}
-		// Note: file will be closed when decryptedData is closed
 		// Get file size for logging
 		info, err := root.Stat(name)
 		if err == nil {
@@ -474,7 +473,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		} else {
 			log.Printf("[LOCAL] ✓ GET '%s' ← %s (decrypted)", key, path)
 		}
-		return decryptedData, nil
+		return &decryptedFile{ReadCloser: decryptedData, file: file}, nil
 	}
 
 	// Get file size for logging
@@ -487,6 +486,23 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	}
 
 	return file, nil
+}
+
+// decryptedFile is the plaintext of an encrypted object file. Close closes the
+// decrypting stream and the file, whether or not the stream closes its source.
+type decryptedFile struct {
+	io.ReadCloser
+	file io.Closer
+}
+
+// Close returns the first error. That the decrypting stream closed the file
+// already is not one.
+func (d *decryptedFile) Close() error {
+	err := d.ReadCloser.Close()
+	if ferr := d.file.Close(); err == nil && !errors.Is(ferr, fs.ErrClosed) {
+		err = ferr
+	}
+	return err
 }
 
 // GetMetadata retrieves only the metadata for an object.
@@ -504,7 +520,8 @@ func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, 
 	return l.loadMetadata(key)
 }
 
-// UpdateMetadata updates the metadata for an existing object.
+// UpdateMetadata replaces the metadata of an existing object, except for the
+// at-rest encryption fields, which the store keeps as it wrote them.
 func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -537,7 +554,51 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 
-	return l.saveMetadata(key, metadata)
+	custom, err := l.keepEncryptionFields(key, metadata.Custom)
+	if err != nil {
+		return err
+	}
+	updated := *metadata
+	updated.Custom = custom
+	return l.saveMetadata(key, &updated)
+}
+
+// atRestFieldPrefix starts the names of the custom metadata pairs the store
+// itself writes for an object it encrypted.
+const atRestFieldPrefix = "at_rest_encryption_"
+
+// isAtRestField reports whether the store owns the custom metadata pair k.
+func isAtRestField(k string) bool {
+	return len(k) >= len(atRestFieldPrefix) && strings.EqualFold(k[:len(atRestFieldPrefix)], atRestFieldPrefix)
+}
+
+// keepEncryptionFields returns custom with the at-rest encryption fields of the
+// stored metadata of key, which say how the object was encrypted and do not
+// change with its metadata. Such fields in custom are ignored, and custom is
+// not modified. A sidecar that is missing or does not parse has none to keep.
+func (l *Local) keepEncryptionFields(key string, custom map[string]string) (map[string]string, error) {
+	stored, err := l.loadMetadata(key)
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return nil, err
+	}
+	kept := make(map[string]string, len(custom))
+	for k, v := range custom {
+		if !isAtRestField(k) {
+			kept[k] = v
+		}
+	}
+	if stored != nil {
+		for k, v := range stored.Custom {
+			if isAtRestField(k) {
+				kept[k] = v
+			}
+		}
+	}
+	if len(kept) == 0 {
+		kept = nil
+	}
+	return kept, nil
 }
 
 // Delete removes an object from the backend.
@@ -613,7 +674,8 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
 // empty, stopping below the store's own directory. A directory that still holds
-// an object, a sidecar or an upload is kept, since os.Remove refuses it.
+// an object, a sidecar or an upload is kept, since removeDir refuses it, and so
+// is an object that took the name of a directory another delete pruned.
 //
 // It holds the write side of pruneMu, so it waits for the writers that are
 // between creating a directory and creating a file in it.
@@ -625,7 +687,7 @@ func (l *Local) pruneEmptyDirs(dir string) {
 	l.pruneMu.Lock()
 	defer l.pruneMu.Unlock()
 	for dir = rootName(dir); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
-		if err := root.Remove(dir); err != nil {
+		if err := removeDir(root, dir); err != nil {
 			return
 		}
 	}

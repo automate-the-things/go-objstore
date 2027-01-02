@@ -856,6 +856,37 @@ func TestAzure_UpdateMetadata_SetHTTPHeadersError(t *testing.T) {
 	}
 }
 
+// TestAzure_UpdateMetadata_HeadersErrorKeepsCustom records the limit that
+// docs/architecture/storage-layer.md states: the custom pairs are stored by a
+// first request, which a failure of the second one does not undo.
+func TestAzure_UpdateMetadata_HeadersErrorKeepsCustom(t *testing.T) {
+	errHeaders := errors.New("headers error")
+	stored := map[string]string{"owner": "old"}
+	a := &Azure{container: &mockContainerEnhanced{
+		newBlockBlobFn: func(string) BlobAPI {
+			return &mockBlob{
+				setMetadataFn: func(_ context.Context, metadata map[string]string) error {
+					stored = metadata
+					return nil
+				},
+				setHTTPHeadersFn: func(context.Context, azblob.BlobHTTPHeaders) error {
+					return errHeaders
+				},
+			}
+		},
+	}}
+	err := a.UpdateMetadata(t.Context(), "key", &common.Metadata{
+		ContentType: "text/plain",
+		Custom:      map[string]string{"owner": "new"},
+	})
+	if !errors.Is(err, errHeaders) {
+		t.Fatalf("UpdateMetadata error = %v, want %v", err, errHeaders)
+	}
+	if stored["owner"] != "new" {
+		t.Fatalf("stored custom pairs = %v, want the ones of the failed update", stored)
+	}
+}
+
 // TestAzure_UpdateMetadata_SetMetadataError_NonStorage covers a non-StorageError
 // from SetMetadata propagating unchanged.
 func TestAzure_UpdateMetadata_SetMetadataError_NonStorage(t *testing.T) {
