@@ -130,6 +130,8 @@ local.AddPolicy(policy)
 
 `.tmp-lifecycle` and the directories in it may be symbolic links to other directories in the store, but not to the storage directory itself. A policy file would then have the name of an object, and a store with other settings could overwrite it. While there is such a link, a store with a persistent lifecycle manager does not open, and every call that reads or changes an object or the policies fails with `ErrInvalidArgument`, in every `local` store on the directory. Remove the link to use the directory again.
 
+The policy file itself must not be a symbolic link, because the file it leads to may be an object that a client wrote. The same holds for its lock file and for the file it is staged in. The store looks at the name each time it opens one of them. A store whose policy file is a link does not open, and when a link takes the place of the file later, every call that reads or changes the policies fails with `ErrInvalidArgument` and a pass removes nothing. Put the file itself there.
+
 **Move a policy file with a custom name**: an older release stored `conf/policies.json` under that name in the storage directory. A server with other settings may have let a client write there, so the file is not read. When it exists and `.tmp-lifecycle/conf/policies.json` does not, the store does not open, and the error names both paths. A file with a metadata sidecar beside it (`conf/policies.json.metadata.json`) is an object that a client stored: the store opens, and a warning names both paths. Stop every process that uses the directory, read the file, and move it if its policies are yours:
 
 ```bash
