@@ -59,6 +59,10 @@ type objectServer struct {
 	objects map[string]objectRequest
 	status  int    // the answer to every put, when it is not zero
 	onPut   func() // called before a put is answered
+
+	// conflicts is the number of creates of a created key that get a 409, as
+	// from a service that still works on the first one.
+	conflicts int
 }
 
 func newObjectServer(t *testing.T) *objectServer {
@@ -90,6 +94,9 @@ func (o *objectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case o.status != 0:
 			w.WriteHeader(o.status)
+		case found && o.conflicts > 0 && r.Header.Get("If-None-Match") == "*" && stored.header.Get("If-None-Match") == "*":
+			o.conflicts--
+			w.WriteHeader(http.StatusConflict)
 		case found && r.Header.Get("If-None-Match") == "*":
 			w.WriteHeader(http.StatusPreconditionFailed)
 		default:
@@ -389,13 +396,16 @@ func TestPutIfAbsentMapsStatus(t *testing.T) {
 }
 
 // TestPutIfAbsentSuite runs the shared suite through the real client. Its
-// stopped creates have bodies that cannot be rewound.
+// stopped creates have bodies that cannot be rewound, and the endpoint answers
+// some of the creates at once with a conflict.
 func TestPutIfAbsentSuite(t *testing.T) {
 	conditionaltest.Run(t, func(t *testing.T) common.Storage {
-		store := endpointStore(t, newObjectServer(t), "true")
+		srv := newObjectServer(t)
+		srv.conflicts = 20
+		store := endpointStore(t, srv, "true")
 		allowPlainPut(t, store)
 		return store
-	})
+	}, conditionaltest.RetryUnavailable())
 }
 
 // TestPutIfAbsentTemporaryFile checks that no copy of a body stays behind.
