@@ -265,6 +265,12 @@ func unknownVersion(s *suite) {
 		}
 	}
 	s.expectRefused(testKey, "", common.ErrInvalidArgument)
+
+	// The refused removals took no version away.
+	s.expectIDs(s.expectHistory(testKey, len(issued)), issued...)
+	s.expectIDs(s.expectHistory(otherKey, len(own)), own...)
+	s.expectVersion(testKey, issued[1], firstContent, firstType)
+	s.expectCurrent(testKey, secondContent, secondType)
 	s.expectCurrent(otherKey, secondContent, secondType)
 }
 
@@ -450,7 +456,8 @@ func (s *suite) expectNoObject(key string) {
 	}
 }
 
-// expectRefused checks that reading and restoring the version answer want.
+// expectRefused checks that reading, restoring and removing the version answer
+// want. The store has no retention floor, so no removal is refused for one.
 func (s *suite) expectRefused(key, versionID string, want error) {
 	s.Helper()
 	ctx := context.Background()
@@ -462,6 +469,9 @@ func (s *suite) expectRefused(key, versionID string, want error) {
 	}
 	if _, err := s.store.RestoreVersion(ctx, key, versionID); !errors.Is(err, want) {
 		s.Errorf("RestoreVersion %q %q = %v, want %v", key, versionID, err, want)
+	}
+	if err := s.store.RemoveVersion(ctx, key, versionID); !errors.Is(err, want) {
+		s.Errorf("RemoveVersion %q %q = %v, want %v", key, versionID, err, want)
 	}
 }
 

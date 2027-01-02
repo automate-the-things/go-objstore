@@ -51,6 +51,8 @@ const (
 	oldestFirst       fault = "the list starts with the oldest version"
 	endlessPages      fault = "the list never ends"
 	noNoncurrentSince fault = "an earlier version has no NoncurrentSince"
+	removesUnknown    fault = "removing an unknown version answers no error"
+	removesNewest     fault = "a refused removal takes the newest version away"
 )
 
 type entry struct {
@@ -292,8 +294,31 @@ func (f *fakeStore) RestoreVersion(_ context.Context, key, versionID string) (st
 	return id, nil
 }
 
-func (f *fakeStore) RemoveVersion(context.Context, string, string) error {
-	return common.ErrRetentionFloor
+// RemoveVersion removes a version or a delete marker. The fake has no retention
+// floor. When the latest entry goes, the one before it becomes the latest.
+func (f *fakeStore) RemoveVersion(_ context.Context, key, versionID string) error {
+	h := f.history[key]
+	i := slices.IndexFunc(h, func(e entry) bool { return e.info.VersionID == versionID })
+	if versionID == "" || i < 0 {
+		if f.fault == removesNewest && len(h) > 0 {
+			f.history[key] = h[1:]
+		}
+		switch {
+		case f.fault == removesUnknown:
+			return nil
+		case versionID == "":
+			return fmt.Errorf("%w: empty version ID", common.ErrInvalidArgument)
+		default:
+			return common.ErrVersionNotFound
+		}
+	}
+	latest := i == 0 && h[0].info.NoncurrentSince.IsZero()
+	h = slices.Delete(h, i, i+1)
+	if latest && len(h) > 0 {
+		h[0].info.NoncurrentSince = time.Time{}
+	}
+	f.history[key] = h
+	return nil
 }
 
 // recorder is a reporter that keeps the failures of a case.
@@ -372,6 +397,8 @@ func TestSuiteFailsOnBrokenRule(t *testing.T) {
 		{dropOnSuspend, "suspending removes nothing"},
 		{returnsToOff, "state never returns to off"},
 		{answersCurrent, "unknown version"},
+		{removesUnknown, "unknown version"},
+		{removesNewest, "unknown version"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want+": "+string(tt.fault), func(t *testing.T) {
@@ -381,6 +408,22 @@ func TestSuiteFailsOnBrokenRule(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A removal on the fake takes away the one version it names, and the version
+// before the latest becomes the current object again.
+func TestFakeRemovesVersion(t *testing.T) {
+	s := newSuite(t, newFake(noFault))
+	s.switchTo(common.VersioningEnabled)
+	s.put(testKey, firstContent, firstType)
+	s.put(testKey, secondContent, secondType)
+	got := ids(s.expectHistory(testKey, 2))
+	if err := s.store.RemoveVersion(context.Background(), testKey, got[0]); err != nil {
+		t.Fatalf("RemoveVersion: %v", err)
+	}
+	s.expectRefused(testKey, got[0], common.ErrVersionNotFound)
+	s.expectIDs(s.expectHistory(testKey, 1), got[1])
+	s.expectCurrent(testKey, firstContent, firstType)
 }
 
 // plainStore is a Storage without the capability.
