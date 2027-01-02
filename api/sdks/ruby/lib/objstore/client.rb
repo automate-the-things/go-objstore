@@ -328,6 +328,7 @@ module ObjectStore
     # @return [Hash] Response with :success and :message keys
     #
     # @raise [ProviderOnlyPolicyError] if only the storage provider can apply the policy
+    # @raise [InvalidKeepNewestError] if keep_newest is not a whole number in the int32 range
     # @raise [ValidationError] if policy is invalid
     # @raise [ServerError] if server encounters an error
     #
