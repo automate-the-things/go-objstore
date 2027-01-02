@@ -490,6 +490,7 @@ class GrpcClient:
 
         Raises:
             ProviderOnlyPolicyError: If only the storage provider can apply the policy
+            InvalidKeepNewestError: If keep_newest is not a whole number in the int32 range
             ObjectStoreError: On failure
         """
         require_writable(policy)
@@ -502,6 +503,7 @@ class GrpcClient:
                 destination_type=policy.destination_type or "",
                 destination_settings=policy.destination_settings,
                 provider_only=policy.provider_only,
+                keep_newest=policy.keep_newest,
             )
             request = objstore_pb2.AddPolicyRequest(policy=proto_policy)
             response = self.stub.AddPolicy(request, timeout=self.timeout, metadata=self._call_metadata())
@@ -559,6 +561,7 @@ class GrpcClient:
                     destination_type=p.destination_type or None,
                     destination_settings=dict(p.destination_settings),
                     provider_only=p.provider_only,
+                    keep_newest=p.keep_newest,
                 )
                 for p in response.policies
             ]

@@ -13,11 +13,10 @@ from tenacity import (
 )
 
 from objstore._http import build_auth_headers, handle_http_error
-from objstore._policies import require_writable
+from objstore._policies import REFUSED_POLICY_ERRORS, policy_body, require_writable
 from objstore.exceptions import (
     ConnectionError,
     ObjectNotFoundError,
-    ProviderOnlyPolicyError,
     TimeoutError,
 )
 from objstore.models import (
@@ -686,7 +685,7 @@ class RestClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_not_exception_type(ProviderOnlyPolicyError),
+        retry=retry_if_not_exception_type(REFUSED_POLICY_ERRORS),
         reraise=True,
     )
     def add_policy(self, policy: LifecyclePolicy) -> PolicyResponse:
@@ -700,6 +699,7 @@ class RestClient:
 
         Raises:
             ProviderOnlyPolicyError: If only the storage provider can apply the policy
+            InvalidKeepNewestError: If keep_newest is not a whole number in the int32 range
             ObjectStoreError: On failure
         """
         require_writable(policy)
@@ -708,7 +708,7 @@ class RestClient:
         try:
             response = self.session.post(
                 url,
-                json=policy.model_dump(exclude_none=True),
+                json=policy_body(policy),
                 headers={"Content-Type": "application/json"},
                 timeout=self.timeout,
             )

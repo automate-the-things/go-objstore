@@ -120,6 +120,23 @@ class TestLifecyclePolicy:
         # Should default to 30 days
         assert policy.retention_seconds == 30 * 86400
 
+    def test_keep_newest_round_trip(self) -> None:
+        """Test that the number of backup sets to keep survives serialization."""
+        policy = LifecyclePolicy(id="policy5", prefix="backups/", action="delete", keep_newest=3)
+        assert LifecyclePolicy(**policy.model_dump()).keep_newest == 3
+        assert LifecyclePolicy.model_validate_json(policy.model_dump_json()).keep_newest == 3
+
+    def test_keep_newest_absent_reads_as_zero(self) -> None:
+        """Test that a listing without the field reads as zero."""
+        listed = '{"id": "policy6", "prefix": "logs/", "retention_seconds": 60, "action": "delete"}'
+        assert LifecyclePolicy.model_validate_json(listed).keep_newest == 0
+
+    @pytest.mark.parametrize("count", [1.5, 3.0, True, "3", None])
+    def test_keep_newest_is_a_whole_number(self, count: object) -> None:
+        """Test that a count that is not a whole number is refused."""
+        with pytest.raises(ValueError, match="keep_newest"):
+            LifecyclePolicy(id="policy7", prefix="backups/", action="delete", keep_newest=count)
+
 
 class TestReplicationPolicy:
     """Test ReplicationPolicy model."""

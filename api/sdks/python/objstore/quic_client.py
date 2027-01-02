@@ -6,7 +6,7 @@ from typing import AsyncIterator, BinaryIO, Dict, Optional, Union
 import httpx
 
 from objstore._http import build_auth_headers, handle_http_error
-from objstore._policies import require_writable
+from objstore._policies import policy_body, require_writable
 from objstore.exceptions import (
     ConnectionError,
     ObjectStoreError,
@@ -732,13 +732,14 @@ class QuicClient:
 
         Raises:
             ProviderOnlyPolicyError: If only the storage provider can apply the policy
+            InvalidKeepNewestError: If keep_newest is not a whole number in the int32 range
             ObjectStoreError: On failure
         """
         require_writable(policy)
         url = self._url("policies")
 
         try:
-            response = await self.client.post(url, json=policy.model_dump(exclude_none=True))
+            response = await self.client.post(url, json=policy_body(policy))
 
             if response.status_code in (200, 201):
                 data = response.json()
