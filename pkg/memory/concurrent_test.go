@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -91,8 +92,9 @@ func TestIsNotFound(t *testing.T) {
 }
 
 // TestConcurrentPutGetSameKey asserts that readers of one key only ever see
-// one complete payload written by a writer: never a torn mix of two, and
-// never an empty or missing object once the first write has landed.
+// one complete payload: never a torn mix of two, and never an empty or missing
+// object. The seed is a payload no writer uses: a read may return it only when
+// no overwrite had returned before the read started.
 func TestConcurrentPutGetSameKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), concurrentTimeout)
 	defer cancel()
@@ -114,8 +116,9 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		payloads[string(data[w])] = struct{}{}
 	}
 
-	// The first write lands before any reader starts.
-	if err := m.PutWithContext(ctx, key, bytes.NewReader(data[0])); err != nil {
+	// The seed lands before any reader starts.
+	seed := string(bytes.Repeat([]byte{'0'}, size))
+	if err := m.PutWithContext(ctx, key, strings.NewReader(seed)); err != nil {
 		t.Fatalf("seed Put: %v", err)
 	}
 
@@ -125,7 +128,7 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		reading sync.WaitGroup
 		active  atomic.Int64 // readers still reading
 		left    atomic.Int64 // writers still writing
-		landed  atomic.Int64 // writes done since the start
+		landed  atomic.Int64 // overwrites that have returned
 		checked atomic.Int64 // payloads verified between two writes of the run
 	)
 	active.Store(readers)
@@ -170,6 +173,13 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 				if err != nil {
 					errs.report(fmt.Errorf("reader %d: read: %w", r, err))
 					return
+				}
+				if string(got) == seed {
+					if started {
+						errs.report(fmt.Errorf("reader %d: read the seed after an overwrite returned", r))
+						return
+					}
+					continue
 				}
 				if _, ok := payloads[string(got)]; !ok {
 					errs.report(fmt.Errorf("reader %d: torn or unknown payload of %d bytes", r, len(got)))
