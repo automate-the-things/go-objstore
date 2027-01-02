@@ -458,7 +458,7 @@ While a store has a keep-newest policy, a policy without the setting leaves ever
 | S3, GCS, Azure | `AddPolicy` refuses it with an error that is both `common.ErrInvalidPolicy` and `common.ErrNotSupported`. The rules of the provider look at one object at a time and cannot count sets |
 
 - On a platform without the store lock, such as Windows, the local backend stores and lists the policy, and a pass deletes nothing; see [Several processes on one directory](#several-processes-on-one-directory).
-- Only the Go API sets it. `objstore policy add`, the servers and the SDKs have no option for it yet and do not show it. A policy that one of them adds under the same ID replaces the policy and has no `KeepNewest`.
+- The Go API sets it, and the servers take and return it as `keep_newest`. `objstore policy add` and the SDKs have no option for it yet and do not show it. A policy that one of them adds under the same ID replaces the policy and has no `KeepNewest`.
 - An earlier release reads the policy file without an error and ignores the setting, so its passes delete by age alone. Use a release with the setting in every process on the directory before you add such a policy.
 
 A [backup repository](#backup-repositories) is not a list of sets: its snapshots share objects. Do not put a keep-newest policy on one.
