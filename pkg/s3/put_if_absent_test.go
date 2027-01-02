@@ -444,6 +444,38 @@ func TestPutIfAbsentSeekableReaderFails(t *testing.T) {
 	}
 }
 
+// errSeekBack is the error of a stuckAtEnd.
+var errSeekBack = errors.New("seek back failed")
+
+// stuckAtEnd reports its offsets, and then does not leave its end: a body that
+// was measured cannot be read from its start.
+type stuckAtEnd struct{ *strings.Reader }
+
+func (r stuckAtEnd) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekStart {
+		return 0, errSeekBack
+	}
+	return r.Reader.Seek(offset, whence)
+}
+
+// TestPutIfAbsentSeekBackFails checks that a body that cannot go back to its
+// start is refused, and not sent as what is left of it.
+func TestPutIfAbsentSeekBackFails(t *testing.T) {
+	srv := newObjectServer(t)
+	store := endpointStore(t, srv, "true")
+	err := store.PutIfAbsent(context.Background(), "key", stuckAtEnd{strings.NewReader("body")}, nil)
+	if !errors.Is(err, errSeekBack) {
+		t.Errorf("PutIfAbsent = %v, want %v", err, errSeekBack)
+	}
+	_, err = store.UploadPart(context.Background(), "key", "upload", 1, stuckAtEnd{strings.NewReader("body")}, 4)
+	if !errors.Is(err, errSeekBack) {
+		t.Errorf("UploadPart = %v, want %v", err, errSeekBack)
+	}
+	if reqs := srv.requests(); len(reqs) != 0 {
+		t.Errorf("requests = %+v, want none", reqs)
+	}
+}
+
 func TestPutIfAbsentCancelledDuringRequest(t *testing.T) {
 	srv := newObjectServer(t)
 	store := endpointStore(t, srv, "true")
