@@ -133,10 +133,11 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	}
 
 	// Directories that held objects, and the staging directory once its
-	// uploads are gone, are left behind empty. Only those go: os.Remove
-	// refuses a directory that still holds an object, a sidecar or an upload.
+	// uploads are gone, are left behind empty. Only those go: removeDir
+	// refuses a directory that still holds an object, a sidecar or an upload,
+	// and a file that took the name of a directory since it was listed.
 	removeEmptyDirs(dir, name)
-	if err := dir.Remove(name); err != nil {
+	if err := removeDir(dir, name); err != nil {
 		if entries, rerr := fs.ReadDir(dir.FS(), name); rerr == nil && len(entries) > 0 {
 			return fmt.Errorf("%w: %s", common.ErrBucketNotEmpty, name)
 		}
@@ -158,7 +159,7 @@ func removeEmptyDirs(root *os.Root, dir string) {
 		}
 		sub := filepath.Join(dir, e.Name())
 		removeEmptyDirs(root, sub)
-		_ = root.Remove(sub) // fails, as wanted, while the directory holds anything
+		_ = removeDir(root, sub) // fails, as wanted, while the directory holds anything
 	}
 }
 
