@@ -504,7 +504,8 @@ func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, 
 	return l.loadMetadata(key)
 }
 
-// UpdateMetadata updates the metadata for an existing object.
+// UpdateMetadata replaces the metadata of an existing object, except for the
+// at-rest encryption fields, which the store keeps as it wrote them.
 func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -537,7 +538,51 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 
-	return l.saveMetadata(key, metadata)
+	custom, err := l.keepEncryptionFields(key, metadata.Custom)
+	if err != nil {
+		return err
+	}
+	updated := *metadata
+	updated.Custom = custom
+	return l.saveMetadata(key, &updated)
+}
+
+// atRestFieldPrefix starts the names of the custom metadata pairs the store
+// itself writes for an object it encrypted.
+const atRestFieldPrefix = "at_rest_encryption_"
+
+// isAtRestField reports whether the store owns the custom metadata pair k.
+func isAtRestField(k string) bool {
+	return len(k) >= len(atRestFieldPrefix) && strings.EqualFold(k[:len(atRestFieldPrefix)], atRestFieldPrefix)
+}
+
+// keepEncryptionFields returns custom with the at-rest encryption fields of the
+// stored metadata of key, which say how the object was encrypted and do not
+// change with its metadata. Such fields in custom are ignored, and custom is
+// not modified. A sidecar that is missing or does not parse has none to keep.
+func (l *Local) keepEncryptionFields(key string, custom map[string]string) (map[string]string, error) {
+	stored, err := l.loadMetadata(key)
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return nil, err
+	}
+	kept := make(map[string]string, len(custom))
+	for k, v := range custom {
+		if !isAtRestField(k) {
+			kept[k] = v
+		}
+	}
+	if stored != nil {
+		for k, v := range stored.Custom {
+			if isAtRestField(k) {
+				kept[k] = v
+			}
+		}
+	}
+	if len(kept) == 0 {
+		kept = nil
+	}
+	return kept, nil
 }
 
 // Delete removes an object from the backend.
