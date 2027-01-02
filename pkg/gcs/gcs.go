@@ -42,7 +42,8 @@ const (
 
 // Small internal interfaces to enable unit tests without real GCS.
 type gcsObject interface {
-	NewWriter(ctx context.Context) io.WriteCloser
+	// NewWriter writes the object with the given attributes; nil sets none.
+	NewWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	Attrs(ctx context.Context) (*storage.ObjectAttrs, error)
@@ -88,7 +89,15 @@ func (i iteratorWrapper) Next() (*storage.ObjectAttrs, error) {
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	gcsNewWriterFn    = func(o *storage.ObjectHandle, ctx context.Context) io.WriteCloser { w := o.NewWriter(ctx); return w }
+	gcsNewWriterFn = func(o *storage.ObjectHandle, ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+		w := o.NewWriter(ctx)
+		if attrs != nil {
+			w.ContentType = attrs.ContentType
+			w.ContentEncoding = attrs.ContentEncoding
+			w.Metadata = attrs.Metadata
+		}
+		return w
+	}
 	gcsNewReaderFn    = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) { return o.NewReader(ctx) }
 	gcsDeleteFn       = func(o *storage.ObjectHandle, ctx context.Context) error { return o.Delete(ctx) }
 	gcsAttrsFn        = func(o *storage.ObjectHandle, ctx context.Context) (*storage.ObjectAttrs, error) { return o.Attrs(ctx) }
@@ -101,8 +110,8 @@ var (
 	}
 )
 
-func (o objectWrapper) NewWriter(ctx context.Context) io.WriteCloser {
-	return gcsNewWriterFn(o.ObjectHandle, ctx)
+func (o objectWrapper) NewWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+	return gcsNewWriterFn(o.ObjectHandle, ctx, attrs)
 }
 func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
@@ -184,19 +193,9 @@ func (g *GCS) configureClient(settings map[string]string) error {
 	return nil
 }
 
-// Put stores an object in the backend.
+// Put stores an object in the backend. It is PutWithMetadata without metadata.
 func (g *GCS) Put(key string, data io.Reader) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(context.Background())
-	if _, err := io.Copy(w, data); err != nil {
-		// Close the writer to release resources; ignore the close error since
-		// the copy error is the primary failure.
-		_ = w.Close()
-		return err
-	}
-	return w.Close()
+	return g.PutWithMetadata(context.Background(), key, data, nil)
 }
 
 // Get retrieves an object from the backend. A missing key returns an error
@@ -222,12 +221,10 @@ func objectError(err error, key string) error {
 	return err
 }
 
-// Delete removes an object from the backend.
+// Delete removes an object from the backend. A missing key returns an error
+// that wraps common.ErrKeyNotFound.
 func (g *GCS) Delete(key string) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	return g.client.Bucket(g.bucket).Object(key).Delete(context.Background())
+	return g.DeleteWithContext(context.Background(), key)
 }
 
 // List returns a list of keys that start with the given prefix.
