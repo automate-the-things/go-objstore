@@ -100,7 +100,7 @@ var (
 			return nil, err
 		}
 		body := resp.Body(azblob.RetryReaderOptions{})
-		if err := checkRangeAnswer(resp.Response(), offset, count, size); err != nil {
+		if err := checkRangeAnswer(resp.Response(), offset, count, size, ifMatch); err != nil {
 			_ = body.Close()
 			return nil, err
 		}
@@ -118,7 +118,7 @@ var (
 		return &BlobProperties{
 			Size:            resp.ContentLength(),
 			ContentType:     resp.ContentType(),
-			ContentEncoding: resp.ContentEncoding(),
+			ContentEncoding: contentEncodings(resp.Response()),
 			LastModified:    resp.LastModified(),
 			ETag:            string(resp.ETag()),
 			Metadata:        resp.NewMetadata(),
