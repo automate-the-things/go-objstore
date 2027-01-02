@@ -37,6 +37,8 @@ import (
 const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
+
+	fieldKeepNewest = "keep_newest"
 )
 
 // policiesLeftOutError marks the error of a policy pass that left policies out.
@@ -288,6 +290,11 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 				fieldProviderOnly: map[string]any{
 					schemaType:        schemaBoolean,
 					schemaDescription: "Set on a listed policy that only the storage provider can apply. A policy with it set is refused.",
+				},
+				fieldKeepNewest: map[string]any{
+					schemaType:        "integer",
+					schemaDescription: "Number of backup sets. A 'delete' policy keeps this many of the newest complete sets under the prefix at any age. The prefix must be empty or end in '/'. Zero means not set.",
+					"minimum":         0,
 				},
 			},
 			schemaRequired: []string{"id", "retention_seconds", "action"},
@@ -767,6 +774,10 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	if providerOnly {
 		return "", common.ErrProviderOnlyPolicy
 	}
+	keepNewest, err := countArg(args, fieldKeepNewest)
+	if err != nil {
+		return "", err
+	}
 
 	if action != actionDelete && action != actionArchive {
 		return "", ErrInvalidAction
@@ -803,10 +814,11 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
-		ID:        id,
-		Prefix:    prefix,
-		Retention: retention,
-		Action:    action,
+		ID:         id,
+		Prefix:     prefix,
+		Retention:  retention,
+		Action:     action,
+		KeepNewest: keepNewest,
 	}
 
 	// Create archiver if action is "archive"
@@ -902,6 +914,9 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 		if providerrule.Marked(&policy) {
 			policyResults[i][fieldProviderOnly] = true
 		}
+		if policy.KeepNewest != 0 {
+			policyResults[i][fieldKeepNewest] = policy.KeepNewest
+		}
 	}
 
 	result := map[string]any{
@@ -978,6 +993,29 @@ func boolArg(args map[string]any, name string) (bool, error) {
 		return false, fmt.Errorf("%w: %s must be a boolean", ErrInvalidParameter, name)
 	}
 	return value, nil
+}
+
+// countArg is stringArg for a whole number from 0 to the largest the gRPC field
+// can carry, with 0 when the argument is absent. The range is checked before the
+// number is converted to an integer.
+func countArg(args map[string]any, name string) (int, error) {
+	raw, ok := args[name]
+	if !ok {
+		return 0, nil
+	}
+	value := math.NaN()
+	switch v := raw.(type) {
+	case float64:
+		value = v
+	case int64:
+		value = float64(v)
+	case int:
+		value = float64(v)
+	}
+	if value != math.Trunc(value) || value < 0 || value > math.MaxInt32 {
+		return 0, fmt.Errorf("%w: %s must be a whole number from 0 to %d", ErrInvalidParameter, name, math.MaxInt32)
+	}
+	return int(value), nil
 }
 
 // requiredStringArg is stringArg for an argument that must be there and not
