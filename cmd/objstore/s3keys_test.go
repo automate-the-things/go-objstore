@@ -96,15 +96,15 @@ func TestS3KeysCommand(t *testing.T) {
 		ids, secrets = append(ids, key["access_key_id"]), append(secrets, key["secret_access_key"])
 	}
 
-	code, listed, stderr := objstore(t, "s3keys", "list", "--key-file", keyFile)
+	code, listed, stderr := objstore(t, "s3keys", "list", "--key-file", keyFile, "--passphrase-file", passphraseFile)
 	if want := ids[0] + "\n" + ids[1] + "\n"; code != 0 || listed != want {
 		t.Errorf("list: exit code %d, output %q, want %q: %s", code, listed, want, stderr)
 	}
-	code, removed, stderr := objstore(t, "s3keys", "remove", ids[0], "--key-file", keyFile)
+	code, removed, stderr := objstore(t, "s3keys", "remove", ids[0], "--key-file", keyFile, "--passphrase-file", passphraseFile)
 	if code != 0 {
 		t.Fatalf("remove: exit code %d: %s", code, stderr)
 	}
-	code, left, stderr := objstore(t, "s3keys", "list", "--key-file", keyFile)
+	code, left, stderr := objstore(t, "s3keys", "list", "--key-file", keyFile, "--passphrase-file", passphraseFile)
 	if code != 0 || left != ids[1]+"\n" {
 		t.Errorf("list after remove: exit code %d, output %q, want %q: %s", code, left, ids[1], stderr)
 	}
@@ -173,9 +173,14 @@ func TestS3KeysCommandRefuses(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "no key file", args: []string{"list"}, want: `"key-file" not set`},
+		{name: "no key file", args: []string{"list", "--passphrase-file", passphraseFile}, want: `"key-file" not set`},
 		{name: "init with no passphrase file", args: []string{"init", "--key-file", keyFile}, want: `"passphrase-file" not set`},
 		{name: "add with no passphrase file", args: []string{"add", "--key-file", keyFile}, want: `"passphrase-file" not set`},
+		{name: "list with no passphrase file", args: []string{"list", "--key-file", keyFile}, want: `"passphrase-file" not set`},
+		{
+			name: "remove with no passphrase file", want: `"passphrase-file" not set`,
+			args: []string{"remove", "AAAABBBBCCCCDDDDEEEE", "--key-file", keyFile},
+		},
 		{
 			name: "passphrase as an argument", want: "accepts 0 arg(s)",
 			args: []string{"add", "horse", "--key-file", keyFile, "--passphrase-file", passphraseFile},
@@ -190,13 +195,16 @@ func TestS3KeysCommandRefuses(t *testing.T) {
 		},
 		{
 			name: "unknown access key", want: keyfile.ErrKeyNotFound.Error(),
-			args: []string{"remove", "horse", "--key-file", keyFile},
+			args: []string{"remove", "horse", "--key-file", keyFile, "--passphrase-file", passphraseFile},
 		},
 		{
 			name: "add under xkms", want: `provider "xkms"`,
 			args: []string{"add", "--key-file", xkms, "--passphrase-file", passphraseFile},
 		},
-		{name: "list under xkms", args: []string{"list", "--key-file", xkms}, want: `provider "xkms"`},
+		{
+			name: "list under xkms", want: `provider "xkms"`,
+			args: []string{"list", "--key-file", xkms, "--passphrase-file", passphraseFile},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -223,12 +231,12 @@ func TestS3KeysCommandHardensFirst(t *testing.T) {
 	hardenProcess = func() (enclave.ProcessHardening, error) { return enclave.ProcessHardening{}, errHarden }
 
 	for _, args := range [][]string{
-		{"init", "--passphrase-file", passphraseFile},
-		{"add", "--passphrase-file", passphraseFile},
+		{"init"},
+		{"add"},
 		{"remove", "AAAABBBBCCCCDDDDEEEE"},
 		{"list"},
 	} {
-		code, _, stderr := objstore(t, append([]string{"s3keys", "--key-file", keyFile}, args...)...)
+		code, _, stderr := objstore(t, append([]string{"s3keys", "--key-file", keyFile, "--passphrase-file", passphraseFile}, args...)...)
 		if code != 1 || !strings.Contains(stderr, errHarden.Error()) {
 			t.Errorf("%s: exit code %d, %q, want the refusal", args[0], code, stderr)
 		}

@@ -93,7 +93,7 @@ func TestS3KeysCommands(t *testing.T) {
 	if err := InitS3KeysCommand(t.Context(), keyFile, passphraseFile); err != nil {
 		t.Fatalf("InitS3KeysCommand: %v", err)
 	}
-	if ids, err := ListS3KeysCommand(keyFile); err != nil || len(ids) != 0 {
+	if ids, err := ListS3KeysCommand(t.Context(), keyFile, passphraseFile); err != nil || len(ids) != 0 {
 		t.Errorf("list of a new file = %v, %v", ids, err)
 	}
 
@@ -125,13 +125,13 @@ func TestS3KeysCommands(t *testing.T) {
 	if got := openS3TestFile(t, keyFile, ids); !slices.Equal(got, secrets) {
 		t.Error("the secrets in the file are not those that add showed")
 	}
-	if got, err := ListS3KeysCommand(keyFile); err != nil || !slices.Equal(got, ids) {
+	if got, err := ListS3KeysCommand(t.Context(), keyFile, passphraseFile); err != nil || !slices.Equal(got, ids) {
 		t.Errorf("list = %v, %v, want %v", got, err, ids)
 	}
-	if err := RemoveS3KeyCommand(keyFile, ids[0]); err != nil {
+	if err := RemoveS3KeyCommand(t.Context(), keyFile, passphraseFile, ids[0]); err != nil {
 		t.Fatalf("RemoveS3KeyCommand: %v", err)
 	}
-	if got, err := ListS3KeysCommand(keyFile); err != nil || !slices.Equal(got, ids[1:]) {
+	if got, err := ListS3KeysCommand(t.Context(), keyFile, passphraseFile); err != nil || !slices.Equal(got, ids[1:]) {
 		t.Errorf("list after remove = %v, %v, want %v", got, err, ids[1:])
 	}
 	if got := openS3TestFile(t, keyFile, ids[1:]); !slices.Equal(got, secrets[1:]) {
@@ -162,7 +162,7 @@ func TestS3KeysCommandsRefuse(t *testing.T) {
 	if err := AddS3KeyCommand(t.Context(), &shown, keyFile, passphraseFile, FormatText); err != nil {
 		t.Fatalf("AddS3KeyCommand: %v", err)
 	}
-	ids, err := ListS3KeysCommand(keyFile)
+	ids, err := ListS3KeysCommand(t.Context(), keyFile, passphraseFile)
 	if err != nil {
 		t.Fatalf("ListS3KeysCommand: %v", err)
 	}
@@ -182,12 +182,16 @@ func TestS3KeysCommandsRefuse(t *testing.T) {
 			return "", InitS3KeysCommand(t.Context(), path, passphraseFile)
 		}
 	}
-	remove := func(_ *testing.T, path string) (string, error) {
-		return "", RemoveS3KeyCommand(path, "NOSUCHACCESSKEYID")
+	remove := func(passphraseFile, id string) func(*testing.T, string) (string, error) {
+		return func(t *testing.T, path string) (string, error) {
+			return "", RemoveS3KeyCommand(t.Context(), path, passphraseFile, id)
+		}
 	}
-	list := func(_ *testing.T, path string) (string, error) {
-		ids, err := ListS3KeysCommand(path)
-		return strings.Join(ids, " "), err
+	list := func(passphraseFile string) func(*testing.T, string) (string, error) {
+		return func(t *testing.T, path string) (string, error) {
+			ids, err := ListS3KeysCommand(t.Context(), path, passphraseFile)
+			return strings.Join(ids, " "), err
+		}
 	}
 	tests := []struct {
 		name    string
@@ -203,10 +207,13 @@ func TestS3KeysCommandsRefuse(t *testing.T) {
 		{name: "add with no passphrase file", file: keyFile, command: add(wrong+".missing", 3), want: fs.ErrNotExist},
 		{name: "add that shows no secret", file: keyFile, command: add(passphraseFile, 1), want: errS3TestWrite},
 		{name: "add with a cut line", file: keyFile, command: add(passphraseFile, 2), want: errS3TestWrite},
-		{name: "remove an unknown access key", file: keyFile, command: remove, want: keyfile.ErrKeyNotFound},
+		{name: "remove an unknown access key", file: keyFile, command: remove(passphraseFile, "NOSUCHACCESSKEYID"), want: keyfile.ErrKeyNotFound},
+		{name: "remove with a wrong passphrase", file: keyFile, command: remove(wrong, ids[0]), want: keyseam.ErrUnwrap},
+		{name: "remove with an open passphrase file", file: keyFile, command: remove(open, ids[0]), want: keyfile.ErrPermissions},
+		{name: "list with a wrong passphrase", file: keyFile, command: list(wrong), want: keyseam.ErrUnwrap},
 		{name: "add under xkms", file: xkms, command: add(passphraseFile, 3), want: ErrS3KeyProvider, wantMsg: `"xkms"`},
-		{name: "remove under xkms", file: xkms, command: remove, want: ErrS3KeyProvider, wantMsg: `"xkms"`},
-		{name: "list under xkms", file: xkms, command: list, want: ErrS3KeyProvider, wantMsg: `"xkms"`},
+		{name: "remove under xkms", file: xkms, command: remove(passphraseFile, ids[0]), want: ErrS3KeyProvider, wantMsg: `"xkms"`},
+		{name: "list under xkms", file: xkms, command: list(passphraseFile), want: ErrS3KeyProvider, wantMsg: `"xkms"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -251,7 +258,7 @@ func TestAddS3KeyCommandNamesKeyThatStays(t *testing.T) {
 	if !errors.Is(err, errS3TestWrite) || !errors.Is(err, keyfile.ErrBusy) {
 		t.Fatalf("error = %v, want the failed write and ErrBusy", err)
 	}
-	ids, lerr := ListS3KeysCommand(keyFile)
+	ids, lerr := ListS3KeysCommand(t.Context(), keyFile, passphraseFile)
 	if lerr != nil || len(ids) != 1 {
 		t.Fatalf("list = %v, %v, want one access key", ids, lerr)
 	}

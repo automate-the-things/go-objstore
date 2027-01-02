@@ -825,8 +825,8 @@ The commands work on local files. They open no storage backend, and --server
 does not apply to them.`,
 	Example: `  objstore s3keys init --key-file s3-keys.json --passphrase-file s3-passphrase   # Create the key file
   objstore s3keys add --key-file s3-keys.json --passphrase-file s3-passphrase    # Add an access key
-  objstore s3keys list --key-file s3-keys.json                                   # List the access key IDs
-  objstore s3keys remove <access-key-id> --key-file s3-keys.json                 # Remove an access key`,
+  objstore s3keys list --key-file s3-keys.json --passphrase-file s3-passphrase   # List the access key IDs
+  objstore s3keys remove <access-key-id> --key-file s3-keys.json --passphrase-file s3-passphrase   # Remove an access key`,
 }
 
 var s3keysInitCmd = &cobra.Command{
@@ -836,8 +836,7 @@ var s3keysInitCmd = &cobra.Command{
 is.`,
 	Example: `  objstore s3keys init --key-file s3-keys.json --passphrase-file s3-passphrase`,
 	Args:    cobra.ExactArgs(0),
-	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile string, format cli.OutputFormat) error {
-		passphraseFile, _ := cmd.Flags().GetString("passphrase-file")
+	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile, passphraseFile string, format cli.OutputFormat) error {
 		if err := cli.InitS3KeysCommand(cmd.Context(), keyFile, passphraseFile); err != nil {
 			return err
 		}
@@ -853,20 +852,20 @@ var s3keysAddCmd = &cobra.Command{
 The secret is not shown again.`,
 	Example: `  objstore s3keys add --key-file s3-keys.json --passphrase-file s3-passphrase`,
 	Args:    cobra.ExactArgs(0),
-	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile string, format cli.OutputFormat) error {
-		passphraseFile, _ := cmd.Flags().GetString("passphrase-file")
+	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile, passphraseFile string, format cli.OutputFormat) error {
 		return cli.AddS3KeyCommand(cmd.Context(), cmd.OutOrStdout(), keyFile, passphraseFile, format)
 	}),
 }
 
 var s3keysRemoveCmd = &cobra.Command{
-	Use:     "remove <access-key-id>",
-	Short:   "Remove an access key",
-	Long:    `Remove an access key from the key file. It needs no passphrase.`,
-	Example: `  objstore s3keys remove <access-key-id> --key-file s3-keys.json`,
+	Use:   "remove <access-key-id>",
+	Short: "Remove an access key",
+	Long: `Remove an access key from the key file. The passphrase must be the one of the
+key file.`,
+	Example: `  objstore s3keys remove <access-key-id> --key-file s3-keys.json --passphrase-file s3-passphrase`,
 	Args:    cobra.ExactArgs(1),
-	RunE: runS3Keys(func(cmd *cobra.Command, args []string, keyFile string, format cli.OutputFormat) error {
-		if err := cli.RemoveS3KeyCommand(keyFile, args[0]); err != nil {
+	RunE: runS3Keys(func(cmd *cobra.Command, args []string, keyFile, passphraseFile string, format cli.OutputFormat) error {
+		if err := cli.RemoveS3KeyCommand(cmd.Context(), keyFile, passphraseFile, args[0]); err != nil {
 			return err
 		}
 		printS3KeysResult(cmd, fmt.Sprintf("Successfully removed access key '%s'", args[0]), format)
@@ -875,13 +874,14 @@ var s3keysRemoveCmd = &cobra.Command{
 }
 
 var s3keysListCmd = &cobra.Command{
-	Use:     "list",
-	Short:   "List the access key IDs",
-	Long:    `List the IDs of the access keys in the key file. It needs no passphrase and shows no secret.`,
-	Example: `  objstore s3keys list --key-file s3-keys.json`,
+	Use:   "list",
+	Short: "List the access key IDs",
+	Long: `List the IDs of the access keys in the key file, never a secret. The passphrase
+must be the one of the key file.`,
+	Example: `  objstore s3keys list --key-file s3-keys.json --passphrase-file s3-passphrase`,
 	Args:    cobra.ExactArgs(0),
-	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile string, format cli.OutputFormat) error {
-		ids, err := cli.ListS3KeysCommand(keyFile)
+	RunE: runS3Keys(func(cmd *cobra.Command, _ []string, keyFile, passphraseFile string, format cli.OutputFormat) error {
+		ids, err := cli.ListS3KeysCommand(cmd.Context(), keyFile, passphraseFile)
 		if err != nil {
 			return err
 		}
@@ -893,7 +893,7 @@ var s3keysListCmd = &cobra.Command{
 // runS3Keys returns the RunE of an s3keys command. It hardens the process
 // before command opens a file, and refuses to go on when that fails.
 func runS3Keys(
-	command func(cmd *cobra.Command, args []string, keyFile string, format cli.OutputFormat) error,
+	command func(cmd *cobra.Command, args []string, keyFile, passphraseFile string, format cli.OutputFormat) error,
 ) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		format := cli.OutputFormat(globalConfig.OutputFormat)
@@ -901,10 +901,14 @@ func runS3Keys(
 		if err != nil {
 			return err
 		}
+		passphraseFile, err := cmd.Flags().GetString("passphrase-file")
+		if err != nil {
+			return err
+		}
 		if _, err = hardenProcess(); err != nil {
 			err = fmt.Errorf("harden the process: %w", err)
 		} else {
-			err = command(cmd, args, keyFile, format)
+			err = command(cmd, args, keyFile, passphraseFile, format)
 		}
 		if err != nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), cli.FormatError(err, format))
@@ -1018,10 +1022,8 @@ Use "{{.CommandPath}} [command] --help" for more information about a command.{{e
 	// S3 key file command flags
 	s3keysCmd.PersistentFlags().String("key-file", "", "key file of the S3 API")
 	_ = s3keysCmd.MarkPersistentFlagRequired("key-file")
-	for _, cmd := range []*cobra.Command{s3keysInitCmd, s3keysAddCmd} {
-		cmd.Flags().String("passphrase-file", "", "file that holds the passphrase of the key file")
-		_ = cmd.MarkFlagRequired("passphrase-file")
-	}
+	s3keysCmd.PersistentFlags().String("passphrase-file", "", "file that holds the passphrase of the key file")
+	_ = s3keysCmd.MarkPersistentFlagRequired("passphrase-file")
 
 	// Add S3 key file subcommands
 	s3keysCmd.AddCommand(s3keysInitCmd)
