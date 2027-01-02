@@ -1,6 +1,6 @@
 # CLI Configuration
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 Configuration reference for the objstore command-line interface.
@@ -83,6 +83,58 @@ backend-region: us-east-1
 # Credentials from the AWS credential chain
 # Never hardcode credentials in config
 ```
+
+## S3 Key File
+
+`objstore s3keys` makes and changes the key file that holds the access keys of
+the S3 API. Every secret in the file is encrypted under a passphrase:
+
+```bash
+objstore s3keys init --key-file s3-keys.json --passphrase-file s3-passphrase
+objstore s3keys add --key-file s3-keys.json --passphrase-file s3-passphrase
+objstore s3keys list --key-file s3-keys.json
+objstore s3keys remove <access-key-id> --key-file s3-keys.json
+```
+
+| Command | Description |
+|---------|-------------|
+| `init` | Creates the key file, mode 0600, with no access key. An existing file is left as it is |
+| `add` | Makes an access key ID and a secret, adds them to the file and shows them |
+| `list` | Lists the access key IDs, never a secret |
+| `remove` | Removes an access key |
+
+| Flag | Commands | Description |
+|------|----------|-------------|
+| `--key-file` | all | Path of the key file. Required |
+| `--passphrase-file` | `init`, `add` | Path of the file that holds the passphrase. Required |
+
+Both are flags only: the config file and the environment do not set them. No
+secret and no passphrase is taken as an argument or from the environment.
+
+`add` shows the secret once, and no command shows it again. When the output is
+lost, remove the access key and add another.
+
+The passphrase is the content of its file without one line ending at the end.
+The file is at most 4096 bytes long. There is no way to recover a lost
+passphrase.
+
+The commands refuse a key file or a passphrase file that is not a regular file,
+that the user who runs the command does not own, or that gives the group or
+others any access. A symbolic link is refused too. On a platform without these
+checks, such as Windows, the commands do not work. Whoever can write the key
+file can remove an access key or put back an older file; these checks are the
+only guard against that.
+
+A change is written to `<key-file>.new` first and then replaces the key file, so
+a failed command leaves the old file as it was. `<key-file>.new` also keeps two
+changes from running at the same time. It stays after a crash, and the next
+change then fails and names it: remove it when no other change is running.
+
+A key file whose `provider` is `xkms` is refused: the `objstore` command has the
+passphrase provider only.
+
+The commands work on local files. They open no storage backend, and `--server`
+does not apply to them.
 
 ## Environment Variable Overrides
 
