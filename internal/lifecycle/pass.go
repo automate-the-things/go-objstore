@@ -468,25 +468,61 @@ var (
 	ErrPolicyUnread = errors.New("the lifecycle policies cannot be read")
 )
 
-// authorizationKey is the context key of the policy a pass acts for.
+// authorizationKey is the context key of an authorization.
 type authorizationKey struct{}
 
-// withAuthorization returns a context that names the policy the conditional
-// delete or archive called with it is for. The two interfaces have no parameter
-// for it, and a wrapper of a storage passes a context on unchanged.
-func withAuthorization(ctx context.Context, policy *Held) context.Context {
-	return context.WithValue(ctx, authorizationKey{}, policy)
+// authorization is the policy a pass acts for, and the storage that gave it.
+type authorization struct {
+	policy  *Held
+	storage common.Storage
+}
+
+// authorize returns a context that names the policy the conditional delete or
+// archive called with it is for. The two interfaces have no parameter for it,
+// and a wrapper of a storage passes a context on unchanged.
+func (p *pass) authorize(ctx context.Context, policy *Held) context.Context {
+	return context.WithValue(ctx, authorizationKey{}, &authorization{policy: policy, storage: p.storage})
 }
 
 // AuthorizedBy returns the policy, at the revision the pass read, that a
 // conditional delete or archive called with ctx is for. It is nil for a call
 // that no pass made.
 func AuthorizedBy(ctx context.Context) *Held {
-	policy, ok := ctx.Value(authorizationKey{}).(*Held)
+	authorized, ok := ctx.Value(authorizationKey{}).(*authorization)
 	if !ok {
 		return nil
 	}
-	return policy
+	return authorized.policy
+}
+
+// StillGiven asks the storage of the pass that made ctx for its policies again,
+// and returns ErrPolicyChanged when the one the pass acts for is not among them,
+// or an error that wraps ErrPolicyUnread when there is no answer. That storage
+// may be a wrapper of store that keeps policies of its own, or gives only some
+// of those store holds, so what store holds does not tell it. store calls this
+// right before it removes an object, and must hold no lock that GetPolicies
+// takes. The answer is nil for a pass over store itself and for a call that no
+// pass made.
+func StillGiven(ctx context.Context, store common.Storage) error {
+	authorized, ok := ctx.Value(authorizationKey{}).(*authorization)
+	if !ok || authorized.storage == store {
+		return nil
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, policyReadWait, errPolicyReadBusy)
+	defer cancel()
+	policies, _, err := readUntilDone(ctx, authorized.storage, func() ([]common.LifecyclePolicy, []string, error) {
+		policies, err := authorized.storage.GetPolicies()
+		return policies, nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPolicyUnread, err)
+	}
+	for i := range policies {
+		if SameRule(&policies[i], &authorized.policy.Policy) && !providerrule.Marked(&policies[i]) {
+			return nil
+		}
+	}
+	return ErrPolicyChanged
 }
 
 // lookedUp returns policy with the revision a CurrentPolicy call found it at.
@@ -573,7 +609,7 @@ func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ c
 		if err == nil && held {
 			err = agreed(policy, &current.Policy)
 		}
-		return withAuthorization(ctx, &current), current.Policy, held, err
+		return p.authorize(ctx, &current), current.Policy, held, err
 	}
 	// A wrapper that hides the store from policyrev.Of comes here. An equal
 	// policy added again before this lookup counts as the same one then.
@@ -586,12 +622,12 @@ func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ c
 			return ctx, current, true, err
 		}
 		acting, err := lookedUp(ctx, &current)
-		return withAuthorization(ctx, &acting), current, err == nil, err
+		return p.authorize(ctx, &acting), current, err == nil, err
 	}
 	// Nothing here can look the policy up. The store that removes the object
 	// may be able to, so the call names the policy all the same.
 	acting, err := lookedUp(ctx, policy)
-	return withAuthorization(ctx, &acting), *policy, err == nil, err
+	return p.authorize(ctx, &acting), *policy, err == nil, err
 }
 
 // act carries out actions. The error it returns stops the pass.
