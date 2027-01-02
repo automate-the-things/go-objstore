@@ -72,7 +72,7 @@ import {
   ProtoGetReplicationStatusResponse,
   ProtoReplicationPolicy,
 } from '../grpc-types';
-import { ConnectionError } from '../errors';
+import { ConnectionError, ServerError } from '../errors';
 import {
   validatePutRequest,
   validateGetRequest,
@@ -89,6 +89,18 @@ import {
   validateGetReplicationPolicyRequest,
   validateGetReplicationStatusRequest,
 } from '../validation';
+
+/**
+ * Converts a decoded 64-bit field to a number. The proto loader gives such a
+ * field as a string. A value that a number cannot hold exactly is an error.
+ */
+function toSafeInteger(value: number | string, field: string): number {
+  const result = Number(value);
+  if (!Number.isSafeInteger(result)) {
+    throw new ServerError(`${field} is not a safe integer: ${value}`);
+  }
+  return result;
+}
 
 export class GrpcClient implements IObjectStoreClient {
   private client: GrpcServiceClient;
@@ -390,28 +402,29 @@ export class GrpcClient implements IObjectStoreClient {
   }
 
   async getPolicies(request: GetPoliciesRequest = {}): Promise<GetPoliciesResponse> {
-    return new Promise((resolve, reject) => {
-      this.client.getPolicies({ prefix: request.prefix || '' }, this.callMeta, (error: grpc.ServiceError | null, response: ProtoGetPoliciesResponse) => {
+    const response = await new Promise<ProtoGetPoliciesResponse>((resolve, reject) => {
+      this.client.getPolicies({ prefix: request.prefix || '' }, this.callMeta, (error: grpc.ServiceError | null, answer: ProtoGetPoliciesResponse) => {
         if (error) {
           reject(this.handleGrpcError(error));
           return;
         }
-
-        resolve({
-          policies: response.policies.map((p) => ({
-            id: p.id,
-            prefix: p.prefix,
-            retentionSeconds: p.retentionSeconds,
-            action: p.action,
-            destinationType: p.destinationType,
-            destinationSettings: p.destinationSettings,
-            providerOnly: p.providerOnly ?? false,
-          })),
-          success: response.success,
-          message: response.message,
-        });
+        resolve(answer);
       });
     });
+
+    return {
+      policies: response.policies.map((p) => ({
+        id: p.id,
+        prefix: p.prefix,
+        retentionSeconds: toSafeInteger(p.retentionSeconds, 'retentionSeconds'),
+        action: p.action,
+        destinationType: p.destinationType,
+        destinationSettings: p.destinationSettings,
+        providerOnly: p.providerOnly ?? false,
+      })),
+      success: response.success,
+      message: response.message,
+    };
   }
 
   async applyPolicies(_request: ApplyPoliciesRequest = {}): Promise<ApplyPoliciesResponse> {
@@ -488,61 +501,63 @@ export class GrpcClient implements IObjectStoreClient {
   async getReplicationPolicies(
     _request: GetReplicationPoliciesRequest = {}
   ): Promise<GetReplicationPoliciesResponse> {
-    return new Promise((resolve, reject) => {
-      this.client.getReplicationPolicies({}, this.callMeta, (error: grpc.ServiceError | null, response: ProtoGetReplicationPoliciesResponse) => {
+    const response = await new Promise<ProtoGetReplicationPoliciesResponse>((resolve, reject) => {
+      this.client.getReplicationPolicies({}, this.callMeta, (error: grpc.ServiceError | null, answer: ProtoGetReplicationPoliciesResponse) => {
         if (error) {
           reject(this.handleGrpcError(error));
           return;
         }
-
-        resolve({
-          policies: response.policies.map((p: ProtoReplicationPolicy) => ({
-            id: p.id,
-            sourceBackend: p.sourceBackend,
-            sourceSettings: p.sourceSettings,
-            sourcePrefix: p.sourcePrefix,
-            destinationBackend: p.destinationBackend,
-            destinationSettings: p.destinationSettings,
-            checkIntervalSeconds: Number(p.checkIntervalSeconds),
-            lastSyncTime: p.lastSyncTime ? new Date(p.lastSyncTime.seconds * 1000) : undefined,
-            enabled: p.enabled,
-            encryption: p.encryption,
-            replicationMode: p.replicationMode,
-          })),
-        });
+        resolve(answer);
       });
     });
+
+    return {
+      policies: response.policies.map((p: ProtoReplicationPolicy) => ({
+        id: p.id,
+        sourceBackend: p.sourceBackend,
+        sourceSettings: p.sourceSettings,
+        sourcePrefix: p.sourcePrefix,
+        destinationBackend: p.destinationBackend,
+        destinationSettings: p.destinationSettings,
+        checkIntervalSeconds: toSafeInteger(p.checkIntervalSeconds, 'checkIntervalSeconds'),
+        lastSyncTime: p.lastSyncTime ? new Date(p.lastSyncTime.seconds * 1000) : undefined,
+        enabled: p.enabled,
+        encryption: p.encryption,
+        replicationMode: p.replicationMode,
+      })),
+    };
   }
 
   async getReplicationPolicy(
     request: GetReplicationPolicyRequest
   ): Promise<GetReplicationPolicyResponse> {
     validateGetReplicationPolicyRequest(request);
-    return new Promise((resolve, reject) => {
-      this.client.getReplicationPolicy({ id: request.id }, this.callMeta, (error: grpc.ServiceError | null, response: ProtoGetReplicationPolicyResponse) => {
+    const response = await new Promise<ProtoGetReplicationPolicyResponse>((resolve, reject) => {
+      this.client.getReplicationPolicy({ id: request.id }, this.callMeta, (error: grpc.ServiceError | null, answer: ProtoGetReplicationPolicyResponse) => {
         if (error) {
           reject(this.handleGrpcError(error));
           return;
         }
-
-        const p = response.policy;
-        resolve({
-          policy: {
-            id: p.id,
-            sourceBackend: p.sourceBackend,
-            sourceSettings: p.sourceSettings,
-            sourcePrefix: p.sourcePrefix,
-            destinationBackend: p.destinationBackend,
-            destinationSettings: p.destinationSettings,
-            checkIntervalSeconds: Number(p.checkIntervalSeconds),
-            lastSyncTime: p.lastSyncTime ? new Date(p.lastSyncTime.seconds * 1000) : undefined,
-            enabled: p.enabled,
-            encryption: p.encryption,
-            replicationMode: p.replicationMode,
-          },
-        });
+        resolve(answer);
       });
     });
+
+    const p = response.policy;
+    return {
+      policy: {
+        id: p.id,
+        sourceBackend: p.sourceBackend,
+        sourceSettings: p.sourceSettings,
+        sourcePrefix: p.sourcePrefix,
+        destinationBackend: p.destinationBackend,
+        destinationSettings: p.destinationSettings,
+        checkIntervalSeconds: toSafeInteger(p.checkIntervalSeconds, 'checkIntervalSeconds'),
+        lastSyncTime: p.lastSyncTime ? new Date(p.lastSyncTime.seconds * 1000) : undefined,
+        enabled: p.enabled,
+        encryption: p.encryption,
+        replicationMode: p.replicationMode,
+      },
+    };
   }
 
   async triggerReplication(
