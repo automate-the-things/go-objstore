@@ -1314,6 +1314,11 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 	if err != nil {
 		return err
 	}
+	// A wrapper the pass is over may read its policies from this store, so only the
+	// archive lock is held.
+	if err := lifecycle.StillGiven(ctx, l); err != nil {
+		return keptError(key, err)
+	}
 	return l.removeRevision(ctx, key, judged, file, func(remove func() error) error {
 		if err := copies.check(l, key); err != nil {
 			return err
@@ -2413,7 +2418,13 @@ func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time
 	}
 	err = whileAllowed(func() error { return l.deleteLocked(key) })
 	if errors.Is(err, lifecycle.ErrPolicyChanged) || errors.Is(err, lifecycle.ErrPolicyUnread) {
-		return fmt.Errorf("%s was copied and stays in the store: %w", key, err)
+		return keptError(key, err)
 	}
 	return err
+}
+
+// keptError reports that key was not removed after its copy because of err, an
+// answer about the policies.
+func keptError(key string, err error) error {
+	return fmt.Errorf("%s was copied and stays in the store: %w", key, err)
 }
