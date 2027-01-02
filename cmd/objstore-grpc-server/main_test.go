@@ -14,6 +14,8 @@
 package main
 
 import (
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -33,7 +35,7 @@ func TestMain(m *testing.M) {
 // stopped and before it ends.
 func TestStop(t *testing.T) {
 	addr := servertest.FreeAddr(t)
-	p := servertest.Start(t, addr, "-addr", addr)
+	p := servertest.Start(t, exec.Command(os.Args[0], "-addr", addr), addr)
 	servertest.WaitOpen(t, addr)
 	p.Terminate()
 	p.CheckStopped(0)
@@ -43,7 +45,7 @@ func TestStop(t *testing.T) {
 // client keeps a call open.
 func TestStop_OpenCall(t *testing.T) {
 	addr := servertest.FreeAddr(t)
-	p := servertest.Start(t, addr, "-addr", addr)
+	p := servertest.Start(t, exec.Command(os.Args[0], "-addr", addr), addr)
 	servertest.WaitOpen(t, addr)
 
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))

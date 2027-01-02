@@ -14,6 +14,8 @@
 package main
 
 import (
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/cmd/internal/servertest"
@@ -24,7 +26,7 @@ func TestMain(m *testing.M) { servertest.Main(m, main) }
 // TestStop checks that the command closes its store after its transport has
 // stopped and before it ends.
 func TestStop(t *testing.T) {
-	p := servertest.Start(t, "", "-addr", "127.0.0.1:0", "-selfsigned")
+	p := servertest.Start(t, exec.Command(os.Args[0], "-addr", "127.0.0.1:0", "-selfsigned"), "")
 	p.WaitFor("server listening")
 	p.Terminate()
 	p.CheckStopped(0)
@@ -33,6 +35,6 @@ func TestStop(t *testing.T) {
 // TestStop_NoCertificate checks that a command that cannot start its transport
 // closes its store too.
 func TestStop_NoCertificate(t *testing.T) {
-	p := servertest.Start(t, "", "-addr", "127.0.0.1:0")
+	p := servertest.Start(t, exec.Command(os.Args[0], "-addr", "127.0.0.1:0"), "")
 	p.CheckStopped(1)
 }
