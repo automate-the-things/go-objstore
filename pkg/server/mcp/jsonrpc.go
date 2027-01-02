@@ -296,7 +296,7 @@ func (h *RPCHandler) handleResourcesList(ctx context.Context, params *json.RawMe
 		}
 	}
 
-	resources, err := h.server.ListResources(ctx, listParams.Cursor)
+	resources, nextCursor, err := h.server.ListResources(ctx, listParams.Cursor)
 	if err != nil {
 		// Map through the shared taxonomy: classifies the error and sanitizes
 		// the message (no internal paths/details leak to clients).
@@ -307,9 +307,13 @@ func (h *RPCHandler) handleResourcesList(ctx context.Context, params *json.RawMe
 		}
 	}
 
-	return map[string]any{
+	result := map[string]any{
 		"resources": resources,
-	}, nil
+	}
+	if nextCursor != "" {
+		result["nextCursor"] = nextCursor
+	}
+	return result, nil
 }
 
 // handleResourcesRead handles the resources/read request

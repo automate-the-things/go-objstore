@@ -642,14 +642,14 @@ func TestRESTClient_List_WithAllOptions(t *testing.T) {
 		if r.URL.Query().Get("delimiter") != "/" {
 			t.Errorf("expected delimiter /, got %s", r.URL.Query().Get("delimiter"))
 		}
-		if r.URL.Query().Get("max_results") != "10" {
-			t.Errorf("expected max_results 10, got %s", r.URL.Query().Get("max_results"))
+		if r.URL.Query().Get("limit") != "10" {
+			t.Errorf("expected limit 10, got %s", r.URL.Query().Get("limit"))
 		}
-		if r.URL.Query().Get("continue_from") != "token123" {
-			t.Errorf("expected continue_from token123, got %s", r.URL.Query().Get("continue_from"))
+		if r.URL.Query().Get("token") != "token123" {
+			t.Errorf("expected token token123, got %s", r.URL.Query().Get("token"))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"Objects":[],"CommonPrefixes":["test/a/","test/b/"],"NextToken":"abc","Truncated":true}`))
+		w.Write([]byte(`{"objects":[],"common_prefixes":["test/a/","test/b/"],"next_token":"abc","truncated":true}`))
 	}))
 	defer server.Close()
 

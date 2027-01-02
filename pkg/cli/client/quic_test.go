@@ -188,14 +188,14 @@ func TestQUICClient_List_WithOptions(t *testing.T) {
 		if r.URL.Query().Get("delimiter") != "/" {
 			t.Errorf("expected delimiter /, got %s", r.URL.Query().Get("delimiter"))
 		}
-		if r.URL.Query().Get("max_results") != "50" {
-			t.Errorf("expected max_results 50, got %s", r.URL.Query().Get("max_results"))
+		if r.URL.Query().Get("max") != "50" {
+			t.Errorf("expected max 50, got %s", r.URL.Query().Get("max"))
 		}
-		if r.URL.Query().Get("continue_from") != "token456" {
-			t.Errorf("expected continue_from token456, got %s", r.URL.Query().Get("continue_from"))
+		if r.URL.Query().Get("continue") != "token456" {
+			t.Errorf("expected continue token456, got %s", r.URL.Query().Get("continue"))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"Objects":[],"CommonPrefixes":["test/sub/"],"NextToken":"next","Truncated":true}`))
+		w.Write([]byte(`{"objects":[],"prefixes":["test/sub/"],"next_token":"next","truncated":true}`))
 	}))
 	defer server.Close()
 

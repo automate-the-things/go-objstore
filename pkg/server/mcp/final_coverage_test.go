@@ -140,7 +140,7 @@ func TestResourceWorkflow(t *testing.T) {
 	}
 
 	// List all resources
-	resources, err := manager.ListResources(ctx, "")
+	resources, _, err := manager.ListResources(ctx, "")
 	if err != nil {
 		t.Fatalf("failed to list resources: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestResourceManager_ListResourcesNoMetadata(t *testing.T) {
 	storage.objects["file1.txt"] = []byte("data1")
 	// Don't add metadata
 
-	resources, err := manager.ListResources(context.Background(), "")
+	resources, _, err := manager.ListResources(context.Background(), "")
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}

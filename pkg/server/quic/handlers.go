@@ -638,9 +638,15 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An empty listing is [], never null
+	objects := result.Objects
+	if objects == nil {
+		objects = []*common.ObjectInfo{}
+	}
+
 	// Build response
 	response := map[string]any{
-		"objects":   result.Objects,
+		"objects":   objects,
 		"truncated": result.Truncated,
 	}
 

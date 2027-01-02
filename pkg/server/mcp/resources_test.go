@@ -32,7 +32,7 @@ func TestResourceManager_ListResources(t *testing.T) {
 	storage.PutWithContext(context.Background(), "file2.txt", strings.NewReader("data2"))
 	storage.PutWithContext(context.Background(), "dir/file3.txt", strings.NewReader("data3"))
 
-	resources, err := manager.ListResources(context.Background(), "")
+	resources, _, err := manager.ListResources(context.Background(), "")
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestResourceManager_ListResourcesWithPrefix(t *testing.T) {
 	storage.PutWithContext(context.Background(), "test/file2.txt", strings.NewReader("data2"))
 	storage.PutWithContext(context.Background(), "other/file3.txt", strings.NewReader("data3"))
 
-	resources, err := manager.ListResources(context.Background(), "")
+	resources, _, err := manager.ListResources(context.Background(), "")
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestResourceManager_ListResourcesWithStorageError(t *testing.T) {
 	initTestFacade(t, storage)
 	manager := NewResourceManager("", "")
 
-	_, err := manager.ListResources(context.Background(), "")
+	_, _, err := manager.ListResources(context.Background(), "")
 	if err == nil {
 		t.Error("expected error when list fails")
 	}
