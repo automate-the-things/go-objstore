@@ -49,28 +49,56 @@ type storeKey struct {
 	bucket  string
 }
 
-// storeEntry is the place of one store in the cache. mu is held while the
-// store is opened, so a bucket is opened once however many requests wait.
+// storeEntry is the place of one bucket in the cache.
 type storeEntry struct {
-	mu    sync.Mutex
-	store common.Storage
-	dead  bool // out of the cache; look the key up again
+	// opening is held while the store is opened, so a bucket is opened once
+	// however many requests wait.
+	opening sync.Mutex
+
+	// The mutex of the cache guards these. store is set with opening held too.
+	store    common.Storage
+	leases   int           // requests that use the store
+	deleting bool          // a delete of the bucket holds the entry for itself
+	gone     bool          // out of the cache; the last holder closes the store
+	idle     chan struct{} // closed when nobody holds the entry; nil if nobody waits
 }
 
 // storeCache keeps one Storage per manager and bucket. A provider may open a
 // directory on each call of Bucket, and an upload belongs to the Storage that
 // began it.
+//
+// A request holds a lease on the entry of its bucket until it is done. A delete
+// of the bucket holds the entry alone: an object that is still being stored
+// must count when the manager looks whether the bucket is empty.
 type storeCache struct {
 	mu      sync.Mutex
 	entries map[storeKey]*storeEntry
 	closed  bool
 }
 
-func (c *storeCache) entry(key storeKey) (*storeEntry, error) {
+// hold takes the entry of key: for a request, or alone for a delete. It waits
+// until the entry is free for that, and ends with ctx. A waiting delete does
+// not hold up other requests. Call release when done.
+func (c *storeCache) hold(ctx context.Context, key storeKey, alone bool) (*storeEntry, error) {
+	for {
+		e, idle, err := c.tryHold(key, alone)
+		if err != nil || idle == nil {
+			return e, err
+		}
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// tryHold takes the entry of key, or returns what to wait for.
+func (c *storeCache) tryHold(key storeKey, alone bool) (*storeEntry, <-chan struct{}, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil, errHandlerClosed
+		return nil, nil, errHandlerClosed
 	}
 	e, ok := c.entries[key]
 	if !ok {
@@ -80,52 +108,82 @@ func (c *storeCache) entry(key storeKey) (*storeEntry, error) {
 		}
 		c.entries[key] = e
 	}
-	return e, nil
+	switch {
+	case e.deleting, alone && e.leases > 0:
+		if e.idle == nil {
+			e.idle = make(chan struct{})
+		}
+		return nil, e.idle, nil
+	case alone:
+		e.deleting = true
+	default:
+		e.leases++
+	}
+	return e, nil, nil
 }
 
-func (c *storeCache) get(ctx context.Context, key storeKey) (common.Storage, error) {
-	for {
-		e, err := c.entry(key)
-		if err != nil {
-			return nil, err
-		}
-		store, ok, err := e.open(ctx, key)
-		if err != nil {
-			c.forget(key, e)
-			return nil, err
-		}
-		if ok {
-			return store, nil
-		}
-	}
-}
-
-// open returns the store of e, opening it for the first caller. It reports
-// false when e left the cache in the meantime.
-func (e *storeEntry) open(ctx context.Context, key storeKey) (common.Storage, bool, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.dead {
-		return nil, false, nil
-	}
-	if e.store == nil {
-		store, err := key.manager.Bucket(ctx, key.bucket)
-		if err != nil {
-			e.dead = true
-			return nil, false, err
-		}
-		e.store = store
-	}
-	return e.store, true, nil
-}
-
-// forget removes e, unless its place was taken already.
-func (c *storeCache) forget(key storeKey, e *storeEntry) {
+// release ends one hold on e. gone says that the bucket no longer exists.
+func (c *storeCache) release(key storeKey, e *storeEntry, gone bool) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	if e.deleting {
+		e.deleting = false
+	} else {
+		e.leases--
+	}
+	var store common.Storage
+	if e.leases == 0 {
+		if e.idle != nil {
+			close(e.idle)
+			e.idle = nil
+		}
+		gone = gone || e.store == nil // it never opened
+		store = e.store
+	}
+	if gone {
+		c.remove(key, e)
+	}
+	if !e.gone {
+		store = nil
+	}
+	c.mu.Unlock()
+	return closeStore(store)
+}
+
+// remove takes e out of the cache. The caller holds the mutex.
+func (c *storeCache) remove(key storeKey, e *storeEntry) {
+	e.gone = true
 	if c.entries[key] == e {
 		delete(c.entries, key)
 	}
+}
+
+// drop takes e out of the cache. Its store is closed once nobody uses it.
+func (c *storeCache) drop(key storeKey, e *storeEntry) error {
+	c.mu.Lock()
+	var store common.Storage
+	if !e.gone && e.leases == 0 && !e.deleting {
+		store = e.store
+	}
+	c.remove(key, e)
+	c.mu.Unlock()
+	return closeStore(store)
+}
+
+// open returns the store of e, which the caller holds.
+func (c *storeCache) open(ctx context.Context, key storeKey, e *storeEntry) (common.Storage, error) {
+	e.opening.Lock()
+	defer e.opening.Unlock()
+	if e.store != nil {
+		return e.store, nil
+	}
+	store, err := key.manager.Bucket(ctx, key.bucket)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e.store = store
+	return store, nil
 }
 
 // opened returns the entry of key if its store is open. It waits for one that
@@ -137,33 +195,15 @@ func (c *storeCache) opened(key storeKey) *storeEntry {
 	if e == nil {
 		return nil
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.opening.Lock()
+	defer e.opening.Unlock()
 	if e.store == nil {
 		return nil
 	}
 	return e
 }
 
-// drop removes and closes the store of key. It waits for one that is being
-// opened, so no store opened before a bucket was deleted stays behind.
-func (c *storeCache) drop(key storeKey) error {
-	c.mu.Lock()
-	e := c.entries[key]
-	delete(c.entries, key)
-	c.mu.Unlock()
-	if e == nil {
-		return nil
-	}
-	return e.close()
-}
-
-func (e *storeEntry) close() error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.dead = true
-	store := e.store
-	e.store = nil
+func closeStore(store common.Storage) error {
 	switch s := store.(type) {
 	case io.Closer:
 		return s.Close()
@@ -173,20 +213,30 @@ func (e *storeEntry) close() error {
 	return nil
 }
 
+// close empties the cache. A store that is still in use is closed by the
+// request that uses it.
 func (c *storeCache) close() error {
 	c.mu.Lock()
 	entries := c.entries
 	c.entries, c.closed = nil, true
 	c.mu.Unlock()
 	var errs []error
-	for _, e := range entries {
-		errs = append(errs, e.close())
+	for key, e := range entries {
+		errs = append(errs, c.drop(key, e))
 	}
 	return errors.Join(errs...)
 }
 
-// manager returns the bucket manager of the principal.
+// expectedOwnerHeader names the account that must own the bucket.
+const expectedOwnerHeader = amzPrefix + "Expected-Bucket-Owner"
+
+// manager returns the bucket manager of the principal, which every call needs.
+// It refuses a request that states who must own the bucket: nothing here checks
+// that, and without the check the call could change the wrong bucket.
 func (h *Handler) manager(req *request) (common.BucketManager, error) {
+	if _, ok := req.r.Header[expectedOwnerHeader]; ok {
+		return nil, errNotImplemented
+	}
 	m, err := h.buckets(req.r.Context(), req.principal)
 	if err != nil {
 		return nil, err
@@ -199,8 +249,9 @@ func (h *Handler) manager(req *request) (common.BucketManager, error) {
 }
 
 // withStore runs fn on the store of the bucket that req names. A store whose
-// bucket turns out to be gone is dropped.
-func (h *Handler) withStore(req *request, fn func(common.Storage) error) error {
+// bucket turns out to be gone is dropped. The bucket is not deleted through this
+// handler before fn returns.
+func (h *Handler) withStore(req *request, fn func(common.Storage) error) (err error) {
 	m, err := h.manager(req)
 	if err != nil {
 		return err
@@ -209,18 +260,20 @@ func (h *Handler) withStore(req *request, fn func(common.Storage) error) error {
 		return err
 	}
 	key := storeKey{m, req.bucket}
-	store, err := h.stores.get(req.r.Context(), key)
+	ctx := req.r.Context()
+	e, err := h.stores.hold(ctx, key, false)
 	if err != nil {
 		return err
 	}
-	if err = fn(store); errors.Is(err, common.ErrBucketNotFound) {
-		h.dropStore(req.r.Context(), key)
+	// Deferred, since a response that breaks off panics.
+	defer func() {
+		h.logClose(ctx, key, h.stores.release(key, e, errors.Is(err, common.ErrBucketNotFound)))
+	}()
+	store, err := h.stores.open(ctx, key, e)
+	if err != nil {
+		return err
 	}
-	return err
-}
-
-func (h *Handler) dropStore(ctx context.Context, key storeKey) {
-	h.logClose(ctx, key, h.stores.drop(key))
+	return fn(store)
 }
 
 func (h *Handler) logClose(ctx context.Context, key storeKey, err error) {
@@ -237,20 +290,25 @@ type bucketConfig struct {
 	Other    []struct{} `xml:",any"`
 }
 
-// checkBucketConfig reads the body of CreateBucket.
-func (h *Handler) checkBucketConfig(body io.Reader) error {
-	data, err := io.ReadAll(io.LimitReader(body, maxBucketConfig+1))
+// checkBucketConfig reads the body of CreateBucket, and verifies the checksum
+// the request states for it.
+func (h *Handler) checkBucketConfig(req *request) error {
+	body, err := newVerifiedBody(req)
 	if err != nil {
 		return err
 	}
-	if len(data) > maxBucketConfig {
+	if req.length > maxBucketConfig {
 		return errMalformedXML
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return err
 	}
 	if len(data) == 0 {
 		return nil
 	}
 	var cfg bucketConfig
-	if err := xml.Unmarshal(data, &cfg); err != nil {
+	if err := decodeXML(data, &cfg); err != nil {
 		return errMalformedXML
 	}
 	if len(cfg.Other) > 0 {
@@ -269,7 +327,7 @@ func (h *Handler) createBucket(req *request) error {
 	if strings.EqualFold(req.r.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"), "true") {
 		return errNotImplemented
 	}
-	if err := h.checkBucketConfig(req.body); err != nil {
+	if err := h.checkBucketConfig(req); err != nil {
 		return err
 	}
 	m, err := h.manager(req)
@@ -285,8 +343,7 @@ func (h *Handler) createBucket(req *request) error {
 		return err
 	}
 	if stale != nil {
-		h.stores.forget(key, stale)
-		h.logClose(req.r.Context(), key, stale.close())
+		h.logClose(req.r.Context(), key, h.stores.drop(key, stale))
 	}
 	req.w.Header().Set("Location", "/"+req.bucket)
 	req.w.Header().Set("Content-Length", "0")
@@ -319,16 +376,22 @@ func (h *Handler) bucketLocation(req *request) error {
 	})
 }
 
-func (h *Handler) deleteBucket(req *request) error {
+func (h *Handler) deleteBucket(req *request) (err error) {
 	m, err := h.manager(req)
 	if err != nil {
 		return err
 	}
-	err = m.DeleteBucket(req.r.Context(), req.bucket)
-	if err == nil || errors.Is(err, common.ErrBucketNotFound) {
-		h.dropStore(req.r.Context(), storeKey{m, req.bucket})
-	}
+	key := storeKey{m, req.bucket}
+	ctx := req.r.Context()
+	e, err := h.stores.hold(ctx, key, true)
 	if err != nil {
+		return err
+	}
+	defer func() {
+		gone := err == nil || errors.Is(err, common.ErrBucketNotFound)
+		h.logClose(ctx, key, h.stores.release(key, e, gone))
+	}()
+	if err = m.DeleteBucket(ctx, req.bucket); err != nil {
 		return err
 	}
 	req.w.WriteHeader(http.StatusNoContent)
@@ -347,6 +410,18 @@ type ownerBody struct {
 	DisplayName string `xml:"DisplayName"`
 }
 
+// ownerOf returns the owner of the buckets that the principal of req works on.
+func (h *Handler) ownerOf(req *request) (*ownerBody, error) {
+	if h.owner == nil {
+		return &ownerBody{DefaultOwner, DefaultOwner}, nil
+	}
+	owner, err := h.owner(req.r.Context(), req.principal)
+	if err != nil {
+		return nil, err
+	}
+	return &ownerBody{owner.ID, owner.DisplayName}, nil
+}
+
 type bucketBody struct {
 	Name    string `xml:"Name"`
 	Created string `xml:"CreationDate,omitempty"`
@@ -361,7 +436,11 @@ func (h *Handler) listBuckets(req *request) error {
 	if err != nil {
 		return err
 	}
-	body := listBucketsBody{Xmlns: s3Namespace, Owner: ownerBody{req.principal.ID, req.principal.Name}}
+	owner, err := h.ownerOf(req)
+	if err != nil {
+		return err
+	}
+	body := listBucketsBody{Xmlns: s3Namespace, Owner: *owner}
 	for _, info := range infos {
 		b := bucketBody{Name: info.Name}
 		if !info.Created.IsZero() {

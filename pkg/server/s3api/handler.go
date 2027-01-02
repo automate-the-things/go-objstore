@@ -22,11 +22,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 	"github.com/jeremyhahn/go-objstore/pkg/server/middleware"
 	"github.com/jeremyhahn/go-objstore/pkg/server/s3api/sigv4"
 )
@@ -46,7 +48,21 @@ var (
 	// ErrBucketsRequired is returned by NewHandler for a Config without
 	// Buckets.
 	ErrBucketsRequired = errors.New("s3api: a bucket manager function is required")
+
+	// ErrInvalidMaxUploadSize is returned by NewHandler for a Config with a
+	// negative MaxUploadSize.
+	ErrInvalidMaxUploadSize = errors.New("s3api: the largest upload size is negative")
 )
+
+// DefaultOwner is the ID and the name of the owner that listings report when
+// the Config has no Owner.
+const DefaultOwner = "objstore"
+
+// Owner identifies who owns buckets and the objects in them.
+type Owner struct {
+	ID          string
+	DisplayName string
+}
 
 // Config configures a Handler. Keys, Authorizer, Region and Buckets are
 // required.
@@ -68,6 +84,7 @@ type Config struct {
 	// MaxUploadSize is the largest body accepted, in bytes: that of an object,
 	// or that of one part of an upload. An object made of parts can be larger,
 	// since common.MultipartUploader does not tell the sizes at completion.
+	// Zero means server.MaxUploadSize.
 	MaxUploadSize int64
 
 	// Now is the clock; nil means time.Now.
@@ -84,6 +101,12 @@ type Config struct {
 	// the same tenant on every call, and different ones for tenants that must
 	// not see each other's buckets.
 	Buckets func(ctx context.Context, p *adapters.Principal) (common.BucketManager, error)
+
+	// Owner returns the owner of the buckets that Buckets serves a principal.
+	// Listings report it, so it must be the same for all principals that share
+	// a bucket: it names the tenant and not the caller. Nil means DefaultOwner
+	// for everybody.
+	Owner func(ctx context.Context, p *adapters.Principal) (Owner, error)
 }
 
 // Handler is the S3 API as an http.Handler. It must receive each request with
@@ -97,6 +120,7 @@ type Handler struct {
 	logger     adapters.Logger
 	audit      auditlog.AuditLogger
 	buckets    func(ctx context.Context, p *adapters.Principal) (common.BucketManager, error)
+	owner      func(ctx context.Context, p *adapters.Principal) (Owner, error)
 	stores     storeCache
 }
 
@@ -111,6 +135,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, ErrRegionRequired
 	case cfg.Buckets == nil:
 		return nil, ErrBucketsRequired
+	case cfg.MaxUploadSize < 0:
+		return nil, ErrInvalidMaxUploadSize
+	}
+	if cfg.MaxUploadSize == 0 {
+		cfg.MaxUploadSize = server.MaxUploadSize
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -135,6 +164,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		logger:     cfg.Logger,
 		audit:      cfg.Audit,
 		buckets:    cfg.Buckets,
+		owner:      cfg.Owner,
 	}, nil
 }
 
@@ -152,8 +182,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = verified.Body.Close() }()
-	req := &request{w: w, r: r, body: verified.Body, length: verified.ContentLength, trailer: verified.Trailer,
-		signed: verified.PayloadSigned, principal: verified.Principal, target: parseTarget(r)}
+	query, err := parseQuery(r)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	req := &request{w: w, r: r, query: query, body: verified.Body, length: verified.ContentLength, trailer: verified.Trailer,
+		signed: verified.PayloadSigned, principal: verified.Principal, target: parseTarget(r, query)}
 	if err := h.authorize(req); err != nil {
 		h.writeError(w, r, err)
 		return
@@ -167,6 +202,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type request struct {
 	w         http.ResponseWriter
 	r         *http.Request
+	query     url.Values  // as the signature covers it; not r.URL.Query()
 	body      io.Reader   // the verified payload; r.Body is never read
 	length    int64       // of body; negative when the request does not state it
 	trailer   http.Header // filled in once body has returned io.EOF

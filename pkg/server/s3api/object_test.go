@@ -564,10 +564,10 @@ func TestBrokenBody(t *testing.T) {
 		name  string
 		store *fakeStore
 	}{
-		{"short", &fakeStore{body: "abc", md: common.Metadata{Size: 10}}},
-		{"error", &fakeStore{body: "abc", readErr: errors.New("disk"), md: common.Metadata{Size: 10}}},
+		{"short", &fakeStore{body: "abc", md: common.Metadata{Size: 10, ETag: "tag"}}},
+		{"error", &fakeStore{body: "abc", readErr: errors.New("disk"), md: common.Metadata{Size: 10, ETag: "tag"}}},
 		{"error without a length", &fakeStore{body: "abc", readErr: errors.New("tag"),
-			md: common.Metadata{Size: 10, Custom: encrypted}}},
+			md: common.Metadata{Size: 10, ETag: "tag", Custom: encrypted}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newServer(t, &fakeManager{store: tc.store}, nil)
@@ -583,7 +583,7 @@ func TestBrokenBody(t *testing.T) {
 		})
 	}
 
-	store := &fakeStore{body: "abc", md: common.Metadata{Size: 10}, err: errors.New("disk detail")}
+	store := &fakeStore{body: "abc", md: common.Metadata{Size: 10, ETag: "tag"}, err: errors.New("disk detail")}
 	srv := newServer(t, &fakeManager{store: store}, nil)
 	srv.do(t, "GET", "/bucket/key", "", "Range", "bytes=5-6").wantError(t, 500, "InternalError")
 	srv.do(t, "DELETE", "/bucket/key", "").wantError(t, 500, "InternalError")

@@ -180,7 +180,7 @@ func TestAuditOfMultipart(t *testing.T) {
 // A download that breaks off is audited as a failure, once.
 func TestAuditOfBrokenDownload(t *testing.T) {
 	audit := &recordingAudit{}
-	store := &fakeStore{body: "abc", readErr: errors.New("disk"), md: common.Metadata{Size: 10}}
+	store := &fakeStore{body: "abc", readErr: errors.New("disk"), md: common.Metadata{Size: 10, ETag: "tag"}}
 	h := newServer(t, &fakeManager{store: store}, func(c *Config) { c.Audit = audit }).handler
 	func() {
 		defer func() {

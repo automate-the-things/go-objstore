@@ -314,8 +314,8 @@ func TestStoreOpenedDuringCreateIsKept(t *testing.T) {
 	m := &createdManager{countingManager: &countingManager{BucketManager: localManager(t)}}
 	srv := newServer(t, m, nil)
 	m.created = func(name string) {
-		if _, err := srv.handler.stores.get(t.Context(), storeKey{m, name}); err != nil {
-			t.Errorf("open the new bucket: %v", err)
+		if got := srv.do(t, "HEAD", "/"+name, ""); got.status != 200 {
+			t.Errorf("open the new bucket: HEAD = %d", got.status)
 		}
 	}
 	srv.do(t, "PUT", "/bucket", "").wantStatus(t, 200)

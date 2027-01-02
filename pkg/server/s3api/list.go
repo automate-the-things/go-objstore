@@ -93,13 +93,10 @@ type listQuery struct {
 	maxKeys    int
 	scope      []byte
 	after      string // the marker of version 1, the start-after of version 2
+	byKey      bool   // whether the store's tokens must be keys
 	token      string // of the store
 	fetchOwner bool
 }
-
-// byKey reports whether only a store whose tokens are keys can answer: the
-// client names the key to start after, or gets one to go on with.
-func (q *listQuery) byKey() bool { return q.version1 || q.after != "" }
 
 // from returns where the store starts the page. A token goes on with a listing
 // that began after the start-after, so it wins.
@@ -161,6 +158,9 @@ func parseListQuery(bucket string, query url.Values) (*listQuery, error) {
 	if q.after = query.Get(after); len(q.after) > server.MaxKeyLength {
 		return nil, errInvalidArgument
 	}
+	// The client names the key to start after, even if that is empty, or gets
+	// one to go on with.
+	q.byKey = q.version1 || query.Has(after)
 	var err error
 	if q.encoding, err = parseEncoding(query); err != nil {
 		return nil, err
@@ -193,17 +193,22 @@ func parseListQuery(bucket string, query url.Values) (*listQuery, error) {
 
 // listObjects serves ListObjects and ListObjectsV2.
 func (h *Handler) listObjects(req *request) error {
-	query := req.r.URL.Query()
-	q, err := parseListQuery(req.bucket, query)
+	q, err := parseListQuery(req.bucket, req.query)
 	if err != nil {
 		return err
 	}
+	var owner *ownerBody
+	if q.fetchOwner {
+		if owner, err = h.ownerOf(req); err != nil {
+			return err
+		}
+	}
 	body := listBody{
 		Xmlns: s3Namespace, Name: req.bucket, Prefix: q.prefix, Delimiter: q.delimiter,
-		MaxKeys: q.maxKeys, Token: query.Get("continuation-token"),
+		MaxKeys: q.maxKeys, Token: req.query.Get("continuation-token"),
 	}
 	err = h.withStore(req, func(store common.Storage) error {
-		if q.byKey() {
+		if q.byKey {
 			if lister, ok := store.(common.KeyTokenLister); !ok || !lister.KeyTokens() {
 				return errNotImplemented
 			}
@@ -217,7 +222,7 @@ func (h *Handler) listObjects(req *request) error {
 		if err != nil {
 			return err
 		}
-		return body.add(page, q, req)
+		return body.add(page, q, owner)
 	})
 	if err != nil {
 		return err
@@ -254,12 +259,9 @@ func (b *listBody) encode(encoding string) {
 	}
 }
 
-// add puts a page of the store into the answer.
-func (b *listBody) add(page *common.ListResult, q *listQuery, req *request) error {
-	var owner *ownerBody
-	if q.fetchOwner {
-		owner = &ownerBody{req.principal.ID, req.principal.Name}
-	}
+// add puts a page of the store into the answer. owner is nil when the client
+// did not ask for it.
+func (b *listBody) add(page *common.ListResult, q *listQuery, owner *ownerBody) error {
 	for _, info := range page.Objects {
 		// A store that serves the delimiter returns this key as a common
 		// prefix; one that does not may ignore it without an error.

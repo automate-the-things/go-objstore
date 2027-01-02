@@ -64,8 +64,13 @@ var (
 		"The length of the body is not stated."}
 	errNotImplemented = &apiError{"NotImplemented", http.StatusNotImplemented,
 		"The request needs a function that this server does not implement."}
+	errObjectChanged = &apiError{"ServiceUnavailable", http.StatusServiceUnavailable,
+		"The object changed while it was read. Try again."}
 	errPreconditionFailed = &apiError{"PreconditionFailed", http.StatusPreconditionFailed,
 		"A precondition of the request did not hold."}
+
+	errRepeatedParameter = &apiError{"InvalidArgument", http.StatusBadRequest,
+		"A query parameter is given more than once."}
 
 	errMalformedHeaderAuth = &apiError{"AuthorizationHeaderMalformed", http.StatusBadRequest,
 		"The Authorization header is malformed, or its scope is not valid for this server."}
