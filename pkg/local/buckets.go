@@ -38,7 +38,8 @@ var _ common.BucketManager = (*Buckets)(nil)
 const settingBucketRoot = "bucketRoot"
 
 // Buckets emulates buckets over the filesystem: a bucket is a directory
-// directly under the bucket root, and Bucket returns a Local rooted there.
+// directly under the bucket root, and Bucket returns a Local rooted there. Each
+// bucket has one such store, which every caller gets, until Close.
 //
 // The root is explicit because its parent, the alternative, could hold
 // unrelated directories that would then be listed as buckets.
@@ -51,14 +52,62 @@ type Buckets struct {
 	settings map[string]string // settings handed to each bucket's Local
 	now      func() time.Time  // handed to each bucket; nil means time.Now
 
+	// storesMu guards the two fields below it. It is not held while a store is
+	// opened.
+	storesMu   sync.Mutex
+	stores     map[string]*bucketStore // the store of each bucket opened so far, by bucket name
 	encrypters common.EncrypterFactory // handed to each bucket; nil means no encryption at rest
+
+	// bucketMu holds a lock per bucket name. It is held while the store of the
+	// bucket is looked up or opened, and while the bucket is deleted.
+	bucketMu keyLocks
+}
+
+// bucketStore is the one store of a bucket.
+type bucketStore struct {
+	store *Local
+	dir   *os.Root // the directory the store was opened on
+}
+
+// close ends the store. Its root stays in place, closed, so a caller that still
+// uses the store gets os.ErrClosed. After Local.Close such a call would open the
+// directory again by its name, where another bucket, or a link, can be by then.
+func (s *bucketStore) close() {
+	s.store.stopLifecycle()
+	s.store.setHold(nil)
+	_ = s.dir.Close()
 }
 
 // SetAtRestEncrypterFactory sets the factory that encrypts the objects and
 // multipart parts of every bucket handed out afterwards, as it does for a
-// single Local.
+// single Local. Each bucket gets a new store for it. A store handed out before
+// stays open and keeps the factory it has. Policies that only its in-memory
+// manager holds are not in the new store.
 func (b *Buckets) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
+	b.storesMu.Lock()
+	defer b.storesMu.Unlock()
 	b.encrypters = factory
+	b.stores = nil
+}
+
+// Close closes the stores of the buckets and the bucket root. A caller that
+// still uses such a store gets os.ErrClosed. It is safe to call Close more than
+// once. A later call of Bucket opens a new store, for another Close to close.
+func (b *Buckets) Close() {
+	b.storesMu.Lock()
+	stores := b.stores
+	b.stores = nil
+	b.storesMu.Unlock()
+	for _, s := range stores {
+		s.close()
+	}
+
+	b.dirMu.Lock()
+	defer b.dirMu.Unlock()
+	if b.dir != nil {
+		_ = b.dir.Close()
+		b.dir = nil
+	}
 }
 
 // NewBuckets returns a bucket manager for the settings. The bucketRoot
@@ -87,10 +136,9 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	}
 	delete(child, settingBucketRoot)
 	delete(child, "path")
-	// Each Bucket call returns a new Local; none of them runs a background
-	// goroutine of its own.
+	// The store of a bucket runs no background goroutine of its own.
 	delete(child, "runLifecycle")
-	// Nobody closes such a Local, so it may not keep the hold file open.
+	// It takes no hold on the bucket's directory either.
 	delete(child, settingHoldStore)
 	b := &Buckets{root: root, store: store, settings: child}
 	if _, err := b.openDir(true); err != nil {
@@ -284,7 +332,8 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 // One whose store lock, archive lock or policy file lock is held, because an
 // object is being published, expired or archived or the policies are being read
 // or saved, or whose directory a server holds as its store, is in use: the error
-// wraps common.ErrUnavailable.
+// wraps common.ErrUnavailable. The store of a bucket that was removed is closed,
+// and a caller that still uses it gets os.ErrClosed.
 func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
@@ -299,6 +348,12 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 		}
 		return err
 	}
+	// No store is opened on a bucket that is half removed.
+	unlock, err := b.bucketMu.lockCtx(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := requireDir(dir, name); err != nil {
 		return err
 	}
@@ -327,6 +382,9 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 			return fmt.Errorf("%w: %s", common.ErrBucketNotEmpty, name)
 		}
 		return err
+	}
+	if held := b.dropStore(name); held != nil {
+		held.close()
 	}
 	return nil
 }
@@ -455,8 +513,21 @@ func (b *Buckets) ListBuckets(ctx context.Context) ([]common.BucketInfo, error) 
 	return out, nil
 }
 
-// Bucket returns the Storage bound to the named bucket.
+// Bucket returns the Storage bound to the named bucket. Every call returns the
+// same store, so its callers share the locks of the keys and the policies. It is
+// not for the caller to close: Close does that. A new store takes its place when
+// it was closed all the same, and when another directory has the bucket's name.
 func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, error) {
+	l, err := b.openBucket(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// openBucket returns the one store of the named bucket and opens it on first
+// use.
+func (b *Buckets) openBucket(ctx context.Context, name string) (*Local, error) {
 	if err := common.ValidateBucketName(name); err != nil {
 		return nil, err
 	}
@@ -477,6 +548,15 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 	// have stopped in it.
 	if err := syncDirsAbove(root, name); err != nil {
 		return nil, err
+	}
+
+	unlock, err := b.bucketMu.lockCtx(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if l := b.heldBucket(root, name); l != nil {
+		return l, nil
 	}
 
 	settings := make(map[string]string, len(b.settings)+1)
@@ -500,8 +580,43 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 		return nil, err
 	}
 	l.now = b.now
+	b.storesMu.Lock()
+	defer b.storesMu.Unlock()
 	l.atRestEncrypterFactory = b.encrypters
+	if b.stores == nil {
+		b.stores = make(map[string]*bucketStore)
+	}
+	// A store that is replaced stays open, as in openDir.
+	b.stores[name] = &bucketStore{store: l, dir: dir}
 	return l, nil
+}
+
+// heldBucket returns the store held for the named bucket. It returns nil when
+// there is none, when that store was closed, and when its directory is not the
+// one that has the name in root now.
+func (b *Buckets) heldBucket(root *os.Root, name string) *Local {
+	b.storesMu.Lock()
+	s := b.stores[name]
+	b.storesMu.Unlock()
+	if s == nil {
+		return nil
+	}
+	held, herr := s.dir.Stat(".")
+	cur, cerr := root.Lstat(name)
+	if herr != nil || cerr != nil || !os.SameFile(held, cur) {
+		return nil
+	}
+	return s.store
+}
+
+// dropStore takes the store of the named bucket out of those held and returns
+// it, nil when there is none.
+func (b *Buckets) dropStore(name string) *bucketStore {
+	b.storesMu.Lock()
+	defer b.storesMu.Unlock()
+	s := b.stores[name]
+	delete(b.stores, name)
+	return s
 }
 
 // openDir returns the bucket root as an os.Root. The handle held in b.dir is
