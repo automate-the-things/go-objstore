@@ -114,6 +114,13 @@ type Local struct {
 	// root itself is safe for concurrent use.
 	rootMu sync.Mutex
 	root   *os.Root
+
+	// releaseHold ends the hold of a server on the store, see holdStore. It is
+	// nil in a store that does not hold. holdMu guards it. changeMu is held by
+	// the one policy change under way in a store that does not hold.
+	holdMu      sync.Mutex
+	releaseHold func()
+	changeMu    sync.Mutex
 }
 
 // fsRoot returns the store's root, opening it on first use for a Local built
@@ -184,6 +191,9 @@ func New() common.Storage {
 //   - bucketRoot: The directory whose subdirectories are the buckets (optional).
 //     It may not be the path or a directory below it, and the path may not be a
 //     bucket or a directory below one: such settings are an error
+//   - holdStore: "true" in a server, which then holds the store until Close: the
+//     policy changes of every other store on the directory that does not hold
+//     it are refused with an error that wraps common.ErrUnavailable (optional)
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -257,6 +267,21 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 		}()
 	}
 
+	// Taken before the policies are read, so no change of another process lands
+	// between the two.
+	var releaseHold func()
+	if settings[settingHoldStore] == "true" {
+		releaseHold, err = l.holdStore(root)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil && releaseHold != nil {
+				releaseHold()
+			}
+		}()
+	}
+
 	var manager common.LifecycleManager
 	if persistent {
 		if err := l.requirePolicyFileMoved(root, policyFile, settings["lifecyclePolicyFile"]); err != nil {
@@ -294,6 +319,7 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 
 	l.path = path
 	l.setRoot(root)
+	l.setHold(releaseHold)
 	l.multipartExpiry = expiry
 	l.buckets = buckets
 	l.lifecycleManager = manager
@@ -1655,13 +1681,24 @@ func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *commo
 	return file, metadata, nil
 }
 
-// AddPolicy adds a new lifecycle policy.
+// AddPolicy adds a new lifecycle policy. While a server holds the store and this
+// Local does not, nothing is added, and the error wraps common.ErrUnavailable.
 func (l *Local) AddPolicy(policy common.LifecyclePolicy) error {
+	release, err := l.lockPolicyChange()
+	if err != nil {
+		return err
+	}
+	defer release()
 	return l.lifecycleManager.AddPolicy(policy)
 }
 
-// RemovePolicy removes a lifecycle policy.
+// RemovePolicy removes a lifecycle policy. It is refused when AddPolicy is.
 func (l *Local) RemovePolicy(id string) error {
+	release, err := l.lockPolicyChange()
+	if err != nil {
+		return err
+	}
+	defer release()
 	return l.lifecycleManager.RemovePolicy(id)
 }
 
@@ -2313,12 +2350,14 @@ func (l *Local) GetAuditLogger() auditlog.AuditLogger {
 }
 
 // Close stops the scheduled lifecycle passes that Configure started, waits until
-// the one under way has ended, and then releases the store's directory. It is
+// the one under way has ended, and then releases the store's directory and the
+// hold on it. It is
 // safe to call more than once and from several goroutines, and each call returns
 // only when the pass has stopped. The pass waits for its current call of an
 // archive destination, a logger or a change log, so none of those may call Close.
 func (l *Local) Close() {
 	l.stopLifecycle()
+	l.setHold(nil)
 	// A later call reopens the root on the configured path.
 	l.setRoot(nil)
 }

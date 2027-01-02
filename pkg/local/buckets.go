@@ -63,7 +63,8 @@ func (b *Buckets) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
 
 // NewBuckets returns a bucket manager for the settings. The bucketRoot
 // setting is required; the multipartExpiry setting and the settings that
-// configure a Local, other than path, apply to every bucket. When the path
+// configure a Local, other than path, runLifecycle and holdStore, apply to every
+// bucket. When the path
 // setting names a directory, that is the directory store beside the buckets.
 // A bucket root that overlaps it is an error, and nothing is created for it.
 // The same holds for a root that replaces the first one later.
@@ -89,6 +90,8 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	// Each Bucket call returns a new Local; none of them runs a background
 	// goroutine of its own.
 	delete(child, "runLifecycle")
+	// Nobody closes such a Local, so it may not keep the hold file open.
+	delete(child, settingHoldStore)
 	b := &Buckets{root: root, store: store, settings: child}
 	if _, err := b.openDir(true); err != nil {
 		return nil, err
@@ -280,7 +283,8 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 // uploads in progress, or for which lifecycle policies were saved, is not empty.
 // One whose store lock, archive lock or policy file lock is held, because an
 // object is being published, expired or archived or the policies are being read
-// or saved, is in use: the error wraps common.ErrUnavailable.
+// or saved, or whose directory a server holds as its store, is in use: the error
+// wraps common.ErrUnavailable.
 func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	if err := common.ValidateBucketName(name); err != nil {
 		return err

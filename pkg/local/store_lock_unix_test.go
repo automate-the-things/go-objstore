@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,22 +180,425 @@ func TestStoreLock_NameIsReserved(t *testing.T) {
 				t.Errorf("mode of the lock file = %v, want 0600", info.Mode().Perm())
 			}
 
-			ctx, key := t.Context(), tc.name
-			calls := map[string]func() error{
-				"Put":            func() error { return l.Put(key, bytes.NewBufferString("x")) },
-				"Get":            func() error { _, err := l.Get(key); return err },
-				"Delete":         func() error { return l.Delete(key) },
-				"GetMetadata":    func() error { _, err := l.GetMetadata(ctx, key); return err },
-				"UpdateMetadata": func() error { return l.UpdateMetadata(ctx, key, &common.Metadata{}) },
-			}
-			for name, call := range calls {
-				if err := call(); !errors.Is(err, common.ErrInvalidArgument) {
-					t.Errorf("%s(%q) = %v, want ErrInvalidArgument", name, key, err)
-				}
-			}
-
+			requireReserved(t, l, tc.name)
 			requireNoKeys(t, l)
 		})
+	}
+}
+
+// requireReserved checks that no call on an object takes key.
+func requireReserved(t *testing.T, l *Local, key string) {
+	t.Helper()
+	ctx := t.Context()
+	calls := map[string]func() error{
+		"Put":            func() error { return l.Put(key, bytes.NewBufferString("x")) },
+		"Get":            func() error { _, err := l.Get(key); return err },
+		"Delete":         func() error { return l.Delete(key) },
+		"GetMetadata":    func() error { _, err := l.GetMetadata(ctx, key); return err },
+		"UpdateMetadata": func() error { return l.UpdateMetadata(ctx, key, &common.Metadata{}) },
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("%s(%q) = %v, want ErrInvalidArgument", name, key, err)
+		}
+	}
+}
+
+// TestStoreHold_NameIsReserved: the file a server holds its store with is no
+// object, for a call on its name as for a listing.
+func TestStoreHold_NameIsReserved(t *testing.T) {
+	dir := t.TempDir()
+	l := openStores(t, dir, 1)[0]
+	mustHoldStore(t, l)
+	info, err := os.Stat(filepath.Join(dir, storeHoldName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 || info.Size() != 0 {
+		t.Errorf("hold file: mode %v, %d bytes, want 0600 and no bytes", info.Mode().Perm(), info.Size())
+	}
+	requireReserved(t, l, storeHoldName)
+	requireNoKeys(t, l)
+}
+
+// mustHoldStore takes the hold of l's store until t ends.
+func mustHoldStore(t *testing.T, l *Local) {
+	t.Helper()
+	root, err := l.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := l.holdStore(root)
+	if err != nil || release == nil {
+		t.Fatalf("holdStore() = %v, released by a func: %v", err, release != nil)
+	}
+	t.Cleanup(release)
+}
+
+// TestStoreHold_ChangeBesideHold: the hold refuses a policy change of a store
+// without it after storeHoldWait, and is refused itself while a change is made.
+func TestStoreHold_ChangeBesideHold(t *testing.T) {
+	setStoreLockWait(t, 30*time.Millisecond)
+	setStoreHoldWait(t, 30*time.Millisecond)
+	dir := t.TempDir()
+	stores := openStores(t, dir, 2)
+	root, err := stores[0].fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done, err := stores[1].lockPolicyChange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores[0].holdStore(root); !errors.Is(err, common.ErrUnavailable) {
+		t.Errorf("holdStore() during a change = %v, want ErrUnavailable", err)
+	}
+	done()
+
+	release, err := stores[0].holdStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores[1].lockPolicyChange(); !errors.Is(err, common.ErrUnavailable) || !strings.Contains(err.Error(), strconv.Quote(dir)) {
+		t.Errorf("lockPolicyChange() of a held store = %v, want ErrUnavailable with the path", err)
+	}
+	release()
+	done, err = stores[1].lockPolicyChange()
+	if err != nil {
+		t.Fatalf("lockPolicyChange() after the hold = %v", err)
+	}
+	done()
+}
+
+// setStoreHoldWait changes storeHoldWait until t ends.
+func setStoreHoldWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := storeHoldWait
+	storeHoldWait = d
+	t.Cleanup(func() { storeHoldWait = old })
+}
+
+// openHolder opens a store on dir that keeps its policies in the file and holds
+// the store, as a server does.
+func openHolder(t *testing.T, dir string) *Local {
+	t.Helper()
+	l := new(Local)
+	if err := l.Configure(holderSettings(dir), noCreds); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	return l
+}
+
+func holderSettings(dir string) map[string]string {
+	return map[string]string{"path": dir, "lifecycleManagerType": "persistent", "holdStore": "true"}
+}
+
+// requireRefused checks that a server's hold on dir refuses both policy changes
+// of l, with an answer that names the store, and that the policy file stays.
+func requireRefused(t *testing.T, l *Local, dir, id string) {
+	t.Helper()
+	file := filepath.Join(dir, common.LifecyclePolicyFile)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"AddPolicy":    l.AddPolicy(holdPolicy("refused")),
+		"RemovePolicy": l.RemovePolicy(id),
+	} {
+		if !errors.Is(err, common.ErrUnavailable) || !strings.Contains(err.Error(), strconv.Quote(dir)) {
+			t.Errorf("%s of a held store = %v, want ErrUnavailable with the path", name, err)
+		}
+	}
+	after, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("the policy file changed from %s to %s", before, after)
+	}
+}
+
+func holdPolicy(id string) common.LifecyclePolicy {
+	policy := expirePolicy
+	policy.ID = id
+	return policy
+}
+
+// requirePolicies checks the IDs of the policies l has.
+func requirePolicies(t *testing.T, l *Local, want ...string) {
+	t.Helper()
+	policies, err := l.GetPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(policies))
+	for i, policy := range policies {
+		got[i] = policy.ID
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("policies = %q, want %q", got, want)
+	}
+}
+
+// TestStoreHold_TwoProcesses_PolicyChangeRefused: while another process holds
+// the store, a store without the setting changes no policy. It lists them and
+// deletes objects all the same. Once the holder has closed its store the change
+// is made.
+func TestStoreHold_TwoProcesses_PolicyChangeRefused(t *testing.T) {
+	setStoreHoldWait(t, 30*time.Millisecond)
+	dir := t.TempDir()
+	l := persistentStore(t, dir)
+	mustAddPolicy(t, l, holdPolicy("first"))
+	putOldObject(t, l, "logs/a")
+
+	server := startHelper(t, roleServer, "", dir, "")
+	awaitSignal(t, server.signals, "stopped")
+	requireRefused(t, l, dir, "first")
+	requirePolicies(t, l, "first")
+	if err := l.DeleteIfUnmodified(t.Context(), "logs/a", ageOf(t, l, "logs/a")); err != nil {
+		t.Errorf("DeleteIfUnmodified in a held store = %v", err)
+	}
+	requireNoKeys(t, l)
+
+	sendSignal(t, server.signals, "go")
+	server.finish(t)
+	mustAddPolicy(t, l, holdPolicy("second"))
+	requirePolicies(t, l, "first", "second")
+}
+
+// TestStoreHold_ReleasedWhenHolderIsKilled: a killed server leaves the file
+// without a lock, and the next change needs no cleaning.
+func TestStoreHold_ReleasedWhenHolderIsKilled(t *testing.T) {
+	setStoreHoldWait(t, 30*time.Millisecond)
+	dir := t.TempDir()
+	l := persistentStore(t, dir)
+	mustAddPolicy(t, l, holdPolicy("first"))
+
+	server := startHelper(t, roleServer, "", dir, "")
+	awaitSignal(t, server.signals, "stopped")
+	requireRefused(t, l, dir, "first")
+	if err := server.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-server.done
+
+	if _, err := os.Stat(filepath.Join(dir, storeHoldName)); err != nil {
+		t.Errorf("hold file: %v", err)
+	}
+	mustAddPolicy(t, l, holdPolicy("second"))
+	requirePolicies(t, l, "first", "second")
+}
+
+// TestStoreHold_HoldersChangePolicies: two servers hold one store, and each
+// changes the policies of the other. A store without the setting is refused
+// until both are closed, also after one of them was configured again.
+func TestStoreHold_HoldersChangePolicies(t *testing.T) {
+	setStoreHoldWait(t, 30*time.Millisecond)
+	dir := t.TempDir()
+	first, second, other := openHolder(t, dir), openHolder(t, dir), persistentStore(t, dir)
+	mustAddPolicy(t, first, holdPolicy("of-first"))
+	mustAddPolicy(t, second, holdPolicy("of-second"))
+	mustAddPolicy(t, second, holdPolicy("kept"))
+	if err := errors.Join(first.RemovePolicy("of-second"), second.RemovePolicy("of-first")); err != nil {
+		t.Fatal(err)
+	}
+	requirePolicies(t, first, "kept")
+
+	requireRefused(t, other, dir, "kept")
+	first.Close()
+	requireRefused(t, other, dir, "kept")
+	if err := second.Configure(holderSettings(dir), noCreds); err != nil {
+		t.Fatal(err)
+	}
+	requireRefused(t, other, dir, "kept")
+	second.Close()
+	if err := other.RemovePolicy("kept"); err != nil {
+		t.Errorf("RemovePolicy after both holders closed = %v", err)
+	}
+	requirePolicies(t, other)
+}
+
+// TestStoreHold_ReleasedByFailedConfigure: a store that does not open holds
+// nothing, and a store configured again without the setting holds no longer.
+func TestStoreHold_ReleasedByFailedConfigure(t *testing.T) {
+	setStoreHoldWait(t, 30*time.Millisecond)
+	dir := t.TempDir()
+	policyFile := filepath.Join(dir, common.LifecyclePolicyFile)
+	if err := os.WriteFile(policyFile, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l := new(Local)
+	t.Cleanup(l.Close)
+	if err := l.Configure(holderSettings(dir), noCreds); err == nil {
+		t.Fatal("a store with a broken policy file opened")
+	}
+	other := openStores(t, dir, 1)[0]
+	mustAddPolicy(t, other, holdPolicy("a"))
+
+	if err := os.Remove(policyFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Configure(holderSettings(dir), noCreds); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.AddPolicy(holdPolicy("b")); !errors.Is(err, common.ErrUnavailable) {
+		t.Errorf("AddPolicy of a held store = %v, want ErrUnavailable", err)
+	}
+	if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatal(err)
+	}
+	mustAddPolicy(t, other, holdPolicy("b"))
+}
+
+// TestStoreHold_OpenWaitsForPolicyChange: a server opens its store when the
+// policy change under way is made, and not at all when that takes too long.
+func TestStoreHold_OpenWaitsForPolicyChange(t *testing.T) {
+	dir := t.TempDir()
+	changer := persistentStore(t, dir)
+	done, err := changer.lockPolicyChange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := new(Local)
+	t.Cleanup(server.Close)
+	opened := make(chan error, 1)
+	go func() { opened <- server.Configure(holderSettings(dir), noCreds) }()
+	select {
+	case err := <-opened:
+		t.Errorf("Configure() during a policy change = %v, want it to wait", err)
+		done()
+	case <-time.After(100 * time.Millisecond):
+		done()
+		if err := <-opened; err != nil {
+			t.Errorf("Configure() after the policy change = %v", err)
+		}
+	}
+	server.Close()
+
+	setStoreLockWait(t, 30*time.Millisecond)
+	done, err = changer.lockPolicyChange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if err := server.Configure(holderSettings(dir), noCreds); !errors.Is(err, common.ErrUnavailable) {
+		t.Errorf("Configure() past storeLockWait = %v, want ErrUnavailable", err)
+	}
+}
+
+// TestStoreHold_TwoChangesWithoutServer: stores that do not hold are not taken
+// for a server by each other.
+func TestStoreHold_TwoChangesWithoutServer(t *testing.T) {
+	dir := t.TempDir()
+	stores := []*Local{persistentStore(t, dir), persistentStore(t, dir)}
+	var want []string
+	var wg sync.WaitGroup
+	for i, l := range stores {
+		for n := range 5 {
+			id := fmt.Sprintf("%d-%d", i, n)
+			want = append(want, id)
+			wg.Go(func() {
+				if err := l.AddPolicy(holdPolicy(id)); err != nil {
+					t.Errorf("AddPolicy(%s) = %v", id, err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	requirePolicies(t, persistentStore(t, dir), want...)
+}
+
+// TestStoreHold_ChangesOfOneStoreQueue: changes of one Local that wait longer
+// than storeHoldWait for each other are not refused.
+func TestStoreHold_ChangesOfOneStoreQueue(t *testing.T) {
+	setStoreHoldWait(t, 30*time.Millisecond)
+	l := persistentStore(t, t.TempDir())
+	done, err := l.lockPolicyChange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := make(chan error, 1)
+	go func() { added <- l.AddPolicy(holdPolicy("second")) }()
+	time.Sleep(4 * storeHoldWait)
+	done()
+	if err := <-added; err != nil {
+		t.Errorf("AddPolicy after another change of the store = %v", err)
+	}
+}
+
+// warnRecorder keeps the warnings it is given.
+type warnRecorder struct {
+	*adapters.NoOpLogger
+	warnings []string
+}
+
+func (r *warnRecorder) Warn(_ context.Context, msg string, _ ...adapters.Field) {
+	r.warnings = append(r.warnings, msg)
+}
+
+// TestStoreHold_NoLockPlatformChangesAsBefore: where the platform has no lock a
+// server opens its store, says once that it does not hold it, and the changes of
+// other stores are made.
+func TestStoreHold_NoLockPlatformChangesAsBefore(t *testing.T) {
+	withoutFileLock(t)
+	old := lockHoldFile
+	t.Cleanup(func() { lockHoldFile = old })
+	lockHoldFile = func(context.Context, *os.Root, string, bool, time.Time, error) (func(), error) {
+		return nil, fmt.Errorf("%w: no lock in this test", common.ErrNotSupported)
+	}
+	dir := t.TempDir()
+	log := &warnRecorder{NoOpLogger: &adapters.NoOpLogger{}}
+	server := new(Local)
+	server.SetLogger(log)
+	t.Cleanup(server.Close)
+	if err := server.Configure(holderSettings(dir), noCreds); err != nil {
+		t.Fatal(err)
+	}
+	if len(log.warnings) != 1 {
+		t.Errorf("warnings = %q, want one", log.warnings)
+	}
+	mustAddPolicy(t, persistentStore(t, dir), holdPolicy("other"))
+	mustAddPolicy(t, server, holdPolicy("own"))
+	requirePolicies(t, server, "other", "own")
+}
+
+// TestStoreHold_ReadOnlyDirectory: in a directory this process cannot write, a
+// server opens its store without the hold. A policy kept in memory is added there
+// while no hold file exists, and refused when one exists that cannot be opened.
+func TestStoreHold_ReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	log := &warnRecorder{NoOpLogger: &adapters.NoOpLogger{}}
+	server := new(Local)
+	server.SetLogger(log)
+	t.Cleanup(server.Close)
+	if err := server.Configure(map[string]string{"path": dir, "holdStore": "true"}, noCreds); err != nil {
+		t.Fatal(err)
+	}
+	if len(log.warnings) != 1 {
+		t.Errorf("warnings = %q, want one", log.warnings)
+	}
+	mustAddPolicy(t, server, holdPolicy("a"))
+
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, storeHoldName), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.AddPolicy(holdPolicy("b")); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("AddPolicy beside a hold file of another user = %v, want ErrPermission", err)
 	}
 }
 
@@ -253,7 +657,7 @@ const newContentType = "text/new"
 
 // storeFiles returns the names of the files a store keeps in its root.
 func storeFiles() []string {
-	names := []string{common.StoreLockName, storeTurnName, archiveLockName, archiveIDName}
+	names := []string{storeHoldName, common.StoreLockName, storeTurnName, archiveLockName, archiveIDName}
 	for n := range uint32(publishLocks) {
 		names = append(names, publishLockName(n))
 	}
@@ -320,6 +724,9 @@ const (
 	helperBusyWait = 500 * time.Millisecond
 )
 
+// Role server holds the store, as a server does, from its stop to "go".
+const roleServer = "server"
+
 // TestStoreLockHelperProcess is the second process of the tests below. It
 // does nothing in a normal test run. At its stop it signals "stopped" and
 // waits for "go".
@@ -329,6 +736,13 @@ func TestStoreLockHelperProcess(t *testing.T) {
 		t.Skip("runs only as a child of the two-process tests")
 	}
 	signals, key := os.Getenv(helperSignals), os.Getenv(helperKey)
+	if role == roleServer {
+		l := openHolder(t, os.Getenv(helperStore))
+		sendSignal(t, signals, "stopped")
+		awaitSignal(t, signals, "go")
+		l.Close()
+		return
+	}
 	l := openStores(t, os.Getenv(helperStore), 1)[0]
 	var once sync.Once
 	stop := func(string) {
