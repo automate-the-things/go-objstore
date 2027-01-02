@@ -16,6 +16,7 @@ package replication
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -50,8 +51,8 @@ type linkedStores struct {
 	stored []string
 	copied []string
 	log    []string
-	// dest replaces the destination of the sync, when it is set.
-	dest func(common.Storage) common.Storage
+	// read and dest replace the source and the destination of the sync, when they are set.
+	read, dest func(common.Storage) common.Storage
 }
 
 // sync applies the log and returns the result, the keys at the destination and the keys
@@ -98,6 +99,9 @@ func (l linkedStores) sync(t *testing.T) (result *common.SyncResult, copied, pen
 	if l.moved != nil {
 		l.moved()
 	}
+	if l.read != nil {
+		syncer.source = l.read(syncer.source)
+	}
 	if l.dest != nil {
 		syncer.dest = l.dest(syncer.dest)
 	}
@@ -114,32 +118,14 @@ func (l linkedStores) sync(t *testing.T) (result *common.SyncResult, copied, pen
 	return result, copied, pending
 }
 
-// A change that an earlier release recorded with a key through a link is applied to the
-// object that the store lists.
+// A put that an earlier release recorded with a key through a link copies the object that
+// the store lists.
 func TestOldRecordThroughLink(t *testing.T) {
 	tests := map[string]struct {
-		stores          linkedStores
-		copied          []string
-		synced, deleted int
+		stores linkedStores
+		copied []string
+		synced int
 	}{
-		"delete": {
-			stores: linkedStores{
-				links:  map[string]string{"alias": "reports"},
-				stored: []string{"reports/y"},
-				copied: []string{"reports/x", "reports/y"},
-				log:    []string{oldRecord("delete", "alias/x")},
-			},
-			copied:  []string{"reports/y"},
-			deleted: 1,
-		},
-		"delete of the last object, which leaves the link without its directory": {
-			stores: linkedStores{
-				links:  map[string]string{"alias": "reports"},
-				copied: []string{"reports/x"},
-				log:    []string{oldRecord("delete", "alias/x")},
-			},
-			deleted: 1,
-		},
 		"put": {
 			stores: linkedStores{
 				links:  map[string]string{"alias": "reports"},
@@ -158,17 +144,6 @@ func TestOldRecordThroughLink(t *testing.T) {
 			copied: []string{"reports/2026/x"},
 			synced: 1,
 		},
-		"delete and a new put": {
-			stores: linkedStores{
-				links:  map[string]string{"alias": "reports"},
-				stored: []string{"reports/x"},
-				copied: []string{"reports/x"},
-				log:    []string{oldRecord("delete", "alias/x"), oldRecord("put", "alias/x")},
-			},
-			copied:  []string{"reports/x"},
-			synced:  1,
-			deleted: 1,
-		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -177,7 +152,6 @@ func TestOldRecordThroughLink(t *testing.T) {
 			require.Empty(t, result.Errors)
 			require.Zero(t, result.Failed)
 			require.Equal(t, test.synced, result.Synced)
-			require.Equal(t, test.deleted, result.Deleted)
 			require.ElementsMatch(t, test.copied, copied)
 			require.Empty(t, pending)
 		})
@@ -237,84 +211,82 @@ func TestOldRecordWithoutLink(t *testing.T) {
 	require.Empty(t, pending)
 }
 
-// A delete removes one object. When it was recorded through a link and the destination has
-// an object under both names, it stays pending and both objects stay.
-func TestOldDeleteIsAboutOneObject(t *testing.T) {
-	deleted := []string{oldRecord("delete", "reports/x")}
-	for name, test := range map[string]struct {
-		stored, before, log, copied, pending []string
-		failed                               int
-	}{
-		"both names": {
-			before: []string{"reports/x", "archive/x"}, log: deleted,
-			copied: []string{"reports/x", "archive/x"}, pending: []string{"reports/x"}, failed: 1,
-		},
-		"recorded name": {before: []string{"reports/x", "archive/y"}, log: deleted, copied: []string{"archive/y"}},
-		"listed name":   {before: []string{"reports/y", "archive/x"}, log: deleted, copied: []string{"reports/y"}},
-		"no copy":       {before: []string{"reports", "archive/y"}, log: deleted, copied: []string{"reports", "archive/y"}},
-		"both names and a new put, which does not tell the object of the delete": {
-			stored: []string{"archive/x"},
-			before: []string{"reports/x", "archive/x"}, log: append(deleted, oldRecord("put", "reports/x")),
-			copied: []string{"reports/x", "archive/x"}, pending: []string{"reports/x", "reports/x"}, failed: 1,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			result, copied, pending := linkedStores{
-				links:  map[string]string{"reports": "archive"},
-				stored: append([]string{"archive/z"}, test.stored...),
-				copied: test.before,
-				log:    test.log,
-			}.sync(t)
-			require.Equal(t, test.failed, result.Failed)
-			if test.failed > 0 {
-				require.Equal(t, "reports/x: "+errTwoCopies.Error(), result.Errors[0])
-				require.Len(t, result.Errors, len(test.pending))
-				require.Zero(t, result.Deleted)
-			} else {
-				require.Equal(t, 1, result.Deleted)
-			}
-			require.ElementsMatch(t, test.copied, copied)
-			require.Equal(t, test.pending, pending)
-		})
-	}
-}
+// errNoAnswer is the error of silentStore.
+var errNoAnswer = errors.New("the store does not answer")
 
-// The source prefix applies after both names of a deleted object were looked up. So a copy
-// outside the prefix keeps the delete from removing another object, and is never removed.
-func TestOldDeleteAndSourcePrefix(t *testing.T) {
+// silentStore is a store that cannot tell whether an object is there.
+type silentStore struct{ common.Storage }
+
+func (silentStore) Exists(context.Context, string) (bool, error) { return false, errNoAnswer }
+
+// The link old leads to live now, and the delete was recorded as old/x. Only a copy under
+// the recorded name alone tells the object of the delete. In any other case the delete
+// stays pending, its error names the key, and the destination keeps its objects. A later put
+// of the key is applied in each case, and waits for the delete.
+func TestOldDeleteObject(t *testing.T) {
+	silent := func(store common.Storage) common.Storage { return silentStore{store} }
 	for name, test := range map[string]struct {
 		prefix                 string
 		stored, before, copied []string
+		put                    bool // a later put of the key is in the log
+		read, dest             func(common.Storage) common.Storage
 		deleted                int
 		want                   error
 	}{
+		"recorded name":                       {before: []string{"old/x", "live/y"}, copied: []string{"live/y"}, deleted: 1},
+		"recorded name, covered":              {prefix: "old/", before: []string{"old/x", "live/y"}, copied: []string{"live/y"}, deleted: 1},
+		"recorded name, listed name covered":  {prefix: "live/", before: []string{"old/x"}, copied: []string{"old/x"}},
+		"recorded name and a new put":         {stored: []string{"live/x"}, before: []string{"old/x"}, put: true, copied: []string{"live/x"}, deleted: 1},
+		"listed name after the link moved":    {before: []string{"first/x", "live/x"}, copied: []string{"first/x", "live/x"}, want: errOnlyListedCopy},
+		"listed name":                         {before: []string{"old/y", "live/x"}, copied: []string{"old/y", "live/x"}, want: errOnlyListedCopy},
+		"listed name, covered":                {prefix: "live/", before: []string{"live/x"}, copied: []string{"live/x"}, want: errOnlyListedCopy},
+		"listed name, recorded name covered":  {prefix: "old/", before: []string{"live/x"}, copied: []string{"live/x"}, want: errOnlyListedCopy},
+		"listed name and a new put":           {stored: []string{"live/x"}, before: []string{"live/x"}, put: true, copied: []string{"live/x"}, want: errOnlyListedCopy},
+		"no copy after the link moved":        {before: []string{"first/x"}, copied: []string{"first/x"}, want: errNoCopy},
+		"no copy, a file named as the link":   {before: []string{"old", "live/y"}, copied: []string{"old", "live/y"}, want: errNoCopy},
+		"no copy, recorded name covered":      {prefix: "old/", want: errNoCopy},
+		"no copy and a new put":               {stored: []string{"live/x"}, put: true, copied: []string{"live/x"}, want: errNoCopy},
+		"both names":                          {before: []string{"old/x", "live/x"}, copied: []string{"old/x", "live/x"}, want: errTwoCopies},
 		"both names, listed name covered":     {prefix: "live/", before: []string{"old/x", "live/x"}, copied: []string{"old/x", "live/x"}, want: errTwoCopies},
 		"both names, recorded name covered":   {prefix: "old/", before: []string{"old/x", "live/x"}, copied: []string{"old/x", "live/x"}, want: errTwoCopies},
-		"recorded name, listed name covered":  {prefix: "live/", before: []string{"old/x"}, copied: []string{"old/x"}},
-		"listed name, recorded name covered":  {prefix: "old/", before: []string{"live/x"}, copied: []string{"live/x"}},
-		"listed name, covered":                {prefix: "live/", before: []string{"live/x", "live/y"}, copied: []string{"live/y"}, deleted: 1},
-		"recorded name, covered":              {prefix: "old/", before: []string{"old/x", "live/y"}, copied: []string{"live/y"}, deleted: 1},
+		"both names and a new put":            {stored: []string{"live/x"}, before: []string{"old/x", "live/x"}, put: true, copied: []string{"old/x", "live/x"}, want: errTwoCopies},
 		"both names, none covered":            {prefix: "other/", before: []string{"old/x", "live/x"}, copied: []string{"old/x", "live/x"}},
+		"object is present":                   {stored: []string{"live/x"}, before: []string{"old/x"}, copied: []string{"old/x"}, want: errLinkedObjectStored},
 		"object is present, recorded covered": {prefix: "old/", stored: []string{"live/x"}, before: []string{"old/x"}, copied: []string{"old/x"}, want: errLinkedObjectStored},
+		"source does not answer":              {before: []string{"old/x"}, copied: []string{"old/x"}, read: silent, want: errNoAnswer},
+		"destination does not answer":         {before: []string{"old/x"}, copied: []string{"old/x"}, dest: silent, want: errNoAnswer},
+		"destination cannot be listed": {
+			before: []string{"live/x"}, copied: []string{"live/x"},
+			dest: func(store common.Storage) common.Storage { return missingBucket{store} }, want: errNoBucket,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			changes, synced := []string{oldRecord("delete", "old/x")}, 0
+			if test.put {
+				changes, synced = append(changes, oldRecord("put", "old/x")), 1
+			}
 			result, copied, pending := linkedStores{
 				prefix: test.prefix,
 				links:  map[string]string{"old": "live"},
 				stored: append([]string{"live/z"}, test.stored...),
 				copied: test.before,
-				log:    []string{oldRecord("delete", "old/x")},
+				log:    changes,
+				read:   test.read,
+				dest:   test.dest,
 			}.sync(t)
 			require.ElementsMatch(t, test.copied, copied)
 			require.Equal(t, test.deleted, result.Deleted)
+			require.Equal(t, synced, result.Synced)
 			if test.want == nil {
 				require.Empty(t, result.Errors)
 				require.Empty(t, pending)
 				return
 			}
-			require.Equal(t, []string{"old/x: " + test.want.Error()}, result.Errors)
 			require.Equal(t, 1, result.Failed)
-			require.Equal(t, []string{"old/x"}, pending)
+			require.Len(t, result.Errors, len(changes))
+			require.Contains(t, result.Errors[0], "old/x: ")
+			require.Contains(t, result.Errors[0], test.want.Error())
+			require.Len(t, pending, len(changes))
 		})
 	}
 }
@@ -391,22 +363,34 @@ func (missingBucket) ListWithOptions(context.Context, *common.ListOptions) (*com
 	return nil, errNoBucket
 }
 
-// A delete without a copy under either name stays pending when the destination cannot be
-// read.
-func TestOldDeleteWithoutDestination(t *testing.T) {
+// forgettingLog is a change log that records nothing, and its error wraps the one of a
+// missing key.
+type forgettingLog struct{}
+
+func (forgettingLog) RecordChange(local.ChangeEvent) error {
+	return fmt.Errorf("no entry: %w", common.ErrKeyNotFound)
+}
+
+// A delete that the destination made and did not record in its own change log is an error
+// of the sync, and the change stays pending. A delete of an object that is not there is
+// none.
+func TestSyncIncrementalReportsUnrecordedDelete(t *testing.T) {
 	result, copied, pending := linkedStores{
-		links:  map[string]string{"old": "live"},
-		stored: []string{"live/z"},
-		copied: []string{"live/x"},
-		log:    []string{oldRecord("delete", "old/x")},
-		dest:   func(store common.Storage) common.Storage { return missingBucket{store} },
+		copied: []string{"x", "y"},
+		log:    []string{oldRecord("delete", "x"), oldRecord("delete", "gone")},
+		dest: func(store common.Storage) common.Storage {
+			concrete, ok := store.(*local.Local)
+			require.True(t, ok)
+			concrete.SetChangeLog(forgettingLog{})
+			return store
+		},
 	}.sync(t)
 	require.Equal(t, 1, result.Failed)
-	require.Zero(t, result.Deleted)
 	require.Len(t, result.Errors, 1)
-	require.Contains(t, result.Errors[0], errNoBucket.Error())
-	require.Equal(t, []string{"live/x"}, copied)
-	require.Equal(t, []string{"old/x"}, pending)
+	require.Contains(t, result.Errors[0], `the delete of "x" is done, but the change log did not record it`)
+	require.Equal(t, 1, result.Deleted, "the object that is not there")
+	require.Equal(t, []string{"y"}, copied)
+	require.Equal(t, []string{"x"}, pending)
 }
 
 // A key that the configured source refuses names no object of it, so its delete stays
@@ -456,10 +440,10 @@ func TestOldRecordAfterSourceMoved(t *testing.T) {
 				copied: []string{"reports/x", "other/x"},
 				log:    []string{oldRecord("delete", "alias/x")},
 			}.sync(t)
-			require.Empty(t, result.Errors)
-			require.Equal(t, 1, result.Deleted)
-			require.Equal(t, []string{"other/x"}, copied)
-			require.Empty(t, pending)
+			require.Len(t, result.Errors, 1)
+			require.Contains(t, result.Errors[0], `"reports/x"`, "the error names where the link leads")
+			require.ElementsMatch(t, []string{"reports/x", "other/x"}, copied)
+			require.Equal(t, []string{"alias/x"}, pending)
 		})
 	}
 }
