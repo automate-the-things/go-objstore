@@ -107,6 +107,8 @@ A context that is already cancelled or past its deadline makes every context-awa
 | `gcs` | by the SDK, for the whole request | matches `context.Canceled` or `context.DeadlineExceeded` |
 | `azure` | by the SDK, for the whole request | matches `context.Canceled` or `context.DeadlineExceeded` |
 
+The `s3` row holds for the methods of `Storage`. The bucket and multipart methods of `s3` check the context before they send a request: when it is already cancelled or past its deadline, their error matches `context.Canceled` or `context.DeadlineExceeded`. A cancellation during the request gives the SDK error there too.
+
 A `local` write whose context is cancelled during the copy runs to its end: the object and its metadata are stored and the error is nil. Only the encrypter of a store with at-rest encryption, which gets the context too, can stop it earlier.
 
 A caller that must work on every backend checks its own `ctx.Err()` after a failure. The basic operations (`Put`, `Get`, `Delete`, `List`) take no context and cannot be cancelled.
@@ -138,7 +140,7 @@ No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `Er
 | `gcs` | the SDK error, but `GetMetadata` returns no error | the SDK error, but `GetMetadata` returns no error |
 | `azure` | the SDK error | the SDK error |
 
-The table does not cover the lifecycle policy calls. On `azure`, when the lookup of the account's management policy fails for any reason, `GetPolicies` returns an empty list and a nil error, and `RemovePolicy` returns nil and removes nothing. An empty list there does not prove that no policy is set.
+The table does not cover the lifecycle policy calls. On `azure`, when the lookup of the account's management policy fails for any reason, `GetPolicies` returns an empty list and a nil error, and `RemovePolicy` returns nil and removes nothing. An empty list there does not prove that no policy is set. `AddPolicy` goes on with an empty rule list after such a failure and writes the new rule alone: when that write succeeds, it replaces every rule the account had, retention rules included, and returns nil. `GetPolicies` cannot rule this out beforehand, so keep a copy of the account's rules and check them in Azure after an `AddPolicy`.
 
 Every other failure of an object or bucket operation also surfaces as the SDK or filesystem error. Deleting a missing key is not uniform: `s3` succeeds, `local` and `memory` return `ErrKeyNotFound`, and `gcs` and `azure` return the SDK error. `GetMetadata` on `gcs` reports only a missing object: after any other failure it returns empty metadata and a nil error.
 
@@ -161,7 +163,8 @@ The object operations of every backend are safe for concurrent use from multiple
 
 - `memory` guards its objects with one read-write lock. A reader keeps the content it opened when the key is overwritten or deleted.
 - `local` replaces an object with an atomic rename, so a reader never sees a partial object. The object and its sidecar file are two writes: with concurrent writers of one key, the metadata can come from another write than the content.
-- `s3`, `gcs` and `azure` share one SDK client and add no lock around object operations; the service orders concurrent writes of one key.
+- `s3`, `gcs` and `azure` share one SDK client and add no lock around object operations; the service orders concurrent requests for one key.
+- `UpdateMetadata` on `azure` is two requests: the custom pairs first, then the content type and content encoding. Two updates of one blob at the same time can both succeed and leave the custom pairs of one with the content type of the other, and when the second request fails, the custom pairs of the first stay. A caller serializes the updates and writes of one blob, and repeats an update that failed.
 
 A `*common.Metadata` must not be shared by concurrent calls: `local` and `memory` set its size, modification time and ETag. `memory` also keeps the value it was given, so the caller must not change it, or its `Custom` map, after the call.
 

@@ -174,7 +174,7 @@ archiver, err := factory.NewArchiver("glacier", map[string]string{
 
 **Backend Type**: `azurearchive`
 
-Archive-only backend using Azure Archive tier.
+Archive-only backend that writes to an Azure Blob container. It does not put the blobs in the Archive access tier itself: see the notes below.
 
 ### Required Settings
 - `accountName` - Azure storage account name
@@ -195,9 +195,9 @@ archiver, err := factory.NewArchiver("azurearchive", map[string]string{
 ```
 
 ### Important Notes
-- Objects written to Archive tier
-- Retrieval requires rehydration (hours)
-- Minimum 180-day storage duration
+- `Put` sets no access tier: a blob is stored in the default tier of the account and billed at its rate. "Archive-only" means that the factory refuses the backend as primary storage, not that the blobs are archived
+- To move the blobs to the Archive tier, add a tiering rule to the storage account, in Azure or with `AddPolicy` and the action `archive` on an `azure` backend for the same container
+- Only a blob that such a rule has moved needs rehydration (hours) before it is read and is subject to the 180-day minimum storage duration
 - Use as lifecycle policy destination only
 
 ## Backend Selection Guide
@@ -241,7 +241,7 @@ err := objstore.Initialize(&objstore.FacadeConfig{
 			Type:     "s3",
 			Settings: map[string]string{"region": "us-east-1", "bucket": "hot-data"},
 		},
-		"local_cache": {
+		"local-cache": {
 			Type:     "local",
 			Settings: map[string]string{"path": "/var/cache/objstore"},
 		},
@@ -249,6 +249,8 @@ err := objstore.Initialize(&objstore.FacadeConfig{
 	DefaultBackend: "primary",
 })
 ```
+
+A backend name may hold only lower-case letters, digits and hyphens. `Initialize` does not check this: with another name, such as `local_cache`, it succeeds, and `Backend` and every operation routed to that name return `common.ErrInvalidArgument`.
 
 `glacier` and `azurearchive` cannot be facade backends. Create them with `factory.NewArchiver`.
 

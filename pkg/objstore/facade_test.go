@@ -323,6 +323,41 @@ func TestInitialize(t *testing.T) {
 	}
 }
 
+// TestInitialize_BackendNameRouting asserts the name rule the configuration
+// guide states: Initialize accepts a name with an underscore, but no operation
+// can be routed to it; the same name with a hyphen works.
+func TestInitialize_BackendNameRouting(t *testing.T) {
+	tests := []struct {
+		name    string
+		wantErr error
+	}{
+		{"local-cache", nil},
+		{"local_cache", common.ErrInvalidArgument},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetFacade(t)
+			err := Initialize(&FacadeConfig{
+				BackendConfigs: map[string]BackendConfig{
+					"primary": {Type: "memory"},
+					tt.name:   {Type: "memory"},
+				},
+				DefaultBackend: "primary",
+			})
+			if err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			if _, err := Backend(tt.name); !errors.Is(err, tt.wantErr) {
+				t.Errorf("Backend(%q) error = %v, want %v", tt.name, err, tt.wantErr)
+			}
+			err = PutWithContext(t.Context(), tt.name+":key", strings.NewReader("v"))
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("PutWithContext(%q) error = %v, want %v", tt.name+":key", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestBackend(t *testing.T) {
 	// Setup
 	Reset()
