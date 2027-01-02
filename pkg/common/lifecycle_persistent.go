@@ -358,11 +358,8 @@ func (f *fileAdapter) Sync() error {
 // AddPolicy adds a new lifecycle policy and persists it to storage. Nothing
 // changes when the save fails.
 func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
-	if policy.ID == "" {
-		return ErrInvalidPolicy
-	}
-	// The file does not hold the mark, so the stored policy would match every
-	// object under its prefix.
+	// The file does not hold the mark of a provider-only policy, so the stored
+	// policy would match every object under its prefix.
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}

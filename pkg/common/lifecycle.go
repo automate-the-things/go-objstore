@@ -98,15 +98,34 @@ func (p *LifecyclePolicy) ValidateRetention() error {
 	return nil
 }
 
+// policyError is the error of a lifecycle policy that fails ValidateWritable. It
+// reads as err, which wraps ErrInvalidArgument, and matches ErrInvalidPolicy too.
+type policyError struct{ err error }
+
+func (e *policyError) Error() string   { return e.err.Error() }
+func (e *policyError) Unwrap() []error { return []error{ErrInvalidPolicy, e.err} }
+
 // ValidateWritable returns the error AddPolicy gives for a policy no backend
 // may store: ErrProviderOnlyPolicy for one that does not state its rule in full,
-// since the stored policy would match more objects than the rule does, and else
-// that of ValidateRetention.
+// since the stored policy would match more objects than the rule does. Else the
+// ID must not be empty, the action must be "delete" or "archive" and the
+// retention greater than zero. The error for these names the field and wraps
+// ErrInvalidPolicy and ErrInvalidArgument, and for the retention also
+// ErrInvalidRetention.
 func (p *LifecyclePolicy) ValidateWritable() error {
 	if p.providerOnly {
 		return fmt.Errorf("%w: %q", ErrProviderOnlyPolicy, p.ID)
 	}
-	return p.ValidateRetention()
+	if p.ID == "" {
+		return &policyError{fmt.Errorf("%w: lifecycle policy id must not be empty", ErrInvalidArgument)}
+	}
+	if p.Action != "delete" && p.Action != "archive" {
+		return &policyError{fmt.Errorf("%w: lifecycle policy action must be 'delete' or 'archive', got %q", ErrInvalidArgument, p.Action)}
+	}
+	if err := p.ValidateRetention(); err != nil {
+		return &policyError{err}
+	}
+	return nil
 }
 
 // sameRule reports whether p and o act on the same objects at the same age in
@@ -165,9 +184,9 @@ func PoliciesToEnforce(manager LifecycleManager) ([]LifecyclePolicy, error) {
 
 // EnforceablePolicies returns the policies an expiry pass may apply. AddPolicy
 // refuses a policy that ValidateWritable gives an error for, but a policy file
-// written earlier or by hand can still hold one without a positive retention,
-// and a store returns the policies only its provider can apply. Those are left
-// out, and an error with the ID is logged.
+// written earlier or by hand can still hold one that fails the check, and a
+// store returns the policies only its provider can apply. Those are left out,
+// and an error with the ID is logged.
 func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []LifecyclePolicy {
 	valid := make([]LifecyclePolicy, 0, len(policies))
 	for i := range policies {
@@ -191,10 +210,11 @@ func (e *encryptedStorage) ruleReader() providerrule.Reader[LifecyclePolicy] {
 
 // LifecycleManager is the interface for managing lifecycle policies.
 type LifecycleManager interface {
-	// AddPolicy adds a new lifecycle policy. A policy whose retention is not
-	// greater than zero is refused with ErrInvalidRetention, and one that
-	// GetPolicies returned for a rule it does not state in full with
-	// ErrProviderOnlyPolicy.
+	// AddPolicy adds a new lifecycle policy. It stores nothing and returns the
+	// error of ValidateWritable for a policy that fails that check: one without
+	// an ID, with an unknown action or with a retention that is not greater
+	// than zero, and one that GetPolicies returned for a rule it does not state
+	// in full.
 	AddPolicy(policy LifecyclePolicy) error
 	// RemovePolicy removes a lifecycle policy.
 	RemovePolicy(id string) error
