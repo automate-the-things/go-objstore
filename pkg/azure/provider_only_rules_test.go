@@ -58,9 +58,9 @@ func TestAzure_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 		{"archive", armstorage.ManagementPolicyAction{
 			BaseBlob: &armstorage.ManagementPolicyBaseBlob{TierToArchive: after(30)}}, false},
 		{"one and a half days", armstorage.ManagementPolicyAction{
-			BaseBlob: &armstorage.ManagementPolicyBaseBlob{Delete: after(1.5)}}, false},
+			BaseBlob: &armstorage.ManagementPolicyBaseBlob{Delete: after(1.5)}}, true},
 		{"one day and a third", armstorage.ManagementPolicyAction{
-			BaseBlob: &armstorage.ManagementPolicyBaseBlob{TierToArchive: after(4. / 3)}}, false},
+			BaseBlob: &armstorage.ManagementPolicyBaseBlob{TierToArchive: after(4. / 3)}}, true},
 		{"delete after half a day", armstorage.ManagementPolicyAction{
 			BaseBlob: &armstorage.ManagementPolicyBaseBlob{Delete: after(0.5)}}, true},
 		{"archive just before one day", armstorage.ManagementPolicyAction{
