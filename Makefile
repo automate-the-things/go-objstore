@@ -857,7 +857,7 @@ docker-build-it: stage-gomodauth
 			{ [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; }; \
 	fi
 
-# The min-go stage goes to the build cache alone: no image of the older Go
+# The min-go stage goes to the build cache alone: no image of the minimum Go
 # release is loaded, tagged or kept.
 .PHONY: docker-build-min-go
 ## docker-build-min-go: Build every module on the minimum Go version in the build-only min-go stage

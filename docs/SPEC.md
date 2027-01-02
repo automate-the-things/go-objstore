@@ -65,7 +65,7 @@ Its one first-party dependency is go-enclave, the locked-memory primitive.
 ## Release criteria
 
 - Every provider passes the common interface tests and its integration target.
-- The module builds on Go 1.27.4 with go-enclave as the only first-party dependency.
+- The module builds on Go 1.27.5 with go-enclave as the only first-party dependency.
 - Every server binary resolves settings through the shared configuration layer.
 - No credential or key appears in a log line or in object metadata.
 - Every row above is shipped, plus every seam row go-trusted-platform's SPEC names on this project, with the API stable.
