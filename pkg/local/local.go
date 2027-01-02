@@ -54,8 +54,8 @@ type Local struct {
 	auditLog               auditlog.AuditLogger
 	lifecycleInterval      time.Duration // time between scheduled lifecycle passes
 
-	// workerMu guards the two fields below it. It is never held while the
-	// worker is waited for.
+	// workerMu guards the two fields below it, and buckets between Configure
+	// and Close. It is never held while a worker is waited for.
 	workerMu        sync.Mutex
 	lifecycleCancel context.CancelFunc // stops the background lifecycle goroutine; nil before the first
 	lifecycleDone   chan struct{}      // closed when that goroutine has ended
@@ -71,7 +71,7 @@ type Local struct {
 	metadataReads   atomic.Int64
 	multipartExpiry time.Duration    // age after which an upload in progress is treated as aborted
 	now             func() time.Time // time source for upload expiry; nil means time.Now
-	buckets         *Buckets         // set when the bucketRoot setting is present
+	buckets         *Buckets         // set when the bucketRoot setting is present; written under workerMu
 
 	// pruneMu orders directory pruning against writers. A writer holds the
 	// read side from the moment it creates a parent directory until its
@@ -107,6 +107,9 @@ type Local struct {
 	unlinkData func(root *os.Root, name string) error
 	// flushRenamed, when set, takes the place of syncRenamed in publishBoth.
 	flushRenamed func(dir *os.Root, names ...string) error
+	// bucketsOpened, when set, runs in Configure with the new buckets, before
+	// the last check that the store and the buckets are apart.
+	bucketsOpened func(b *Buckets)
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -178,7 +181,9 @@ func New() common.Storage {
 // Settings:
 //   - path: The directory path for local storage (required)
 //   - runLifecycle: "true" to run lifecycle processing in background with
-//     whichever manager is configured, memory or persistent (optional)
+//     whichever manager is configured, memory or persistent, and with
+//     bucketRoot also in every bucket, until Close or the next Configure, which
+//     close the stores of the buckets too (optional)
 //   - lifecycleInterval: Go duration between scheduled lifecycle passes
 //     (optional, default "1h"; zero, negative or unparsable is refused)
 //   - lifecycleManagerType: "memory" (default) or "persistent" (optional)
@@ -304,24 +309,31 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 		if err != nil {
 			return err
 		}
+		if l.bucketsOpened != nil {
+			l.bucketsOpened(buckets)
+		}
 		// Again now that both exist: only the file system knows whether two
 		// spellings of a name are one directory.
 		if err := requireApart(path, settings[settingBucketRoot]); err != nil {
-			_ = buckets.dir.Close()
+			buckets.Close()
 			return err
 		}
 		buckets.SetAtRestEncrypterFactory(l.atRestEncrypterFactory)
 	}
 
-	// Nothing fails from here on. The old worker ends before the new state is
-	// in place, so no pass sees the new directory with the old policies.
+	// Nothing fails from here on. The old workers end before the new state is
+	// in place, so no pass sees the new directory with the old policies, and
+	// none goes on in the buckets that are replaced.
 	l.stopLifecycle()
+	l.closeBuckets()
 
 	l.path = path
 	l.setRoot(root)
 	l.setHold(releaseHold)
 	l.multipartExpiry = expiry
+	l.workerMu.Lock()
 	l.buckets = buckets
+	l.workerMu.Unlock()
 	l.lifecycleManager = manager
 	l.policyFile = policyFile
 	l.lifecycleInterval = interval
@@ -362,6 +374,17 @@ func (l *Local) stopLifecycle() {
 	}
 	cancel()
 	<-done
+}
+
+// closeBuckets stops the scheduled pass over the buckets, waits until the one
+// under way has ended, and closes the stores of the buckets. Every caller waits.
+func (l *Local) closeBuckets() {
+	l.workerMu.Lock()
+	buckets := l.buckets
+	l.workerMu.Unlock()
+	if buckets != nil {
+		buckets.Close()
+	}
 }
 
 // errFormerPolicyFileIsObject is logged when an object has the name that
@@ -2349,14 +2372,16 @@ func (l *Local) GetAuditLogger() auditlog.AuditLogger {
 	return l.auditLog
 }
 
-// Close stops the scheduled lifecycle passes that Configure started, waits until
-// the one under way has ended, and then releases the store's directory and the
-// hold on it. It is
+// Close stops the scheduled lifecycle passes that Configure started, in the
+// store and in its buckets, waits until those under way have ended, and then
+// releases the store's directory and the hold on it. It also closes the stores
+// that Bucket returned: a later call on one returns os.ErrClosed. It is
 // safe to call more than once and from several goroutines, and each call returns
-// only when the pass has stopped. The pass waits for its current call of an
+// only when the passes have stopped. A pass waits for its current call of an
 // archive destination, a logger or a change log, so none of those may call Close.
 func (l *Local) Close() {
 	l.stopLifecycle()
+	l.closeBuckets()
 	l.setHold(nil)
 	// A later call reopens the root on the configured path.
 	l.setRoot(nil)
