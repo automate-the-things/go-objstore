@@ -51,9 +51,13 @@ func NewLifecycleManager() *LifecycleManager {
 	}
 }
 
-// AddPolicy adds a new lifecycle policy.
+// AddPolicy adds a new lifecycle policy. It refuses a policy that fails
+// ValidateWritable, and an archive policy without a Destination.
 func (lm *LifecycleManager) AddPolicy(policy common.LifecyclePolicy) error {
 	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
+	if err := policy.ValidateDestination(); err != nil {
 		return err
 	}
 	lm.mutex.Lock()
