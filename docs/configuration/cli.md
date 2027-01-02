@@ -92,8 +92,8 @@ the S3 API. Every secret in the file is encrypted under a passphrase:
 ```bash
 objstore s3keys init --key-file s3-keys.json --passphrase-file s3-passphrase
 objstore s3keys add --key-file s3-keys.json --passphrase-file s3-passphrase
-objstore s3keys list --key-file s3-keys.json
-objstore s3keys remove <access-key-id> --key-file s3-keys.json
+objstore s3keys list --key-file s3-keys.json --passphrase-file s3-passphrase
+objstore s3keys remove <access-key-id> --key-file s3-keys.json --passphrase-file s3-passphrase
 ```
 
 | Command | Description |
@@ -106,7 +106,9 @@ objstore s3keys remove <access-key-id> --key-file s3-keys.json
 | Flag | Commands | Description |
 |------|----------|-------------|
 | `--key-file` | all | Path of the key file. Required |
-| `--passphrase-file` | `init`, `add` | Path of the file that holds the passphrase. Required |
+| `--passphrase-file` | all | Path of the file that holds the passphrase. Required |
+
+`list` and `remove` refuse a passphrase that does not open the key file.
 
 Both are flags only: the config file and the environment do not set them. No
 secret and no passphrase is taken as an argument or from the environment.

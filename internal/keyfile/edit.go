@@ -98,6 +98,23 @@ func List(path string) ([]string, error) {
 	return ids, nil
 }
 
+// Verify reports whether p opens the file key of the key file at path. It opens
+// no secret.
+func Verify(ctx context.Context, path string, p Provider) error {
+	doc, err := load(path)
+	if err != nil {
+		return fileError(path, err)
+	}
+	fileKey, err := doc.openFileKey(ctx, p)
+	if err == nil {
+		err = fileKey.Close()
+	}
+	if err != nil {
+		return fileError(path, err)
+	}
+	return nil
+}
+
 // ProviderName returns the name of the provider that wraps the file key of the
 // key file at path: ProviderPassphrase or ProviderXKMS. It needs no key.
 func ProviderName(path string) (string, error) {

@@ -73,18 +73,19 @@ func AddS3KeyCommand(ctx context.Context, w io.Writer, keyFile, passphraseFile s
 	return err
 }
 
-// RemoveS3KeyCommand removes an access key from the key file.
-func RemoveS3KeyCommand(keyFile, accessKeyID string) error {
-	if err := checkS3KeyProvider(keyFile); err != nil {
+// RemoveS3KeyCommand removes an access key from the key file. The passphrase in
+// passphraseFile must open the file.
+func RemoveS3KeyCommand(ctx context.Context, keyFile, passphraseFile, accessKeyID string) error {
+	if err := verifyS3KeyFile(ctx, keyFile, passphraseFile); err != nil {
 		return err
 	}
 	return keyfile.Remove(keyFile, accessKeyID)
 }
 
-// ListS3KeysCommand returns the access key IDs in the key file. It needs no
-// passphrase and opens no secret.
-func ListS3KeysCommand(keyFile string) ([]string, error) {
-	if err := checkS3KeyProvider(keyFile); err != nil {
+// ListS3KeysCommand returns the access key IDs in the key file. The passphrase
+// in passphraseFile must open the file. No secret is opened.
+func ListS3KeysCommand(ctx context.Context, keyFile, passphraseFile string) ([]string, error) {
+	if err := verifyS3KeyFile(ctx, keyFile, passphraseFile); err != nil {
 		return nil, err
 	}
 	return keyfile.List(keyFile)
@@ -106,6 +107,17 @@ func FormatS3KeysResult(accessKeyIDs []string, format OutputFormat) string {
 		output.WriteString(id + "\n")
 	}
 	return output.String()
+}
+
+// verifyS3KeyFile refuses a key file that the passphrase in passphraseFile does
+// not open.
+func verifyS3KeyFile(ctx context.Context, keyFile, passphraseFile string) error {
+	if err := checkS3KeyProvider(keyFile); err != nil {
+		return err
+	}
+	return withPassphrase(passphraseFile, func(p keyfile.Provider) error {
+		return keyfile.Verify(ctx, keyFile, p)
+	})
 }
 
 // checkS3KeyProvider refuses a key file that the passphrase provider does not
