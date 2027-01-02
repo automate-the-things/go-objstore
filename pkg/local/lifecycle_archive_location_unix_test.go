@@ -16,7 +16,9 @@
 package local
 
 import (
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,6 +133,77 @@ func TestArchive_DestinationDirectoryMovedIntoTheStore(t *testing.T) {
 		t.Errorf("ArchiveIfUnmodified() = %v, want errCopyInStore", err)
 	}
 	requireSource(t, l, key, true)
+}
+
+// closingStore is a storage that does not tell what it forwards to, and calls
+// closed when a reader of it is closed.
+type closingStore struct {
+	silentStore
+	closed func()
+}
+
+type closingReader struct {
+	io.ReadCloser
+	closed func()
+}
+
+func (r closingReader) Close() error {
+	defer r.closed()
+	return r.ReadCloser.Close()
+}
+
+func (s closingStore) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	reader, err := s.silentStore.GetWithContext(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return closingReader{reader, s.closed}, nil
+}
+
+// TestArchive_DestinationDirectoryMovedAfterTheReadBack: the directory of the
+// copy is moved into the store after the copy was read back and before the object
+// is removed. The object stays.
+func TestArchive_DestinationDirectoryMovedAfterTheReadBack(t *testing.T) {
+	const key = "logs/a"
+	for name, tc := range map[string]struct {
+		hidden, link bool
+		want         error
+	}{
+		"link in its place":                    {link: true, want: errCopyInStore},
+		"nothing in its place":                 {want: errArchiveNotVerified},
+		"link in its place, hidden by wrapper": {hidden: true, link: true, want: errCopyInStore},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, inner, id := storeBelow(t)
+			putOldObject(t, l, key)
+			moved := false
+			move := func() {
+				if moved {
+					return
+				}
+				moved = true
+				if err := os.Rename(filepath.Join(inner.path, id), filepath.Join(l.path, "moved")); err != nil {
+					t.Error(err)
+				}
+				if tc.link {
+					linkInto(t, inner, id, "store/moved")
+				}
+			}
+			var destination common.Archiver = inner
+			allowed := func(remove func() error) error { move(); return remove() }
+			if tc.hidden {
+				destination = closingStore{silentStore{inner}, move}
+				allowed = func(remove func() error) error { return remove() }
+			}
+			if err := l.archiveRevision(t.Context(), key, ageOf(t, l, key), destination, allowed); !errors.Is(err, tc.want) {
+				t.Errorf("archiveRevision() = %v, want %v", err, tc.want)
+			}
+			if !moved {
+				t.Error("the directory was not moved")
+			}
+			requireSource(t, l, key, true)
+		})
+	}
 }
 
 // TestArchive_ReusedCopyIsALinkIntoTheStore: the copy that seems to be there

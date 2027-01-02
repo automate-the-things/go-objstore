@@ -1276,7 +1276,8 @@ func (l *Local) makeArchiveID(root *os.Root) (string, error) {
 // written to key meanwhile.
 //
 // whileAllowed gets the removal, after the copy, and makes it if the policy is
-// still held; see whileHeld. Its error is returned and the object stays.
+// still held; see whileHeld. Its error is returned and the object stays. So it
+// does when the copy is not outside the store at that moment, see checkCopies.
 func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Time, destination common.Archiver, whileAllowed func(remove func() error) error) error {
 	readBack, err := l.archiveReadBackOf(destination)
 	if err != nil {
@@ -1303,10 +1304,18 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 		l.afterArchiveOpen(key)
 	}
 
-	if err := l.archiveCopy(ctx, key, name, file, metadata, destination, readBack); err != nil {
+	places, err := l.archiveCopy(ctx, key, name, file, metadata, destination, readBack)
+	if err != nil {
 		return err
 	}
-	return l.removeRevision(ctx, key, judged, file, whileAllowed)
+	return l.removeRevision(ctx, key, judged, file, func(remove func() error) error {
+		return whileAllowed(func() error {
+			if err := l.checkCopies(key, places); err != nil {
+				return err
+			}
+			return remove()
+		})
+	})
 }
 
 // lockRevision takes the key's lock and then the exclusive store lock. An
@@ -1551,26 +1560,77 @@ func (e *refusedCopyError) Unwrap() error { return e.err }
 // one after the other. The copy that comes second gets the name nameByDigest
 // tells, and the first one stays as it is. A copy that is there already is not
 // made again. The key of the copy is kept too, see keepKey.
-func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) ([]copyPlace, error) {
 	second := nameByDigest(name[:archiveIDLength], key)
 	if second == name || !hasOnlySecond(destination, name, second) {
-		err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
+		places, err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
 		var refused *refusedCopyError
 		if err == nil {
-			return l.keepKey(ctx, key, name, metadata, destination, readBack)
+			return l.keepCopy(ctx, key, name, metadata, destination, readBack, places)
 		}
 		if second == name || !errors.As(err, &refused) || !nameTaken(ctx, name, destination, refused.cause) {
+			return nil, err
+		}
+	}
+	var places []copyPlace
+	there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack)
+	if err == nil && !there {
+		places, err = l.copyApart(ctx, key, second, file, metadata, destination, readBack)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return l.keepCopy(ctx, key, second, metadata, destination, readBack, places)
+}
+
+// copyPlace is where a directory store has a copy, or the record of its key.
+type copyPlace struct {
+	store *Local
+	name  string
+	// readBack is set when the archive read the object under this name. What a
+	// wrapper that does not tell its store does with the name is not known.
+	readBack bool
+}
+
+// keepCopy is keepKey for the copy under name, and returns the places that
+// checkCopies looks at before the source is removed: for a destination that is
+// known to be a directory store the copy and the record of its key, for any
+// other those where a directory store reported the copy.
+func (l *Local) keepCopy(ctx context.Context, key, name string, source *common.Metadata, destination common.Archiver, readBack archiveReadBack, reported []copyPlace) ([]copyPlace, error) {
+	if err := l.keepKey(ctx, key, name, source, destination, readBack); err != nil {
+		return nil, err
+	}
+	store := localStoreOf(destination)
+	if store == nil {
+		return reported, nil
+	}
+	places := []copyPlace{{store: store, name: name, readBack: true}}
+	if _, tellsKey := copyMetadata(key, name, source, destination); !tellsKey {
+		places = append(places, copyPlace{store: store, name: keyRecordName(name[:archiveIDLength], key), readBack: true})
+	}
+	return places, nil
+}
+
+// checkCopies is called right before key is removed, when its copies were read
+// back. A directory of the destination can have been moved since copyLanded
+// looked. The error is errCopyInStore when a copy is in this store now, and wraps
+// errArchiveNotVerified when it is not under its name any more.
+func (l *Local) checkCopies(key string, places []copyPlace) error {
+	for _, place := range places {
+		if place.readBack {
+			there, err := place.store.hasObject(place.name)
+			if err != nil {
+				return fmt.Errorf("%w: %s: looking for the copy: %v", errArchiveNotVerified, key, err)
+			}
+			if !there {
+				return fmt.Errorf("%w: %s: the copy is gone", errArchiveNotVerified, key)
+			}
+		}
+		if err := place.store.checkStoredCopy(l, place.name); err != nil {
 			return err
 		}
 	}
-	there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack)
-	if err == nil && !there {
-		err = l.copyApart(ctx, key, second, file, metadata, destination, readBack)
-	}
-	if err != nil {
-		return err
-	}
-	return l.keepKey(ctx, key, second, metadata, destination, readBack)
+	return nil
 }
 
 // hasOnlySecond reports whether destination is a local store that has a copy
@@ -1700,6 +1760,7 @@ type archiveOrigin struct {
 	mu      sync.Mutex
 	refused error
 	stored  bool
+	places  []copyPlace
 }
 
 type archiveOriginKey struct{}
@@ -1764,7 +1825,7 @@ func (l *Local) copyLanded(origin *archiveOrigin, key string) error {
 		origin.refuse(err)
 		return err
 	}
-	origin.landed()
+	origin.landed(copyPlace{store: l, name: key})
 	return nil
 }
 
@@ -1775,14 +1836,22 @@ func (o *archiveOrigin) refuse(err error) {
 	o.refused = err
 }
 
-// landed records that a store in another directory has the copy.
-func (o *archiveOrigin) landed() {
+// landed records that a store in another directory has the copy, and where.
+func (o *archiveOrigin) landed(places ...copyPlace) {
 	if o == nil {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.stored = true
+	o.places = append(o.places, places...)
+}
+
+// reported returns the places that landed got.
+func (o *archiveOrigin) reported() []copyPlace {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.places)
 }
 
 // result returns the error of a store that refused the copy, and whether a store
@@ -1824,24 +1893,28 @@ func isApart(destination common.Archiver) bool {
 // can tell where the copy went: the destination is none that isApart knows, and
 // no other store reported that it took the copy. That the copy is not found in
 // this store shows nothing, since a wrapper may change its name and its content.
-// The copy stays where it is. The source may be removed only after nil.
-func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+// The copy stays where it is. The source may be removed only after nil, and when
+// the places returned pass checkCopies.
+func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) ([]copyPlace, error) {
 	apart := isApart(destination)
 	if !apart {
 		if _, err := l.knownApart(ctx, key, name, readBack); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	origin, copying := l.newArchiveOrigin(ctx, name)
 	err := l.copyRevision(copying, key, name, file, metadata, destination, readBack)
 	stored, refused := origin.result()
 	if refused != nil {
-		return refused
+		return nil, refused
 	}
-	if err != nil || apart || stored {
-		return err
+	if err != nil {
+		return nil, err
 	}
-	return fmt.Errorf("%w: %s: %T", errArchiveUnknown, key, destination)
+	if !apart && !stored {
+		return nil, fmt.Errorf("%w: %s: %T", errArchiveUnknown, key, destination)
+	}
+	return origin.reported(), nil
 }
 
 // knownApart is called before a copy of key is written under name. It reports
