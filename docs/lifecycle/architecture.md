@@ -49,6 +49,20 @@ An apply request examines one listing page, the first 1000 objects of the store 
 
 The server binaries run only on `local` or `memory`. A server that your application embeds with a cloud backend also accepts an apply request. On `s3` it deletes the objects that are past the age of a `delete` rule itself, and skips `archive` rules. On `gcs` and `azure` it changes nothing, because their listing has no object age.
 
+> **Warning: on `s3`, leave the enforcement to Amazon S3, and send no apply request when the bucket has a rule whose filter is anything but a plain prefix.** The request can delete objects that the rule never matched.
+
+`GetPolicies` takes only `Filter.Prefix` from a bucket rule. Every other way to select objects is lost, and the policy gets an empty prefix, which matches the whole bucket:
+
+| Selection in the bucket rule | Prefix of the policy |
+|---|---|
+| `Filter.Prefix` | The same prefix |
+| `Filter.Tag` | Empty |
+| `Filter.ObjectSizeGreaterThan`, `Filter.ObjectSizeLessThan` | Empty |
+| `Filter.And` | Empty, also when the `And` contains a prefix |
+| `Prefix` of the rule itself, the older form without a filter | Empty |
+
+So a rule that expires objects with one tag after 30 days becomes a policy that deletes every object older than 30 days on the listing page. go-objstore writes its own rules with `Filter.Prefix` only. Check the rules that others wrote before you allow apply requests, which every server transport accepts.
+
 ## Policy storage
 
 The `local` backend keeps policies in memory by default. `lifecycleManagerType` set to `persistent` stores them in `lifecyclePolicyFile` (`.lifecycle-policies.json`) under the storage path. An archive destination is not stored in the file, so a reloaded archive policy has none and is skipped without an error.
