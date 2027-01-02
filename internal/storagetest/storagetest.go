@@ -42,6 +42,22 @@ import (
 // StoreFactory returns a fresh, empty, configured Storage.
 type StoreFactory func(t *testing.T) common.Storage
 
+// expectations is what Run expects of the stores of a factory beyond the
+// common contract.
+type expectations struct {
+	storedSize func(plaintext int64) int64
+}
+
+// Option states an expectation of the stores a StoreFactory returns.
+type Option func(*expectations)
+
+// WithStoredSize sets the metadata size the stores report for an object of
+// plaintext bytes. Without it the size is the plaintext length. A store that
+// encrypts at rest reports the length of what it stored.
+func WithStoredSize(size func(plaintext int64) int64) Option {
+	return func(e *expectations) { e.storedSize = size }
+}
+
 // noErr fails the test when err is not nil.
 func noErr(t *testing.T, err error, what string) {
 	t.Helper()
@@ -91,7 +107,6 @@ func sorted(keys []string) []string {
 	return out
 }
 
-// Run runs the Storage contract tests, each on a fresh store.
 var (
 	// ErrArchiveCopy reports that the destination of Archive did not receive
 	// exactly one copy with the key and the bytes of the source.
@@ -149,8 +164,13 @@ func CheckArchive(s common.Storage) error {
 	return nil
 }
 
-func Run(t *testing.T, newStorage StoreFactory) {
+// Run runs the Storage contract tests, each on a fresh store.
+func Run(t *testing.T, newStorage StoreFactory, opts ...Option) {
 	ctx := context.Background()
+	want := expectations{storedSize: func(plaintext int64) int64 { return plaintext }}
+	for _, opt := range opts {
+		opt(&want)
+	}
 
 	t.Run("put get round trip and overwrite", func(t *testing.T) {
 		s := newStorage(t)
@@ -278,7 +298,7 @@ func Run(t *testing.T, newStorage StoreFactory) {
 		noErr(t, err, "GetMetadata")
 		equal(t, got.ContentType, "application/json", "ContentType")
 		equal(t, got.Custom, map[string]string{"owner": "alice"}, "Custom")
-		equal(t, got.Size, int64(len(`{"a":1}`)), "Size")
+		equal(t, got.Size, want.storedSize(int64(len(`{"a":1}`))), "Size")
 	})
 
 	t.Run("update metadata replaces custom", func(t *testing.T) {
