@@ -134,7 +134,7 @@ func TestListObjectsV2(t *testing.T) {
 		}
 		object := got.Contents[0]
 		if object.ETag != `"`+strings.Trim(md.ETag, `"`)+`"` || object.LastModified != formatTime(md.LastModified) ||
-			object.Size == nil || *object.Size != 4 || object.Owner == nil || object.Owner.ID != "alice-id" {
+			object.Size == nil || *object.Size != 4 || object.Owner == nil || object.Owner.ID != DefaultOwner {
 			t.Errorf("object = %+v, want that of %+v", object, md)
 		}
 
@@ -196,7 +196,7 @@ func TestListObjectsV1(t *testing.T) {
 		}
 
 		got := listPage(t, srv.do(t, "GET", "/bucket?prefix=a.txt", ""))
-		if len(got.Contents) != 1 || got.Contents[0].Owner == nil || got.Contents[0].Owner.ID != "alice-id" {
+		if len(got.Contents) != 1 || got.Contents[0].Owner == nil || got.Contents[0].Owner.ID != DefaultOwner {
 			t.Errorf("listing = %+v, want one object with its owner", got)
 		}
 		if got := srv.do(t, "GET", "/bucket", ""); strings.Contains(got.body, "KeyCount") || !strings.Contains(got.body, "<Marker></Marker>") {
@@ -326,12 +326,11 @@ func TestListMarkerUnsupportedStore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := newServer(t, &storeManager{store: inner}, nil)
 			for _, query := range []string{
-				"", "?marker=a", "?marker=", "?max-keys=0", "?list-type=2&start-after=a", "?list-type=2&start-after=a&max-keys=0",
+				"", "?marker=a", "?marker=", "?max-keys=0", "?list-type=2&start-after=a", "?list-type=2&start-after=", "?list-type=2&start-after=a&max-keys=0",
 			} {
 				srv.do(t, "GET", "/bucket"+query, "").wantError(t, 501, "NotImplemented")
 			}
 			srv.do(t, "GET", "/bucket?list-type=2&encoding-type=url", "").wantStatus(t, 200)
-			srv.do(t, "GET", "/bucket?list-type=2&start-after=", "").wantStatus(t, 200)
 		})
 	}
 }

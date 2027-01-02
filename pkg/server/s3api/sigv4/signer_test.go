@@ -504,7 +504,7 @@ func FuzzCanonicalRequest(f *testing.F) {
 		if strings.ContainsAny(value, "\r\n") {
 			t.Skip("net/http refuses such a header value")
 		}
-		query, err := parseQuery(rawQuery)
+		query, err := ParseQuery(rawQuery)
 		if err != nil {
 			return
 		}
@@ -521,7 +521,7 @@ func FuzzCanonicalRequest(f *testing.F) {
 		if decoded, err := url.PathUnescape(lines[1]); err != nil || decoded != or(path, "/") {
 			t.Errorf("path %q became %q (%v)", path, lines[1], err)
 		}
-		again, err := parseQuery(lines[2])
+		again, err := ParseQuery(lines[2])
 		if err != nil {
 			t.Fatalf("canonical query %q does not parse: %v", lines[2], err)
 		}

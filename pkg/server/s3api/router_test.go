@@ -68,7 +68,12 @@ func TestParseTargetAndPermission(t *testing.T) {
 		{"GET", "//k", callGetObject, "", "k", "read", "/k"},
 	} {
 		t.Run(tc.method+" "+tc.uri, func(t *testing.T) {
-			got := parseTarget(httptest.NewRequestWithContext(t.Context(), tc.method, tc.uri, nil))
+			r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.uri, nil)
+			query, err := parseQuery(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := parseTarget(r, query)
 			if got.call != tc.call || got.bucket != tc.bucket || got.key != tc.key {
 				t.Errorf("parseTarget = %+v, want %s of %q %q", got, tc.call, tc.bucket, tc.key)
 			}

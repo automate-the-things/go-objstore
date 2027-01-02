@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -77,7 +78,7 @@ func malformed(what string) error {
 
 // parseAuth reads the authentication of a request from its header or from its
 // query, and refuses a request that has both.
-func parseAuth(headers map[string][]string, query []queryParam) (*authentication, error) {
+func parseAuth(headers map[string][]string, query url.Values) (*authentication, error) {
 	params, err := authQuery(query)
 	if err != nil {
 		return nil, err
@@ -110,17 +111,17 @@ func parseAuth(headers map[string][]string, query []queryParam) (*authentication
 
 // authQuery picks the authentication parameters out of the query. Names are
 // compared without case, so that a second spelling counts as a repetition.
-func authQuery(query []queryParam) (map[string]string, error) {
+func authQuery(query url.Values) (map[string]string, error) {
 	params := make(map[string]string)
-	for _, p := range query {
-		name := strings.ToLower(p.name)
+	for spelling, values := range query {
+		name := strings.ToLower(spelling)
 		switch name {
 		case queryAlgorithm, queryCredential, queryDate, queryExpires, querySignedHeaders, querySignature,
 			headerPayload, headerToken:
-			if _, ok := params[name]; ok {
+			if _, ok := params[name]; ok || len(values) > 1 {
 				return nil, ErrAmbiguousAuthentication
 			}
-			params[name] = p.value
+			params[name] = values[0]
 		}
 	}
 	return params, nil

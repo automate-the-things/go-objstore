@@ -127,8 +127,7 @@ func (h *Handler) uploadPart(req *request) error {
 	if err := checkPartHeaders(req.r.Header); err != nil {
 		return err
 	}
-	query := req.r.URL.Query()
-	number, err := strconv.ParseUint(query.Get("partNumber"), 10, 31)
+	number, err := strconv.ParseUint(req.query.Get("partNumber"), 10, 31)
 	if err != nil || number < 1 || number > common.MaxParts {
 		return errInvalidArgument
 	}
@@ -137,7 +136,7 @@ func (h *Handler) uploadPart(req *request) error {
 		return err
 	}
 	return h.withUploader(req, func(_ common.Storage, uploader common.MultipartUploader) error {
-		part, err := uploader.UploadPart(req.r.Context(), req.key, query.Get("uploadId"),
+		part, err := uploader.UploadPart(req.r.Context(), req.key, req.query.Get("uploadId"),
 			int(number), body, req.length) // #nosec G115 -- at most MaxParts
 		if err = body.result(err); err != nil {
 			return err
@@ -167,6 +166,8 @@ type completePart struct {
 	CRC32C    string     `xml:"ChecksumCRC32C"`
 	CRC64NVME string     `xml:"ChecksumCRC64NVME"`
 	SHA256    string     `xml:"ChecksumSHA256"`
+	SHA1      *string    `xml:"ChecksumSHA1"`
+	MD5       *string    `xml:"ChecksumMD5"`
 	Other     []struct{} `xml:",any"`
 }
 
@@ -182,7 +183,12 @@ func (l *completeList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) erro
 	if err := d.DecodeElement(&part, &start); err != nil {
 		return err
 	}
-	if len(part.Other) > 0 {
+	switch {
+	case part.SHA1 != nil:
+		return errWeakChecksum("ChecksumSHA1")
+	case part.MD5 != nil:
+		return errWeakChecksum("ChecksumMD5")
+	case len(part.Other) > 0:
 		return errNotImplemented
 	}
 	etag := opaqueTag(part.ETag)
@@ -203,9 +209,9 @@ func parseComplete(body io.Reader) ([]common.CompletedPart, error) {
 		return nil, errMalformedXML
 	}
 	var doc completeRequest
-	if err := xml.Unmarshal(data, &doc); err != nil {
-		if errors.Is(err, errNotImplemented) {
-			return nil, errNotImplemented
+	if err := decodeXML(data, &doc); err != nil {
+		if api, ok := errors.AsType[*apiError](err); ok {
+			return nil, api
 		}
 		return nil, errMalformedXML
 	}
@@ -244,7 +250,7 @@ func (h *Handler) completeUpload(req *request) (size int64, err error) {
 	}
 	err = h.withUploader(req, func(store common.Storage, uploader common.MultipartUploader) error {
 		ctx := req.r.Context()
-		if err := uploader.CompleteMultipartUpload(ctx, req.key, req.r.URL.Query().Get("uploadId"), parts); err != nil {
+		if err := uploader.CompleteMultipartUpload(ctx, req.key, req.query.Get("uploadId"), parts); err != nil {
 			return err
 		}
 		location := url.URL{Path: "/" + req.bucket + "/" + req.key}
@@ -274,7 +280,7 @@ func (h *Handler) abortUpload(req *request) error {
 		}
 	}
 	return h.withUploader(req, func(_ common.Storage, uploader common.MultipartUploader) error {
-		err := uploader.AbortMultipartUpload(req.r.Context(), req.key, req.r.URL.Query().Get("uploadId"))
+		err := uploader.AbortMultipartUpload(req.r.Context(), req.key, req.query.Get("uploadId"))
 		if err != nil {
 			return err
 		}
@@ -317,7 +323,7 @@ func checkUploadsQuery(query url.Values) error {
 // listUploads serves ListMultipartUploads. As with the objects of a listing,
 // who may list the bucket sees the key of each upload in it.
 func (h *Handler) listUploads(req *request) error {
-	query := req.r.URL.Query()
+	query := req.query
 	if err := checkUploadsQuery(query); err != nil {
 		return err
 	}

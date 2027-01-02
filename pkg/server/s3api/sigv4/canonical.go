@@ -25,16 +25,17 @@ import (
 	"strings"
 )
 
-// queryParam is one decoded query parameter.
+// queryParam is one encoded query parameter.
 type queryParam struct {
 	name  string
 	value string
 }
 
-// parseQuery splits a raw query. A plus sign stays a plus sign: S3 encodes a
-// space as %20 only. That is why url.ParseQuery is not used.
-func parseQuery(raw string) ([]queryParam, error) {
-	var params []queryParam
+// ParseQuery splits a raw query as the signature covers it. A plus sign stays a
+// plus sign: S3 encodes a space as %20 only. That is why a server must read the
+// parameters of a verified request with it, and not with net/url.
+func ParseQuery(raw string) (url.Values, error) {
+	params := make(url.Values)
 	for pair := range strings.SplitSeq(raw, "&") {
 		if pair == "" {
 			continue
@@ -48,7 +49,7 @@ func parseQuery(raw string) ([]queryParam, error) {
 		if err != nil {
 			return nil, malformed("query encoding")
 		}
-		params = append(params, queryParam{name: name, value: value})
+		params.Add(name, value)
 	}
 	return params, nil
 }
@@ -89,7 +90,7 @@ func checkSignedHeaders(headers map[string][]string, signed []string) error {
 // canonicalRequest builds the canonical request. The path is the decoded one;
 // it is encoded again without being cleaned, since `a//b` and `a/../b` are
 // different keys.
-func canonicalRequest(method, path string, query []queryParam, headers map[string][]string,
+func canonicalRequest(method, path string, query url.Values, headers map[string][]string,
 	signed []string, payload string,
 ) (string, error) {
 	var b strings.Builder
@@ -126,13 +127,15 @@ func canonicalRequest(method, path string, query []queryParam, headers map[strin
 
 // canonicalQuery encodes the parameters and sorts them by encoded name, then
 // by encoded value. The signature itself is left out.
-func canonicalQuery(query []queryParam) string {
+func canonicalQuery(query url.Values) string {
 	encoded := make([]queryParam, 0, len(query))
-	for _, p := range query {
-		if strings.EqualFold(p.name, querySignature) {
+	for name, values := range query {
+		if strings.EqualFold(name, querySignature) {
 			continue
 		}
-		encoded = append(encoded, queryParam{name: encode(p.name), value: encode(p.value)})
+		for _, value := range values {
+			encoded = append(encoded, queryParam{name: encode(name), value: encode(value)})
+		}
 	}
 	slices.SortFunc(encoded, func(a, b queryParam) int {
 		return cmp.Or(strings.Compare(a.name, b.name), strings.Compare(a.value, b.value))

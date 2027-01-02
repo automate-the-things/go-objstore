@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/jeremyhahn/go-objstore/pkg/server/s3api/sigv4"
 )
 
 // call is an S3 API call, by the name S3 gives it.
@@ -136,10 +138,25 @@ func (rt *route) matches(method string, lv level, query url.Values) bool {
 	return true
 }
 
+// parseQuery reads the query of r as the verifier does. Each parameter of S3 has
+// one value: of two, the signature does not say which one the client means.
+func parseQuery(r *http.Request) (url.Values, error) {
+	query, err := sigv4.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, err
+	}
+	for _, values := range query {
+		if len(values) > 1 {
+			return nil, errRepeatedParameter
+		}
+	}
+	return query, nil
+}
+
 // parseTarget finds the call r makes. The path is used as it was signed,
 // without cleaning. A request with a parameter its call does not know is never
 // taken for the plain call.
-func parseTarget(r *http.Request) target {
+func parseTarget(r *http.Request, query url.Values) target {
 	var t target
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	t.bucket, t.key = bucket, key
@@ -150,12 +167,6 @@ func parseTarget(r *http.Request) target {
 		t.level = levelBucket
 	}
 
-	// A query that does not parse has parameters url.ParseQuery leaves out.
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		t.call = callUnknown
-		return t
-	}
 	for i := range routes {
 		if routes[i].matches(r.Method, t.level, query) {
 			t.call = routes[i].call

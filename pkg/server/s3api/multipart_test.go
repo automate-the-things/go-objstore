@@ -162,10 +162,17 @@ func TestMultipart(t *testing.T) {
 					srv.do(t, "POST", upload, tc.body).wantError(t, 400, tc.code)
 				})
 			}
-			for _, field := range []string{"<ChecksumSHA1>x</ChecksumSHA1>", "<New>x</New>"} {
-				part := strings.Replace(one, "</Part>", field+"</Part>", 1)
-				srv.do(t, "POST", upload, completeXML(part)).wantError(t, 501, "NotImplemented")
+			srv.do(t, "POST", upload, completeXML(strings.Replace(one, "</Part>", "<New>x</New></Part>", 1))).
+				wantError(t, 501, "NotImplemented")
+			for _, name := range []string{"ChecksumSHA1", "ChecksumMD5"} {
+				field := "<" + name + ">x</" + name + "></Part>"
+				got := srv.do(t, "POST", upload, completeXML(strings.Replace(one, "</Part>", field, 1)))
+				got.wantError(t, 400, "InvalidRequest")
+				if !strings.Contains(got.body, name) {
+					t.Errorf("the answer does not name %s: %s", name, got.body)
+				}
 			}
+			srv.do(t, "POST", upload, completeXML(one)+completeXML(two)).wantError(t, 400, "MalformedXML")
 			srv.do(t, "GET", "/bucket/wrong", "").wantError(t, 404, "NoSuchKey")
 			// None of these ended the upload.
 			srv.do(t, "POST", upload, completeXML(one)).wantStatus(t, 200)

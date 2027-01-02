@@ -19,8 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -196,14 +198,31 @@ func requestedRange(req *request, md *common.Metadata, encrypted bool) (*byteRan
 
 // checkKey refuses a key a store may not take, and one with an empty, "." or
 // ".." segment: local cleans such a key to that of another object, which the
-// authorizer did not decide on. That holds for a key that ends in a slash too.
+// authorizer did not decide on. That holds for a key that ends in a slash too,
+// and for one with a backslash, which separates segments on Windows. It is
+// refused on every system, so that a key means the same object on each.
 func checkKey(key string) error {
+	if strings.Contains(key, `\`) || runtime.GOOS == "windows" && hasWindowsAlias(key) {
+		return errInvalidArgument
+	}
 	for segment := range strings.SplitSeq(key, "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return errInvalidArgument
 		}
 	}
 	return common.ValidateKey(key)
+}
+
+// hasWindowsAlias reports whether Windows would open the file of another key
+// for this one: it drops dots and spaces at the end of a name, and a colon
+// starts the name of a stream of the file.
+func hasWindowsAlias(key string) bool {
+	for segment := range strings.SplitSeq(key, "/") {
+		if strings.Contains(segment, ":") || strings.TrimRight(segment, ". ") != segment {
+			return true
+		}
+	}
+	return false
 }
 
 // getObject serves GetObject and HeadObject.
@@ -213,12 +232,59 @@ func (h *Handler) getObject(req *request) error {
 	})
 }
 
+// readAttempts is how often a get starts over when the object is replaced
+// while it is opened.
+const readAttempts = 5
+
 func (h *Handler) sendObject(req *request, store common.Storage) error {
-	ctx := req.r.Context()
-	md, err := store.GetMetadata(ctx, req.key)
-	if err != nil {
-		return err
+	for range readAttempts {
+		md, err := store.GetMetadata(req.r.Context(), req.key)
+		if err != nil {
+			return err
+		}
+		if err := h.sendVersion(req, store, md); !errors.Is(err, errObjectChanged) {
+			return err
+		}
 	}
+	return errObjectChanged
+}
+
+// openVersion opens the object that md describes. Storage opens whatever is
+// current, so the metadata is read again once the object is open: if it is
+// still the same, so is the object. Otherwise the error is errObjectChanged.
+func openVersion(ctx context.Context, store common.Storage, key string, md *common.Metadata) (_ io.ReadCloser, err error) {
+	if md.ETag == "" {
+		return nil, errNotImplemented // nothing tells two versions apart
+	}
+	object, err := store.GetWithContext(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = object.Close()
+		}
+	}()
+	now, err := store.GetMetadata(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if !sameVersion(md, now) {
+		return nil, errObjectChanged
+	}
+	return object, nil
+}
+
+// sameVersion reports whether a and b describe the same version of an object.
+func sameVersion(a, b *common.Metadata) bool {
+	return a.ETag == b.ETag && a.Size == b.Size && a.LastModified.Equal(b.LastModified) &&
+		a.ContentType == b.ContentType && a.ContentEncoding == b.ContentEncoding && maps.Equal(a.Custom, b.Custom)
+}
+
+// sendVersion answers with the object that md describes. errObjectChanged
+// means that it was replaced before anything was sent.
+func (h *Handler) sendVersion(req *request, store common.Storage, md *common.Metadata) error {
+	ctx := req.r.Context()
 	etag := opaqueTag(md.ETag)
 	header := req.w.Header()
 	if cond := req.r.Header.Values("If-Match"); len(cond) > 0 && !matchesTag(cond, etag, false) {
@@ -244,7 +310,7 @@ func (h *Handler) sendObject(req *request, store common.Storage) error {
 	}
 	var body io.Reader
 	if req.r.Method != http.MethodHead {
-		object, err := store.GetWithContext(ctx, req.key)
+		object, err := openVersion(ctx, store, req.key, md)
 		if err != nil {
 			return err
 		}
@@ -391,7 +457,7 @@ func parseDelete(req *request) (*deleteRequest, error) {
 		return nil, err
 	}
 	var doc deleteRequest
-	if err := xml.Unmarshal(data, &doc); err != nil {
+	if err := decodeXML(data, &doc); err != nil {
 		return nil, errMalformedXML
 	}
 	switch {

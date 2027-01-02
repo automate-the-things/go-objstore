@@ -153,7 +153,7 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 	if v.Keys == nil || v.Region == "" {
 		return nil, ErrMisconfigured
 	}
-	query, err := parseQuery(r.URL.RawQuery)
+	query, err := ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return nil, err
 	}
