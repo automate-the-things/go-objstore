@@ -27,8 +27,8 @@ import (
 	"encoding/binary"
 	"strconv"
 
-	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
-	"github.com/jeremyhahn/go-objstore/backup/internal/gcm"
+	"github.com/jeremyhahn/go-objstore/internal/conv"
+	"github.com/jeremyhahn/go-objstore/internal/gcm"
 )
 
 // Type is the kind of a sealed object. Each type seals under its own subkey.

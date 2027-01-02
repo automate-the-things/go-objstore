@@ -7,9 +7,9 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
+	"github.com/jeremyhahn/go-objstore/internal/conv"
 )
 
 // A pack is a run of sealed chunks followed by a sealed trailer that lists

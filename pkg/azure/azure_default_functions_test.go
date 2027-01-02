@@ -24,6 +24,8 @@ import (
 	"net/url"
 
 	"github.com/Azure/azure-storage-blob-go/azblob"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 // TestDefaultFunctions exercises the default function variables
@@ -46,7 +48,7 @@ func TestDefaultFunctions_Compile(t *testing.T) {
 
 	// Test that we can stub and restore them
 	oldUp := azureUploadFn
-	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL) error {
+	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL, _ *common.Metadata) error {
 		return nil
 	}
 	azureUploadFn = oldUp

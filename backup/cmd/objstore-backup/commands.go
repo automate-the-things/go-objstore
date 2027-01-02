@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
-	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/prune"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/restore"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
+	"github.com/jeremyhahn/go-objstore/pkg/keyseam"
 )
 
 const connHelp = `

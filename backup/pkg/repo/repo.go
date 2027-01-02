@@ -15,9 +15,9 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/chunker"
-	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
+	"github.com/jeremyhahn/go-objstore/pkg/keyseam"
 )
 
 // Pack size bounds, in bytes.

@@ -14,8 +14,8 @@ import (
 	enclave "github.com/jeremyhahn/go-enclave"
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
-	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
+	"github.com/jeremyhahn/go-objstore/pkg/keyseam"
 )
 
 // opener connects to an objstore server with cfg and returns the store and a

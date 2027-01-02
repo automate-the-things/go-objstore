@@ -242,6 +242,13 @@ func (e *encryptedStorage) ListWithOptions(ctx context.Context, opts *ListOption
 	return e.underlying.ListWithOptions(ctx, opts)
 }
 
+// KeyTokens answers as the underlying storage does, and false when that has no
+// such method; see KeyTokenLister.
+func (e *encryptedStorage) KeyTokens() bool {
+	lister, ok := e.underlying.(KeyTokenLister)
+	return ok && lister.KeyTokens()
+}
+
 // Archive copies an encrypted object to another backend
 func (e *encryptedStorage) Archive(key string, destination Archiver) error {
 	return e.underlying.Archive(key, destination)
