@@ -908,7 +908,10 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	})
 }
 
-// loadMetadata loads metadata from a sidecar file.
+// loadMetadata loads metadata from a sidecar file. Size and ETag are those of
+// the object file, as in GetRange: the file and the sidecar are published one
+// after the other, so after overlapping puts the sidecar can be of another
+// put than the file.
 func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err := l.validateKey(key); err != nil {
 		return nil, err
@@ -931,6 +934,16 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, err
 	}
+
+	info, err := root.Stat(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+	}
+	if err != nil {
+		return nil, err
+	}
+	metadata.Size = info.Size()
+	metadata.ETag = objectETag(info.ModTime(), info.Size())
 
 	return &metadata, nil
 }

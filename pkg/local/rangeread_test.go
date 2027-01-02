@@ -16,6 +16,7 @@ package local
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,6 +94,89 @@ func TestRangeRead_ETagMatchesMetadata(t *testing.T) {
 	check("a multipart completion")
 }
 
+// overlapEncrypter stores the bytes as they are. A put asks for Algorithm
+// after it published the object file and before it writes the sidecar, and
+// between runs there.
+type overlapEncrypter struct{ between func() }
+
+func (e *overlapEncrypter) GetEncrypter(string) (common.Encrypter, error) { return e, nil }
+func (e *overlapEncrypter) Close() error                                  { return nil }
+func (e *overlapEncrypter) Encrypt(_ context.Context, r io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(r), nil
+}
+func (e *overlapEncrypter) Decrypt(_ context.Context, r io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(r), nil
+}
+func (e *overlapEncrypter) DefaultKeyID() string { return "none" }
+func (e *overlapEncrypter) KeyID() string        { return "none" }
+func (e *overlapEncrypter) Algorithm() string {
+	if between := e.between; between != nil {
+		e.between = nil
+		between()
+	}
+	return "none"
+}
+
+// TestRangeRead_ETagMatchesMetadataAfterOverlappingPuts runs a whole put
+// between the object file and the sidecar of another put of the same key. The
+// file is then of the one put and the sidecar of the other.
+func TestRangeRead_ETagMatchesMetadataAfterOverlappingPuts(t *testing.T) {
+	ctx := context.Background()
+	l, _, dir := newClockedLocal(t, nil)
+	overlapped := false
+	outer := newConfigured(t, dir)
+	outer.SetAtRestEncrypterFactory(&overlapEncrypter{between: func() {
+		overlapped = true
+		if err := l.Put("k", strings.NewReader("the longer object")); err != nil {
+			t.Error(err)
+		}
+	}})
+	if err := outer.Put("k", strings.NewReader("short")); err != nil {
+		t.Fatal(err)
+	}
+	if !overlapped {
+		t.Fatal("the puts did not overlap")
+	}
+
+	res, err := l.GetRange(ctx, "k", common.ByteRange{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if got, err := io.ReadAll(res.Body); err != nil || string(got) != "the longer object" {
+		t.Fatalf("body = %q, %v, want the object of the inner put", got, err)
+	}
+	md, err := l.GetMetadata(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md.ETag != res.ETag || md.Size != res.Size {
+		t.Errorf("GetMetadata has size %d ETag %q, GetRange %d and %q", md.Size, md.ETag, res.Size, res.ETag)
+	}
+	list, err := l.ListWithOptions(ctx, &common.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Objects) != 1 || list.Objects[0].Metadata.ETag != res.ETag || list.Objects[0].Metadata.Size != res.Size {
+		t.Errorf("the listing does not have one object of size %d and ETag %q", res.Size, res.ETag)
+	}
+}
+
+// TestGetMetadata_ObjectFileMissing checks that a sidecar alone, which a put
+// that overlaps a delete can leave, is not the metadata of an object.
+func TestGetMetadata_ObjectFileMissing(t *testing.T) {
+	l, _, dir := newClockedLocal(t, nil)
+	if err := l.Put("k", strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "k")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.GetMetadata(context.Background(), "k"); !errors.Is(err, common.ErrMetadataNotFound) {
+		t.Errorf("err = %v, want ErrMetadataNotFound", err)
+	}
+}
+
 func TestRangeRead_DirectoryIsNotAnObject(t *testing.T) {
 	l, _, _ := newClockedLocal(t, nil)
 	if err := l.Put("dir/k", strings.NewReader("data")); err != nil {
@@ -100,6 +184,18 @@ func TestRangeRead_DirectoryIsNotAnObject(t *testing.T) {
 	}
 	if _, err := l.GetRange(context.Background(), "dir", common.ByteRange{}); !errors.Is(err, common.ErrKeyNotFound) {
 		t.Errorf("err = %v, want ErrKeyNotFound", err)
+	}
+}
+
+func TestRangeRead_KeyBelowAnObject(t *testing.T) {
+	l, _, _ := newClockedLocal(t, nil)
+	if err := l.Put("a", strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"a/b", "a/b/c"} {
+		if _, err := l.GetRange(context.Background(), key, common.ByteRange{}); !errors.Is(err, common.ErrKeyNotFound) {
+			t.Errorf("%s: err = %v, want ErrKeyNotFound", key, err)
+		}
 	}
 }
 

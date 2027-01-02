@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -62,7 +64,9 @@ func (l *Local) GetRange(ctx context.Context, key string, r common.ByteRange) (*
 	}
 	file, err := root.Open(rootName(key))
 	if err != nil {
-		if os.IsNotExist(err) {
+		// A key below an object names no object: the path then leads through
+		// a file, which is ENOTDIR.
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 		}
 		return nil, err
