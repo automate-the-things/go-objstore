@@ -859,15 +859,15 @@ func ruleScope(filters *armstorage.ManagementPolicyFilter, containerPrefix strin
 	return prefix, reaches, whole && blockOnly && reflect.ValueOf(rest).IsZero()
 }
 
-// ruleDays returns the age in days that AddPolicy writes for a retention, at
-// least one day.
+// ruleDays returns the age that AddPolicy writes for a retention above zero. It
+// is rounded up to whole days, so the rule never acts earlier than asked.
 func ruleDays(retention time.Duration) float32 {
-	return float32(max(retention.Hours()/24, 1))
+	return float32((retention-1)/(24*time.Hour) + 1)
 }
 
 // retentionFromAge returns the age since modification of a rule, and whether
 // that is the rule's whole age condition and AddPolicy writes the same age for
-// it: it writes no age below one day.
+// it: it writes whole days only.
 func retentionFromAge(after armstorage.DateAfterModification) (retention time.Duration, whole bool) {
 	days := after.DaysAfterModificationGreaterThan
 	if days == nil {

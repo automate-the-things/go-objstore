@@ -310,11 +310,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
-	}
+	// The provider counts whole days. Rounded up, the rule never acts earlier
+	// than the policy asks.
+	days := int64((policy.Retention-1)/(24*time.Hour)) + 1
 
 	// Copy existing lifecycle rules, removing any with the same ID
 	var rules []storage.LifecycleRule
