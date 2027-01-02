@@ -27,9 +27,8 @@ import (
 	restserver "github.com/jeremyhahn/go-objstore/pkg/server/rest"
 )
 
-// newPolicyRESTClient returns a REST client talking to the real REST handler
-// over a memory backend, and that backend.
-func newPolicyRESTClient(t *testing.T) (*RESTClient, common.Storage) {
+// newPolicyStore returns a memory backend that the real server handlers use.
+func newPolicyStore(t *testing.T) common.Storage {
 	t.Helper()
 	store := memory.New()
 	if err := store.Configure(map[string]string{}, common.Credentials{}); err != nil {
@@ -43,6 +42,14 @@ func newPolicyRESTClient(t *testing.T) (*RESTClient, common.Storage) {
 	}); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
+	return store
+}
+
+// newPolicyRESTClient returns a REST client talking to the real REST handler
+// over a memory backend, and that backend.
+func newPolicyRESTClient(t *testing.T) (*RESTClient, common.Storage) {
+	t.Helper()
+	store := newPolicyStore(t)
 	handler, err := restserver.NewHandler("")
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
