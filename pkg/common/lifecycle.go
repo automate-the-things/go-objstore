@@ -128,6 +128,17 @@ func (p *LifecyclePolicy) ValidateWritable() error {
 	return nil
 }
 
+// ValidateDestination returns an error that wraps ErrInvalidPolicy and
+// ErrInvalidArgument for a policy that archives without a Destination. The
+// managers that keep the Destination with the policy refuse such a policy; the
+// others have none to keep.
+func (p *LifecyclePolicy) ValidateDestination() error {
+	if p.Action == "archive" && p.Destination == nil {
+		return &policyError{fmt.Errorf("%w: lifecycle policy destination must be set for the action 'archive'", ErrInvalidArgument)}
+	}
+	return nil
+}
+
 // sameRule reports whether p and o act on the same objects at the same age in
 // the same way. The Destination is not compared. A rule that only the provider
 // can apply is not the same as a plain one.

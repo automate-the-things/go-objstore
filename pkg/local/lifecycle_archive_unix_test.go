@@ -825,7 +825,7 @@ func TestLifecycle_ArchiveKeepsSourceWhenDestinationHasOnlyPut(t *testing.T) {
 func TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass(t *testing.T) {
 	for name, lostInPass := range map[string]bool{"before the pass": false, "during the pass": true} {
 		t.Run(name, func(t *testing.T) {
-			l := openStores(t, t.TempDir(), 1)[0]
+			l := persistentStore(t, t.TempDir())
 			putOldObject(t, l, "logs/a")
 			putOldObject(t, l, "logs/b")
 			destination := &archiveStore{}
@@ -862,6 +862,50 @@ func TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass(t *testing.T) {
 				t.Errorf("Put for %v, want no copy", destination.puts)
 			}
 		})
+	}
+}
+
+// TestApplyLifecycle_WarnsArchiveWithoutDestination: the policy file keeps no
+// destination, so after a restart every archive policy in it has none. Each pass
+// logs one warning for each of them, and the delete policy still acts.
+func TestApplyLifecycle_WarnsArchiveWithoutDestination(t *testing.T) {
+	dir := t.TempDir()
+	first := persistentStore(t, dir)
+	destination := &archiveStore{}
+	mustAddPolicy(t, first, archivePolicy(destination))
+	more := archivePolicy(destination)
+	more.ID, more.Prefix = "archive-more", "more/"
+	mustAddPolicy(t, first, more)
+	mustAddPolicy(t, first, common.LifecyclePolicy{ID: "expire-tmp", Prefix: "tmp/", Retention: time.Hour, Action: "delete"})
+	first.Close()
+
+	l := persistentStore(t, dir)
+	for _, key := range []string{"logs/a", "logs/b", "more/a"} {
+		putOldObject(t, l, key)
+	}
+	for pass := range 2 {
+		putOldObject(t, l, "tmp/a")
+		recorder := newPassRecorder()
+		l.SetLogger(recorder)
+		l.processLifecycle(t.Context())
+		var warned []string
+		for _, warning := range recorder.warnings {
+			warned = append(warned, fmt.Sprint(warning["policy_id"]))
+			if text := fmt.Sprint(warning["error"]); !strings.Contains(text, "has no destination") {
+				t.Errorf("pass %d warned %q, want that the policy has no destination", pass, text)
+			}
+		}
+		slices.Sort(warned)
+		if want := []string{"archive-logs", "archive-more"}; !slices.Equal(warned, want) || len(recorder.errors) != 0 {
+			t.Errorf("pass %d warned for %v and logged errors %v, want one warning each for %v", pass, warned, recorder.errors, want)
+		}
+		for _, key := range []string{"logs/a", "logs/b", "more/a"} {
+			requireSource(t, l, key, true)
+		}
+		requireSource(t, l, "tmp/a", false)
+	}
+	if len(destination.puts) != 0 {
+		t.Errorf("Put for %v, want no copy", destination.puts)
 	}
 }
 

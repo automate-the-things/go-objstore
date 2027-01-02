@@ -62,6 +62,21 @@ func TestLifecyclePolicy_ValidateWritable(t *testing.T) {
 	}
 }
 
+func TestLifecyclePolicy_ValidateDestination(t *testing.T) {
+	err := (&LifecyclePolicy{ID: "p", Retention: time.Hour, Action: "archive"}).ValidateDestination()
+	if !errors.Is(err, ErrInvalidPolicy) || !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "destination") {
+		t.Errorf("ValidateDestination without a destination = %v, want ErrInvalidPolicy and ErrInvalidArgument that name it", err)
+	}
+	for _, policy := range []LifecyclePolicy{
+		{ID: "p", Retention: time.Hour, Action: "delete"},
+		{ID: "p", Retention: time.Hour, Action: "archive", Destination: nopArchiver{}},
+	} {
+		if err := policy.ValidateDestination(); err != nil {
+			t.Errorf("ValidateDestination(%+v) = %v, want nil", policy, err)
+		}
+	}
+}
+
 func TestEnforceablePolicies_SkipsEveryInvalidEntry(t *testing.T) {
 	var log bytes.Buffer
 	previous := slog.Default()
