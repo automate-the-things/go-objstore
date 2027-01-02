@@ -220,6 +220,48 @@ func TestGoAPIPackageName(t *testing.T) {
 
 // TestGoAPIUnexportedMethod changes the unexported methods of an interface. A type of
 // another package has them from a type that it embeds, such as Unsafe.
+// TestGoAPIGenericComparable changes the unexported fields of a generic struct. A
+// caller can use it with an argument that is not comparable as long as no field needs
+// a comparable one.
+func TestGoAPIGenericComparable(t *testing.T) {
+	const other = "type Other[T any] struct{ value T }\ntype Link[T any] struct{ next *T }\n"
+	for _, tc := range []struct {
+		name, old, changed string
+		want               string // the line that is lost, or empty
+		incompatible       bool
+	}{
+		{"a field of the parameter", "[T any] struct{ hidden int }", "[T any] struct{ hidden int; value T }",
+			"P.S comparable-for-any T", true},
+		{"an array of the parameter", "[T any] struct{ hidden int }", "[T any] struct{ hidden int; value [2]T }",
+			"P.S comparable-for-any T", true},
+		{"a struct with the parameter", "[T any] struct{ hidden int }", "[T any] struct{ hidden int; value Other[T] }",
+			"P.S comparable-for-any T", true},
+		{"the second parameter", "[T, U any] struct{ value T }", "[T, U any] struct{ value T; second U }",
+			"P.S comparable-for-any U", true},
+		{"a parameter of some kinds", "[T ~int | ~[]int] struct{ hidden int }", "[T ~int | ~[]int] struct{ hidden int; value T }",
+			"P.S comparable-for-any T", true},
+		{"a pointer to the parameter", "[T any] struct{ hidden int }", "[T any] struct{ hidden int; value *T }", "", false},
+		{"a struct with a pointer", "[T any] struct{ hidden int }", "[T any] struct{ hidden int; value Link[T] }", "", false},
+		{"a comparable parameter", "[T comparable] struct{ hidden int }", "[T comparable] struct{ hidden int; value T }", "", false},
+		{"a parameter of comparable kinds", "[T ~int | ~string] struct{ hidden int }",
+			"[T ~int | ~string] struct{ hidden int; value T }", "", false},
+		{"a field less", "[T any] struct{ hidden int; value T }", "[T any] struct{ hidden int }", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := func(s string) []string {
+				return listSource(t, modulePath+"/p", "package p\n\n"+other+"type S"+s+"\n")
+			}
+			d := CompareLines(list(tc.old), list(tc.changed))
+			if d.Incompatible() != tc.incompatible {
+				t.Errorf("incompatible is %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+			if tc.want != "" && !slices.Equal(d.Removed, []string{tc.want}) {
+				t.Errorf("the lost lines are %q, want %q", d.Removed, tc.want)
+			}
+		})
+	}
+}
+
 func TestGoAPIUnexportedMethod(t *testing.T) {
 	const source = "package p\n\ntype Unsafe interface{ seal() }\ntype Sealed interface {\n\tDo()\n\tseal()\n}\n"
 	for _, tc := range []struct {
