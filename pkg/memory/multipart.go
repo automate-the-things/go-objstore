@@ -92,7 +92,7 @@ func (m *Memory) InitiateMultipartUpload(ctx context.Context, key string, metada
 	}
 	m.uploads[id] = &upload{
 		key:       key,
-		metadata:  multipart.CloneMetadata(metadata),
+		metadata:  ownMetadata(metadata),
 		initiated: m.clock(),
 		parts:     make(map[int]*part),
 	}
@@ -174,7 +174,7 @@ func (m *Memory) CompleteMultipartUpload(ctx context.Context, key, uploadID stri
 		assembled = append(assembled, u.parts[n].data...)
 	}
 
-	md := multipart.CloneMetadata(u.metadata)
+	md := ownMetadata(u.metadata)
 	md.Size = int64(len(assembled))
 	md.LastModified = time.Now()
 	md.ETag = fmt.Sprintf("%d-%d", md.LastModified.Unix(), md.Size)

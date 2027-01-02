@@ -15,10 +15,12 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -110,12 +112,30 @@ func TestOldSidecarVersionIDIsNotReturned(t *testing.T) {
 	expectNoVersionID(t, store, "old")
 }
 
+// An upload neither stages a version ID the caller gave nor passes one of an
+// older record on to the object.
 func TestMultipartVersionIDIsNotStored(t *testing.T) {
 	ctx := context.Background()
 	store, dir := openVersionIDStore(t)
 	id, err := store.InitiateMultipartUpload(ctx, "parts", &common.Metadata{VersionID: callerID})
 	if err != nil {
 		t.Fatalf("InitiateMultipartUpload: %v", err)
+	}
+	record := filepath.Join(dir, store.stagingPath(), id, uploadFile)
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("read the upload record: %v", err)
+	}
+	if strings.Contains(string(b), callerID) {
+		t.Errorf("the upload record holds the version ID of the caller: %s", b)
+	}
+
+	older := uploadRecord{Key: "parts", Metadata: &common.Metadata{VersionID: callerID}, Initiated: time.Now()}
+	if b, err = json.Marshal(older); err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if err := os.WriteFile(record, b, 0600); err != nil {
+		t.Fatalf("write the upload record: %v", err)
 	}
 	part, err := store.UploadPart(ctx, "parts", id, 1, strings.NewReader("content"), int64(len("content")))
 	if err != nil {

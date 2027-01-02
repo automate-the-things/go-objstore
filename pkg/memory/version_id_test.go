@@ -102,19 +102,33 @@ func TestCallerVersionIDIsNotStored(t *testing.T) {
 	expectOwnCopy(t, store, "put", update)
 }
 
-func TestMultipartVersionIDIsNotReturned(t *testing.T) {
+// An upload neither stages a version ID the caller gave nor passes one that is
+// staged on to the object.
+func TestMultipartVersionIDIsNotStored(t *testing.T) {
 	ctx := context.Background()
 	store := openVersionIDStore(t)
-	id, err := store.InitiateMultipartUpload(ctx, "parts", &common.Metadata{VersionID: callerID})
+	given := &common.Metadata{VersionID: callerID}
+	id, err := store.InitiateMultipartUpload(ctx, "parts", given)
 	if err != nil {
 		t.Fatalf("InitiateMultipartUpload: %v", err)
 	}
+	if got := store.uploads[id].metadata.VersionID; got != "" {
+		t.Errorf("the upload holds the version ID %q", got)
+	}
+	if given.VersionID != callerID {
+		t.Errorf("the upload changed the caller's version ID to %q", given.VersionID)
+	}
+	store.uploads[id].metadata.VersionID = callerID
+
 	part, err := store.UploadPart(ctx, "parts", id, 1, strings.NewReader("content"), int64(len("content")))
 	if err != nil {
 		t.Fatalf("UploadPart: %v", err)
 	}
 	if err := store.CompleteMultipartUpload(ctx, "parts", id, []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}); err != nil {
 		t.Fatalf("CompleteMultipartUpload: %v", err)
+	}
+	if got := store.objects["parts"].metadata.VersionID; got != "" {
+		t.Errorf("the object holds the version ID %q", got)
 	}
 	expectNoVersionID(t, store, "parts")
 }
