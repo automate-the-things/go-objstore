@@ -358,7 +358,7 @@ func TestAddPolicyCommand_ClientPath(t *testing.T) {
 		Client: mc,
 		Config: &Config{},
 	}
-	if err := ctx.AddPolicyCommand("p1", "logs/", "7", "delete"); err != nil {
+	if err := ctx.AddPolicyCommand("p1", "logs/", "7", "delete", "0"); err != nil {
 		t.Errorf("AddPolicyCommand client path failed: %v", err)
 	}
 }
@@ -418,7 +418,7 @@ func TestAddPolicyCommand_LocalArchiveWithGlacier(t *testing.T) {
 			ArchiveRegion:    "us-east-1",
 		},
 	}
-	if err := ctx.AddPolicyCommand("arch-p1", "data/", "30", "archive"); err != nil {
+	if err := ctx.AddPolicyCommand("arch-p1", "data/", "30", "archive", "0"); err != nil {
 		t.Errorf("AddPolicyCommand local archive failed: %v", err)
 	}
 	policies, _ := st.GetPolicies()
