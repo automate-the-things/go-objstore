@@ -367,7 +367,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	// Get file info for ETag (using modification time as simple ETag)
 	info, err := root.Stat(name)
 	if err == nil {
-		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
+		metadata.ETag = objectETag(info.ModTime(), size)
 	}
 
 	// Add at-rest encryption metadata if encrypted
@@ -535,7 +535,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	}
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
+	metadata.ETag = objectETag(info.ModTime(), info.Size())
 
 	return l.saveMetadata(key, metadata)
 }
@@ -782,7 +782,7 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 			metadata = &common.Metadata{
 				Size:         info.Size(),
 				LastModified: info.ModTime(),
-				ETag:         fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size()),
+				ETag:         objectETag(info.ModTime(), info.Size()),
 			}
 		}
 
