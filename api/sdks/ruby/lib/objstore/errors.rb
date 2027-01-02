@@ -12,6 +12,14 @@ module ObjectStore
     end
   end
 
+  # Raised by add_policy for a keep_newest that is not a whole number in the
+  # range of the servers, before anything is sent.
+  class InvalidKeepNewestError < ValidationError
+    def initialize(msg = "keep_newest must be a whole number from 0 to 2147483647")
+      super
+    end
+  end
+
   class ServerError < Error; end
   class TimeoutError < Error; end
   class ProtocolError < Error; end

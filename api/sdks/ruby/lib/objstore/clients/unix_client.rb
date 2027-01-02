@@ -279,6 +279,7 @@ module ObjectStore
         }
         params[:destination_type] = policy_obj.destination_type if policy_obj.destination_type
         params[:destination_settings] = policy_obj.destination_settings if policy_obj.destination_settings&.any?
+        params[:keep_newest] = policy_obj.keep_newest if policy_obj.keep_newest&.positive?
 
         rpc_call("add_policy", params) do |result|
           { success: result.fetch("success", true), message: result["message"] }

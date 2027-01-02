@@ -589,7 +589,8 @@ module ObjectStore
           retention_seconds: policy.retention_seconds || 0,
           action: policy.action || "",
           destination_type: policy.destination_type || "",
-          provider_only: policy.provider_only ? true : false
+          provider_only: policy.provider_only ? true : false,
+          keep_newest: policy.keep_newest || 0
         )
         if policy.destination_settings && !policy.destination_settings.empty?
           policy.destination_settings.each { |k, v| proto.destination_settings[k.to_s] = v.to_s }
@@ -644,7 +645,8 @@ module ObjectStore
           action: proto.action,
           destination_type: proto.destination_type,
           destination_settings: proto.destination_settings&.to_h || {},
-          provider_only: proto.provider_only
+          provider_only: proto.provider_only,
+          keep_newest: proto.keep_newest
         )
       end
 

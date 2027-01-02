@@ -200,6 +200,10 @@ module ObjectStore
       # with ProviderOnlyPolicyError.
       attr_accessor :provider_only
 
+      # The number of the newest complete backup sets under the prefix that a
+      # delete policy keeps whatever their age. Zero, the default, is off.
+      attr_accessor :keep_newest
+
       def initialize(attrs = {})
         @id = attrs[:id] || attrs["id"]
         @prefix = attrs[:prefix] || attrs["prefix"]
@@ -208,6 +212,7 @@ module ObjectStore
         @destination_type = attrs[:destination_type] || attrs["destination_type"]
         @destination_settings = attrs[:destination_settings] || attrs["destination_settings"] || {}
         @provider_only = attrs[:provider_only] || attrs["provider_only"] || false
+        @keep_newest = attrs[:keep_newest] || attrs["keep_newest"] || 0
       end
 
       def to_h
@@ -218,7 +223,8 @@ module ObjectStore
           action: @action,
           destination_type: @destination_type,
           destination_settings: @destination_settings,
-          provider_only: @provider_only || nil
+          provider_only: @provider_only || nil,
+          keep_newest: @keep_newest.eql?(0) ? nil : @keep_newest
         }.compact
       end
 

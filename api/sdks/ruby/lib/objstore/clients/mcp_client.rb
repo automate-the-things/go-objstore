@@ -264,6 +264,7 @@ module ObjectStore
         }
         args["destination_type"] = policy_obj.destination_type if policy_obj.destination_type
         args["destination_settings"] = policy_obj.destination_settings if policy_obj.destination_settings&.any?
+        args["keep_newest"] = policy_obj.keep_newest if policy_obj.keep_newest&.positive?
 
         call_tool("objstore_add_policy", args) do |result|
           { success: result.fetch("success", true), message: result["message"] }
