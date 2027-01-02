@@ -80,8 +80,13 @@ func Versioning(ctx context.Context, backendName string) (common.VersioningState
 
 // SetVersioning switches versioning of the named backend, or of the default
 // backend when the name is empty, to common.VersioningEnabled or
-// common.VersioningSuspended. Suspending removes no version.
+// common.VersioningSuspended. Any other state is refused with
+// common.ErrInvalidArgument and does not reach the backend. Suspending removes
+// no version.
 func SetVersioning(ctx context.Context, backendName string, state common.VersioningState) error {
+	if state != common.VersioningEnabled && state != common.VersioningSuspended {
+		return fmt.Errorf("%w: versioning cannot be set to %q", common.ErrInvalidArgument, state)
+	}
 	vs, err := versionedFor(backendName)
 	if err != nil {
 		return err

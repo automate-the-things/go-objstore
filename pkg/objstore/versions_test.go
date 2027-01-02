@@ -158,6 +158,13 @@ func TestFacadeVersioningRefusesBadArguments(t *testing.T) {
 			t.Errorf("ListVersions = %v, want ErrInvalidArgument", err)
 		}
 	})
+	t.Run("state", func(t *testing.T) {
+		for _, state := range []common.VersioningState{common.VersioningOff, "", "other"} {
+			if err := SetVersioning(ctx, "ver", state); !errors.Is(err, common.ErrInvalidArgument) {
+				t.Errorf("SetVersioning(%q) = %v, want ErrInvalidArgument", state, err)
+			}
+		}
+	})
 	if ver.call != "" {
 		t.Errorf("a refused call reached the backend: %s", ver.call)
 	}
@@ -223,5 +230,21 @@ func expectCall(t *testing.T, ver *recordingVersions, want string) {
 	t.Helper()
 	if ver.call != want {
 		t.Errorf("backend call = %q, want %q", ver.call, want)
+	}
+}
+
+// The facade does not open a backend with a retention floor it cannot hold.
+func TestInitializeRefusesRetentionFloor(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	err := Initialize(&FacadeConfig{
+		BackendConfigs: map[string]BackendConfig{"local": {
+			Type:     "local",
+			Settings: map[string]string{"path": t.TempDir(), common.SettingRetentionFloorDays: "30"},
+		}},
+		DefaultBackend: "local",
+	})
+	if !errors.Is(err, common.ErrRetentionFloorNotSupported) {
+		t.Errorf("Initialize = %v, want ErrRetentionFloorNotSupported", err)
 	}
 }
