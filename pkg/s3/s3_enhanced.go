@@ -74,6 +74,9 @@ func (s *S3) putObjectInput(key string, data io.Reader, metadata *common.Metadat
 	return input
 }
 
+// maxPutSize is the largest object one PutObject takes.
+const maxPutSize = common.MaxPartSize
+
 // PutIfAbsent stores an object only if its key has none, as
 // common.ConditionalPutter describes it. It is one PutObject request with the
 // signed header If-None-Match: *, so the service decides.
@@ -84,8 +87,10 @@ func (s *S3) putObjectInput(key string, data io.Reader, metadata *common.Metadat
 // wraps common.ErrUnavailable: the key may still be free, and the caller may
 // try again.
 //
-// A body that cannot be rewound is first copied to a temporary file, which is
-// removed before the call returns.
+// A body that cannot be rewound is first copied to a temporary file in
+// os.TempDir, which is removed before the call returns. A body larger than one
+// PutObject takes, 5 GiB, is refused with an error that wraps
+// common.ErrInvalidArgument, and the file holds at most one byte more than that.
 func (s *S3) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
@@ -96,7 +101,7 @@ func (s *S3) PutIfAbsent(ctx context.Context, key string, data io.Reader, metada
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	body, release, err := rewindableBody(ctx, data)
+	body, release, err := rewindableBody(ctx, data, maxPutSize)
 	if err != nil {
 		return err
 	}
@@ -145,15 +150,20 @@ func createError(ctx context.Context, err error, key string) error {
 // rewindableBody returns data as a body the signer can hash and the SDK can
 // send again, and a function that releases it. PutObject needs the length and
 // the hash of the body before the first byte is sent, so a reader that cannot
-// seek is copied to a temporary file. An error of data, or of ctx, is returned
-// as it is.
-func rewindableBody(ctx context.Context, data io.Reader) (*sizedSeeker, func(), error) {
+// seek is copied to a temporary file. A body of more than limit bytes is refused
+// with an error that wraps common.ErrInvalidArgument; of a reader that cannot
+// seek, one byte past the limit is read and written. An error of data, or of
+// ctx, is returned as it is.
+func rewindableBody(ctx context.Context, data io.Reader, limit int64) (*sizedSeeker, func(), error) {
 	if rs, ok := data.(io.ReadSeeker); ok {
 		start, end, ok, err := seekExtent(rs)
 		if err != nil {
 			return nil, nil, err
 		}
 		if ok {
+			if end-start > limit {
+				return nil, nil, bodyTooLarge(limit)
+			}
 			return &sizedSeeker{sizedReader: sizedReader{r: rs, size: end - start}, rs: rs, start: start}, func() {}, nil
 		}
 	}
@@ -165,18 +175,33 @@ func rewindableBody(ctx context.Context, data io.Reader) (*sizedSeeker, func(), 
 		_ = f.Close()
 		_ = os.Remove(f.Name())
 	}
-	size, err := io.Copy(f, contextReader{ctx, data})
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err == nil {
-		_, err = f.Seek(0, io.SeekStart)
-	}
+	staged := false
+	defer func() {
+		if !staged { // also when data panics
+			release()
+		}
+	}()
+	// One byte past the limit tells a body that is too large from one that fits.
+	size, err := io.Copy(f, io.LimitReader(contextReader{ctx, data}, limit+1))
 	if err != nil {
-		release()
 		return nil, nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if size > limit {
+		return nil, nil, bodyTooLarge(limit)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, err
+	}
+	staged = true
 	return &sizedSeeker{sizedReader: sizedReader{r: f, size: size}, rs: f}, release, nil
+}
+
+// bodyTooLarge refuses a body of more than limit bytes.
+func bodyTooLarge(limit int64) error {
+	return fmt.Errorf("%w: the body is larger than %d bytes, the most one put takes", common.ErrInvalidArgument, limit)
 }
 
 // contextReader reads from r until ctx is done, and then fails with the error
