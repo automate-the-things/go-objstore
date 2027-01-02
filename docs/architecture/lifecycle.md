@@ -14,10 +14,13 @@ type LifecyclePolicy struct {
     Retention   time.Duration
     Action      string   // "delete" or "archive"
     Destination Archiver // archive only
+    KeepNewest  int      // delete only: backup sets to keep at any age, 0 is off
 }
 ```
 
 `AddPolicy`, `RemovePolicy` and `GetPolicies` are part of `common.Storage`. An invalid policy is refused with `ErrInvalidPolicy`. `local`, `memory`, `azure`, `s3` and `gcs` refuse a policy that was read from a provider rule that holds more than a policy can state, with `ErrProviderOnlyPolicy`.
+
+`KeepNewest` is a number of backup sets, not of objects. The servers take and return it as `keep_newest` on every transport and leave it out of a listing when it is zero; the client SDKs send and read it. The C library has no lifecycle policy call. What a set is, and what the program that writes the sets must do, is in [Keep the newest backup sets](../lifecycle/README.md#keep-the-newest-backup-sets).
 
 ## Who enforces a policy
 
@@ -30,11 +33,13 @@ type LifecyclePolicy struct {
 | `azure` | Azure Storage: the policy is written as a management-policy rule named by its ID. Needs the management client (`subscriptionID`, `resourceGroup`); without it `AddPolicy`, `RemovePolicy`, `GetPolicies` and an apply request fail with `ErrLifecycleNotAvailable`. |
 | `glacier`, `azurearchive` | None: archive destinations hold no policies |
 
-Provider rules work in whole days, with a minimum of one.
+Provider rules work in whole days, with a minimum of one. They look at one object at a time and cannot count sets, so `s3`, `gcs` and `azure` refuse a policy with `KeepNewest`, with an error that is both `ErrInvalidPolicy` and `ErrNotSupported`.
 
 ## Applying policies
 
 For `local` and `memory`, each policy is compared with the objects under its prefix. An object whose last modification is longer ago than `Retention` is deleted or archived.
+
+A policy with `KeepNewest` acts on whole sets. The pass lists the store to the end, selects the sets that expire, and then removes them, the marker `_COMPLETE` first. The newest complete sets stay, and with fewer of them than `KeepNewest` nothing below the prefix expires. Policies without the setting leave the objects of these sets alone.
 
 Archiving on `local` moves the object: the pass copies it to `Destination`, reads the copy back, and removes the source only when the copy is the same. A policy without a destination, or with one that cannot be read back (`glacier`, `azurearchive`), is left out and its objects stay.
 

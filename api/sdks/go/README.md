@@ -278,6 +278,20 @@ fmt.Printf("Processed %d objects\n", result.ObjectsProcessed)
 err = client.RemovePolicy(ctx, "delete-old-logs")
 ```
 
+`KeepNewest` is a number of backup sets, not of objects. A `delete` policy with it keeps that many of the newest complete sets below its prefix at any age:
+
+```go
+err = client.AddPolicy(ctx, &objstore.LifecyclePolicy{
+    ID:               "expire-backups",
+    Prefix:           "backups/db/", // empty or ending in "/"
+    RetentionSeconds: 86400 * 5,
+    Action:           "delete",
+    KeepNewest:       1,
+})
+```
+
+The code that uploads the backups writes each set and its `_COMPLETE` marker as [Keep the newest backup sets](../../../docs/lifecycle/README.md#keep-the-newest-backup-sets) says. `GetPolicies` returns the count, and zero for a policy without it. `AddPolicy` refuses a negative count with `ErrInvalidKeepNewest` before it sends a request. Over gRPC the count needs a go-objstore module that has the field; with an older one `AddPolicy` returns `ErrNotSupported`.
+
 ### Replication
 
 ```go
@@ -381,6 +395,7 @@ Available error constants:
 - `ErrInvalidData` - Data cannot be nil for Put operations
 - `ErrInvalidPolicyID` - Policy ID cannot be empty
 - `ErrInvalidPolicy` - Policy cannot be nil
+- `ErrInvalidKeepNewest` - The keep-newest count of a policy cannot be negative (also matches `ErrInvalidArgument`)
 - `ErrInvalidMetadata` - Metadata cannot be nil for operations requiring it
 - `ErrTimeout` - Operation timeout (retryable)
 - `ErrTemporaryFailure` - Temporary failure (retryable)
