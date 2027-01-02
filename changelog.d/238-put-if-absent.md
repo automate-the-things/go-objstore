@@ -8,7 +8,7 @@
   returns `ErrNotSupported` (#238).
 - `s3`: the setting `endpointConditionalPut`. With a custom `endpoint` an atomic
   create is refused with `ErrNotSupported` unless the setting is `"true"`, which
-  states that the endpoint honours `If-None-Match: *` on `PutObject`. A value
+  states that the endpoint honors `If-None-Match: *` on `PutObject`. A value
   other than `"true"` and `"false"` is a configuration error (#238).
 
 ### Changed

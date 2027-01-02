@@ -42,7 +42,7 @@ const (
 )
 
 // ConditionalPutSetting is the setting with which the operator states that a
-// custom endpoint honours If-None-Match: * on PutObject, also between requests
+// custom endpoint honors If-None-Match: * on PutObject, also between requests
 // that run at the same time. Its values are "true" and "false", the default.
 // PutIfAbsent is refused on an endpoint without the statement.
 const ConditionalPutSetting = "endpointConditionalPut"
@@ -61,7 +61,7 @@ type S3 struct {
 	bucket             string
 	region             string
 	multipartExpiry    time.Duration // zero means multipart.DefaultExpiry
-	putIfAbsentAllowed bool          // no custom endpoint, or one stated to honour the condition
+	putIfAbsentAllowed bool          // no custom endpoint, or one stated to honor the condition
 	policiesMutex      sync.RWMutex
 	replicationManager common.ReplicationManager
 }

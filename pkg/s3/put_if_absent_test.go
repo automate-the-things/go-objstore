@@ -50,7 +50,7 @@ type objectRequest struct {
 }
 
 // objectServer is an S3 endpoint for one bucket, with path-style addresses. It
-// records every request and honours If-None-Match: * on a put.
+// records every request and honors If-None-Match: * on a put.
 type objectServer struct {
 	url string
 
@@ -131,7 +131,7 @@ func configured(t *testing.T, extra map[string]string) (*S3, error) {
 	settings := map[string]string{"bucket": createBucket, "region": "us-east-1"}
 	maps.Copy(settings, extra)
 	s := &S3{}
-	return s, s.Configure(settings, common.Credentials{Key: credHandle(t, "ak"), Secret: credHandle(t, "sk")})
+	return s, s.Configure(settings, common.Credentials{Key: credHandle(t, "AKIDEXAMPLE"), Secret: credHandle(t, "example-secret-access-key")})
 }
 
 // endpointStore returns an S3 for srv. stated is the value of
