@@ -72,6 +72,7 @@ func TestDeleteBucketWaitsForPut(t *testing.T) {
 		select {
 		case got := <-deleted:
 			t.Errorf("DELETE = %d before the put was done", got.status)
+			deleted <- got
 		case <-time.After(50 * time.Millisecond):
 		}
 		srv.do(t, "HEAD", "/bucket", "").wantStatus(t, 200) // others go on
