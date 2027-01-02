@@ -800,7 +800,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		return nil, err
 	}
 	copyFilesOf(ctx).keepRead(l, key)
-	file, err := root.Open(rootName(key))
+	file, err := l.openObjectFile(root, key)
 	if err != nil {
 		copyFilesOf(ctx).dropRead(l, key)
 		// Don't log "not found" errors - these are expected during initialization
@@ -907,6 +907,13 @@ func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, 
 	default:
 	}
 
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, err
+	}
+	if err := l.refusePolicyLink(root, key); err != nil {
+		return nil, err
+	}
 	return l.loadMetadata(key)
 }
 
@@ -1248,6 +1255,9 @@ func (l *Local) Exists(ctx context.Context, key string) (bool, error) {
 
 	root, err := l.fsRoot()
 	if err != nil {
+		return false, err
+	}
+	if err := l.refusePolicyLink(root, key); err != nil {
 		return false, err
 	}
 	_, err = root.Stat(rootName(key))
@@ -1659,7 +1669,7 @@ func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *commo
 	if err != nil {
 		return nil, nil, err
 	}
-	file, err := root.Open(rootName(key))
+	file, err := l.openObjectFile(root, key)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
@@ -1697,6 +1707,9 @@ func (l *Local) RemovePolicy(id string) error {
 
 // GetPolicies returns all the lifecycle policies.
 func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
+	if l.lifecycleManager == nil {
+		return nil, nil
+	}
 	return l.lifecycleManager.GetPolicies()
 }
 

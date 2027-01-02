@@ -1397,7 +1397,7 @@ func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) 
 	return file, metadata, nil
 }
 
-// maxFileLinks is how many links checkSourceFile follows from the name of a key.
+// maxFileLinks is how many links followFileLinks follows from the name of a key.
 const maxFileLinks = 40
 
 // checkSourceFile returns an error when file, which was opened for key, is a
@@ -1409,9 +1409,23 @@ func (l *Local) checkSourceFile(root *os.Root, key string, file *os.File) error 
 	if err != nil {
 		return err
 	}
-	dirs, err := policyDirs(root)
+	named, err := l.followFileLinks(root, key)
 	if err != nil {
 		return err
+	}
+	if !os.SameFile(named, opened) {
+		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+	}
+	return nil
+}
+
+// followFileLinks follows the links in the last part of key's name and returns
+// what is at the end. It is an error when the name, or that of one of the links,
+// is the place of a policy file.
+func (l *Local) followFileLinks(root *os.Root, key string) (fs.FileInfo, error) {
+	dirs, err := policyDirs(root)
+	if err != nil {
+		return nil, err
 	}
 	// The root resolves the links in the directory. Only those in the last part
 	// are followed here, without a filepath.Clean, which takes ".." for the
@@ -1424,28 +1438,66 @@ func (l *Local) checkSourceFile(root *os.Root, key string, file *os.File) error 
 		}
 		in, err := root.Stat(dir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if l.isPolicyPlace(root, dirs, in, base) {
-			return policyAliasError(key)
+			return nil, policyAliasError(key)
 		}
 		info, err := root.Lstat(name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
-			if !os.SameFile(info, opened) {
-				return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
-			}
-			return nil
+			return info, nil
 		}
 		target, err := root.Readlink(name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		name = dir + string(filepath.Separator) + filepath.FromSlash(target)
 	}
-	return fmt.Errorf("%w: %s: too many links", common.ErrInvalidArgument, key)
+	return nil, fmt.Errorf("%w: %s: too many links", common.ErrInvalidArgument, key)
+}
+
+// maxOpens is how often openObjectFile opens an object that is replaced each
+// time before the file is checked.
+const maxOpens = 100
+
+// openObjectFile opens the data file of key for a reader. It returns an error
+// when that is a policy file, see checkSourceFile. A file that was replaced or
+// removed since it was opened cannot be checked by its name, so the one that is
+// there now is opened.
+func (l *Local) openObjectFile(root *os.Root, key string) (*os.File, error) {
+	var replaced error
+	for range maxOpens {
+		file, err := root.Open(rootName(key))
+		if err != nil {
+			return nil, err
+		}
+		replaced = l.checkSourceFile(root, key, file)
+		if replaced == nil {
+			return file, nil
+		}
+		_ = file.Close()
+		if !errors.Is(replaced, common.ErrObjectChanged) && !errors.Is(replaced, fs.ErrNotExist) {
+			return nil, replaced
+		}
+	}
+	return nil, replaced
+}
+
+// refusePolicyLink returns an error when the name of key is a link that leads to
+// the place of a policy file. A link that leads nowhere is passed over: the
+// caller reports that.
+func (l *Local) refusePolicyLink(root *os.Root, key string) error {
+	info, unread := root.Lstat(rootName(key))
+	if unread != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return nil
+	}
+	if _, err := l.followFileLinks(root, key); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // keptOpen is a file that its reader cannot close: Close does nothing, and
