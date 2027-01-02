@@ -147,7 +147,7 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 }
 
 // removeEmptyDirs removes the directories below dir that hold nothing, deepest
-// first. dir itself stays.
+// first. dir itself stays. It stops at a directory that cannot be removed.
 func removeEmptyDirs(root *os.Root, dir string) {
 	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
 	if err != nil {
@@ -159,7 +159,9 @@ func removeEmptyDirs(root *os.Root, dir string) {
 		}
 		sub := filepath.Join(dir, e.Name())
 		removeEmptyDirs(root, sub)
-		_ = removeDir(root, sub) // fails, as wanted, while the directory holds anything
+		if err := removeDir(root, sub); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return // sub stays, and so does dir
+		}
 	}
 }
 
