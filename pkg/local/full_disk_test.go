@@ -181,6 +181,46 @@ func TestDeletesShareHeldDirectory(t *testing.T) {
 	require.Empty(t, heldDirectories.of)
 }
 
+// A delete whose key names an empty directory leaves it while another delete has it, and
+// records nothing. The next one removes it.
+func TestDeleteOfHeldDirectory(t *testing.T) {
+	store, changes := newRecordedStore(t)
+	require.NoError(t, os.Mkdir(filepath.Join(store.path, "dir"), 0o750))
+	release, err := filelock.HoldDir(openTestRoot(t, store.path), "dir")
+	require.NoError(t, err)
+
+	require.ErrorIs(t, store.Delete("dir"), filelock.ErrLocked)
+	require.DirExists(t, filepath.Join(store.path, "dir"))
+	require.Empty(t, recordedChanges(changes))
+
+	release()
+	require.NoError(t, store.Delete("dir"))
+	require.NoDirExists(t, filepath.Join(store.path, "dir"))
+	require.Equal(t, []string{"delete dir"}, recordedChanges(changes))
+}
+
+// A delete on a full disk has removed the last file of its directory and is not in the
+// change log yet. A delete of the directory itself leaves it until then.
+func TestDeleteOnFullDiskKeepsItsDirectory(t *testing.T) {
+	store, other, changes := newOrderedPair(t)
+	require.NoError(t, store.Put("dir/a", strings.NewReader(oldContent)))
+	require.NoError(t, os.Remove(filepath.Join(store.path, "dir", "a"+metadataSuffix)))
+	setOpenLockFile(t, syscall.ENOSPC)
+	changes.interrupt(opDelete, func() {
+		// A full disk has no room for the file with which the delete keeps the directory.
+		entries, err := os.ReadDir(filepath.Join(store.path, "dir"))
+		assert.NoError(t, err)
+		for _, entry := range entries {
+			assert.NoError(t, os.Remove(filepath.Join(store.path, "dir", entry.Name())))
+		}
+		meanwhile(func() { assert.ErrorIs(t, other.Delete("dir"), filelock.ErrLocked) })
+		assert.DirExists(t, filepath.Join(store.path, "dir"))
+	})
+	require.NoError(t, store.Delete("dir/a"))
+	require.Equal(t, []string{opPut, opDelete}, changes.recorded("dir/a"))
+	require.Empty(t, changes.recorded("dir"))
+}
+
 // A bucket stays while a delete in it is not in the change log yet.
 func TestDeleteBucketWithHeldDirectory(t *testing.T) {
 	for _, held := range []string{"bkt", "bkt/dir"} {

@@ -1465,7 +1465,7 @@ func (l *Local) removeBody(ctx context.Context, dir *objectDir, key string) (rec
 	}
 	// When this fails, one of the two sidecars still belongs to the body.
 	unsettled := settleObject(dir.Root, name)
-	err = dir.Remove(name)
+	err = removeEntry(dir.Root, name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", size, false, errors.Join(err, unsettled)
 	}
@@ -1477,6 +1477,21 @@ func (l *Local) removeBody(ctx context.Context, dir *objectDir, key string) (rec
 		return recorded, size, false, ferr
 	}
 	return recorded, size, true, err
+}
+
+// removeEntry removes the body of an object. A key can also name an empty directory. A
+// delete that has no room for its lock file holds that until its change is recorded, so
+// it goes only as removeEmptyDir allows it. The caller holds locks that the other delete
+// can wait for, so this one does not wait and returns filelock.ErrLocked.
+func removeEntry(dir *os.Root, name string) error {
+	info, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return removeEmptyDir(dir, name)
+	}
+	return dir.Remove(name)
 }
 
 // keepDir keeps the directory of an object from being removed as empty until the
