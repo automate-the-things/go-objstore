@@ -33,6 +33,10 @@ func (missingObj) NewReader(context.Context) (io.ReadCloser, error) {
 	return nil, storage.ErrObjectNotExist
 }
 
+func (missingObj) NewRangeReader(context.Context, int64, int64, int64, int64) (io.ReadCloser, error) {
+	return nil, storage.ErrObjectNotExist
+}
+
 func (missingObj) Attrs(context.Context) (*storage.ObjectAttrs, error) {
 	return nil, storage.ErrObjectNotExist
 }
