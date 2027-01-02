@@ -17,7 +17,17 @@ The `gcs` and `azure` backends do not store metadata given with a put, so the wr
 
 The layers are independent and can be combined.
 
-Replication uses a factory only where the policy enables that layer (`Encryption.Backend`, `Encryption.Source` or `Encryption.Destination` with `Enabled: true`). The source and destination layers apply in `transparent` mode only, and the backend layer applies to `local` backends only. An enabled layer without a factory uses a no-op encrypter, which stores the data unencrypted and reports no error. The factories are held in memory only, so set them again after every restart and after a policy is removed and added again. The setters return `common.ErrPolicyNotFound` for an unknown policy.
+Replication uses a factory only where the policy enables that layer (`Encryption.Backend`, `Encryption.Source` or `Encryption.Destination` with `Enabled: true`). The source and destination layers apply in `transparent` mode only, and the backend layer applies to `local` backends only. The replication manager uses a no-op encrypter for an enabled layer without a factory, which stores the data unencrypted and reports no error. The manager holds the factories in memory only, so set them again after every restart and after a policy is removed and added again. The setters return `common.ErrPolicyNotFound` for an unknown policy.
+
+**Pass a factory for every layer that the policy enables when you call `replication.NewSyncer` or `replication.NewSyncerWithProvider`.** The constructors do not replace a nil one:
+
+| Enabled layer | With a nil factory |
+|---|---|
+| `Source` or `Destination`, `transparent` mode | The constructor panics |
+| `Source` or `Destination`, `opaque` mode | The layer does not apply, so no factory is needed |
+| `Backend` | A `local` backend stores the data unencrypted and reports no error |
+
+For a layer that encrypts nothing on purpose, pass `replication.NewNoopEncrypterFactory()`.
 
 ## Encrypting wrapper
 
