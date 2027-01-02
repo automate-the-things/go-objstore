@@ -1808,7 +1808,8 @@ func (l *Local) writeMetadata(root *os.Root, key string, metadata *common.Metada
 
 // stageMetadata checks metadata and writes it to a temporary file next to the
 // sidecar of the object. The rename that follows is atomic, so a crash cannot
-// leave a truncated sidecar.
+// leave a truncated sidecar. The sidecar is the last file of a write, so the names of the
+// directories are flushed here: another process can have moved one while the body came in.
 func (l *Local) stageMetadata(root *os.Root, key string, metadata storedMetadata) (*stagedFile, error) {
 	if metadata.Custom != nil {
 		if err := common.ValidateMetadata(metadata.Custom); err != nil {
@@ -1819,10 +1820,19 @@ func (l *Local) stageMetadata(root *os.Root, key string, metadata storedMetadata
 	if err != nil {
 		return nil, err
 	}
-	return stageFile(root, &l.pruneMu, rootName(key)+metadataSuffix, 0600, true, func(w io.Writer) error {
+	name := rootName(key) + metadataSuffix
+	sidecar, err := stageFile(root, &l.pruneMu, name, 0600, true, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := flushNames(root, filepath.Dir(name)); err != nil {
+		sidecar.discard()
+		return nil, err
+	}
+	return sidecar, nil
 }
 
 // loadMetadata returns the metadata of an object.
@@ -2005,8 +2015,8 @@ func mkdirTemp(root *os.Root, dir string) (string, error) {
 }
 
 // createObjectTemp creates the temp file for a write to dir and returns it
-// with its name. With makeDirs it also creates dir, and the names of dir and of the
-// directories above it are durable when it returns. mu is held from the mkdir
+// with its name. With makeDirs it also creates dir, and flushes the names of the
+// directories that it creates. mu is held from the mkdir
 // until the temp file exists, and a file in dir keeps a remove from pruning
 // it, so within one store no prune can land in that window.
 //
@@ -2026,13 +2036,6 @@ func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool
 		}
 		tmp, name, err := createTemp(root, dir)
 		release()
-		if err == nil && makeDirs {
-			if err := flushNames(root, dir); err != nil {
-				_ = tmp.Close()
-				_ = root.Remove(name)
-				return nil, "", err
-			}
-		}
 		if err == nil || !makeDirs || !errors.Is(err, fs.ErrNotExist) || attempt == pruneRetryAttempts {
 			return tmp, name, err
 		}
@@ -2113,7 +2116,7 @@ func createDir(root *os.Root, dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := flushName(root, dir, true); err != nil {
+	if err := flushParent(root, parent); err != nil {
 		_ = root.Remove(dir)
 		return err
 	}
