@@ -121,6 +121,66 @@ func TestGetRange_MapsContentRange(t *testing.T) {
 	assertNoOpenBody(t, f)
 }
 
+// TestGetRange_NoContentLength checks the body of an answer whose length only
+// the Content-Range names, as a chunked answer is.
+func TestGetRange_NoContentLength(t *testing.T) {
+	tests := []struct {
+		name, sent, want string
+		wantErr          error
+	}{
+		{"all bytes", "234", "234", nil},
+		{"too many bytes", "2345", "234", nil},
+		{"too few bytes", "23", "23", io.ErrUnexpectedEOF},
+		{"no bytes", "", "", io.ErrUnexpectedEOF},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, f := newRangeStore(t, rangeObject)
+			f.answerRange = func(out *s3.GetObjectOutput) {
+				out.ContentLength = nil
+				out.Body.(*fakeBody).Reader = strings.NewReader(tt.sent)
+			}
+			res, err := s.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Length != 3 {
+				t.Errorf("Length = %d, want 3", res.Length)
+			}
+			got, err := io.ReadAll(res.Body)
+			if string(got) != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("body = %q, %v, want %q, %v", got, err, tt.want, tt.wantErr)
+			}
+			if err := res.Body.Close(); err != nil {
+				t.Error(err)
+			}
+			assertNoOpenBody(t, f)
+		})
+	}
+}
+
+func TestGetRange_NotConfigured(t *testing.T) {
+	manager, err := NewManager(map[string]string{"region": "us-east-1", "endpoint": "http://localhost:9000"}, noCreds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name  string
+		store common.Storage
+		want  error
+	}{
+		{"New", New(), common.ErrNotConfigured},
+		{"NewManager", manager, common.ErrBucketNotSet},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := common.ReadRange(context.Background(), tt.store, "k", common.ByteRange{}); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestGetRange_416(t *testing.T) {
 	past := common.ByteRange{Offset: 10}
 
@@ -144,6 +204,17 @@ func TestGetRange_416(t *testing.T) {
 		_, err := s.GetRange(context.Background(), "k", common.ByteRange{Offset: 9})
 		if !errors.Is(err, common.ErrUnavailable) {
 			t.Errorf("err = %v, want ErrUnavailable", err)
+		}
+	})
+	t.Run("replacement is too short as well", func(t *testing.T) {
+		s, f := newRangeStore(t, strings.Repeat("x", 20))
+		f.errs["GetObject"] = sdkFailure("InvalidRange", 416)
+		// The size is the one the HeadObject finds, not that of the revision
+		// the GetObject refused.
+		_, err := s.GetRange(context.Background(), "k", common.ByteRange{Offset: 100})
+		var unsatisfiable *common.RangeNotSatisfiableError
+		if !errors.As(err, &unsatisfiable) || unsatisfiable.Size != 20 {
+			t.Errorf("err = %v, want *RangeNotSatisfiableError with size 20", err)
 		}
 	})
 	for name, contentRange := range map[string]*string{
@@ -184,6 +255,9 @@ func TestGetRange_RangeIgnoredByEndpoint(t *testing.T) {
 		{"no last byte", contentRange("bytes 2/10")},
 		{"range past the size named", contentRange("bytes 2-4/2")},
 		{"length of other bytes", func(out *s3.GetObjectOutput) { out.ContentLength = aws.Int64(10) }},
+		{"no ETag", func(out *s3.GetObjectOutput) { out.ETag = nil }},
+		{"empty ETag", func(out *s3.GetObjectOutput) { out.ETag = aws.String("") }},
+		{"empty quoted ETag", func(out *s3.GetObjectOutput) { out.ETag = aws.String(`""`) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

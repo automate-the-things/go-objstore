@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -40,8 +41,15 @@ var _ common.RangeReader = (*S3)(nil)
 //
 // An endpoint that does not answer with the range asked for, one that ignores
 // the header and sends the whole object among them, is an error wrapping
-// common.ErrNotSupported.
+// common.ErrNotSupported. So is an answer without an ETag: the caller could
+// not tell two revisions apart.
 func (s *S3) GetRange(ctx context.Context, key string, r common.ByteRange) (*common.RangeResult, error) {
+	if s.svc == nil {
+		return nil, common.ErrNotConfigured
+	}
+	if err := s.requireBucket(); err != nil {
+		return nil, err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
@@ -91,8 +99,8 @@ func rangeHeader(r common.ByteRange) string {
 
 // rangeResult builds the result from an answer to r. It returns an error
 // wrapping common.ErrNotSupported when the answer is not the range r selects
-// in an object of the size the answer names. On an error the caller still
-// owns the body.
+// in an object of the size the answer names, or names no ETag. On an error the
+// caller still owns the body.
 func rangeResult(out *s3.GetObjectOutput, r common.ByteRange) (*common.RangeResult, error) {
 	contentRange := aws.StringValue(out.ContentRange)
 	if contentRange == "" {
@@ -108,14 +116,43 @@ func rangeResult(out *s3.GetObjectOutput, r common.ByteRange) (*common.RangeResu
 		return nil, fmt.Errorf("%w: the endpoint answers %q with Content-Range %q and %d bytes",
 			common.ErrNotSupported, rangeHeader(r), contentRange, aws.Int64Value(out.ContentLength))
 	}
+	etag := aws.StringValue(out.ETag)
+	if strings.Trim(etag, `"`) == "" {
+		return nil, fmt.Errorf("%w: the endpoint answers a range without an ETag", common.ErrNotSupported)
+	}
 	return &common.RangeResult{
-		Body:   out.Body,
+		Body:   &exactBody{body: out.Body, left: length},
 		Offset: offset,
 		Length: length,
 		Size:   size,
-		ETag:   aws.StringValue(out.ETag),
+		ETag:   etag,
 	}, nil
 }
+
+// exactBody hands on exactly the bytes of the range. An answer without a
+// Content-Length can carry more, which are not read, or fewer, which is an
+// error wrapping io.ErrUnexpectedEOF.
+type exactBody struct {
+	body io.ReadCloser
+	left int64
+}
+
+func (b *exactBody) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.body.Read(p)
+	b.left -= int64(n)
+	if errors.Is(err, io.EOF) && b.left > 0 {
+		return n, fmt.Errorf("%w: the answer ends %d bytes before the end of the range", io.ErrUnexpectedEOF, b.left)
+	}
+	return n, err
+}
+
+func (b *exactBody) Close() error { return b.body.Close() }
 
 // parseContentRange reads a Content-Range of the form "bytes first-last/size".
 // ok is false for any other form, one without the size ("*") among them.
@@ -147,8 +184,10 @@ func noBytes(out *s3.GetObjectOutput) bool {
 
 // rangeNotSatisfiable returns the error for a range the service could not
 // satisfy. The SDK does not hand on the size a 416 names, so the size is from
-// a HeadObject. When r can be satisfied at that size, the object was replaced
-// between the two requests, and the error wraps common.ErrUnavailable.
+// a HeadObject, and it is the size of the revision that request finds. When r
+// can be satisfied at that size, the object was replaced between the two
+// requests, and the error wraps common.ErrUnavailable. A replacement that r
+// does not fit either is not told apart from no replacement.
 func (s *S3) rangeNotSatisfiable(ctx context.Context, key string, r common.ByteRange) error {
 	head, err := s.svc.HeadObjectWithContext(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.bucket),
