@@ -319,6 +319,70 @@ func TestVersionGoesBack(t *testing.T) {
 	}
 }
 
+// TestFirstVersionOfMajor moves VERSION to a frozen version, together with a
+// removal, a lost baseline, or both, which only a new major version can have.
+func TestFirstVersionOfMajor(t *testing.T) {
+	t.Parallel()
+	const run, stop = "m/p.Run func()\n", "m/p.Stop func()\n"
+	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	for _, tc := range []struct{ main, proposed, want string }{
+		{"1.4.2", "2.0.0-rc.1", ""},
+		{"1.4.2", "2.0.0", ""},
+		{"1.0.0-alpha", "2.0.0-rc.1", ""},
+		{"0.9.3-alpha", "1.0.0-rc.1", ""},
+		{"1.4.2", "1.5.0", "version 1.5.0 is frozen"},
+		{"1.4.2", "1.5.0-rc.1", "version 1.5.0-rc.1 is frozen"},
+		{"2.0.0-alpha", "2.0.0-rc.1", "version 2.0.0-rc.1 is frozen"},
+		{"2.0.0-rc.1", "2.0.0-rc.2", "version 2.0.0-rc.2 is frozen"},
+	} {
+		for _, step := range []struct {
+			name      string
+			committed string // the baseline of the tree
+			lost      bool   // the tree lacks another baseline of the main branch
+			update    bool
+		}{
+			{name: "check", committed: run},
+			{name: "update", committed: run + stop, update: true},
+			{name: "update of an edited baseline", committed: run, update: true},
+			{name: "lost baseline", committed: run, lost: true},
+		} {
+			t.Run(tc.main+" to "+tc.proposed+", "+step.name, func(t *testing.T) {
+				t.Parallel()
+				trusted := run + stop
+				if step.lost {
+					trusted = run
+				}
+				root := guardTree(t, tc.main, GoAPIFile, []byte(trusted))
+				if step.lost {
+					other := filepath.Join(root, filepath.Dir(GoAPIFile), "other.txt")
+					writeFile(t, other, run)
+					commitAll(t, root, true)
+					if err := os.Remove(other); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeFile(t, filepath.Join(root, versionFile), tc.proposed+"\n")
+				writeFile(t, filepath.Join(root, GoAPIFile), step.committed)
+				err := guard.Run(root, step.update)
+				if tc.want != "" {
+					wantErr(t, err, tc.want)
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := readFile(t, filepath.Join(root, GoAPIFile)); got != run {
+					t.Errorf("the baseline is %q, want %q", got, run)
+				}
+				// On the main branch, the surface of the new version is frozen.
+				commitAll(t, root, true)
+				removed := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Wait func()"})
+				wantErr(t, removed.Run(root, true), "version "+tc.proposed+" is frozen")
+			})
+		}
+	}
+}
+
 func TestReleasedMajorStaysClosed(t *testing.T) {
 	t.Parallel()
 	const run, stop = "m/p.Run func()\n", "m/p.Stop func()\n"
