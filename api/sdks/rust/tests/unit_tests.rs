@@ -284,6 +284,7 @@ mod lifecycle_policy_tests {
             destination_type: Some("glacier".to_string()),
             destination_settings: settings,
             provider_only: false,
+            keep_newest: 0,
         };
 
         assert_eq!(policy.id, "policy-1");
@@ -303,6 +304,7 @@ mod lifecycle_policy_tests {
             destination_type: None,
             destination_settings: HashMap::new(),
             provider_only: false,
+            keep_newest: 0,
         };
 
         assert!(policy.destination_type.is_none());
@@ -320,6 +322,25 @@ mod lifecycle_policy_tests {
         let json = serde_json::to_string(&policy).unwrap();
         let back: LifecyclePolicy = serde_json::from_str(&json).unwrap();
         assert!(back.provider_only);
+    }
+
+    #[test]
+    fn test_lifecycle_policy_keep_newest_json() {
+        // Absent in JSON reads as zero; a count survives a round trip.
+        let absent = r#"{"id":"p","prefix":"","retention_seconds":1,"action":"delete","destination_type":null,"destination_settings":{}}"#;
+        let mut policy: LifecyclePolicy = serde_json::from_str(absent).unwrap();
+        assert_eq!(policy.keep_newest, 0);
+
+        policy.keep_newest = 3;
+        let json = serde_json::to_string(&policy).unwrap();
+        let back: LifecyclePolicy = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.keep_newest, 3);
+
+        // A fraction and a count above the range are not read.
+        for bad in ["1.5", "2147483648"] {
+            let json = json.replace("\"keep_newest\":3", &format!("\"keep_newest\":{bad}"));
+            assert!(serde_json::from_str::<LifecyclePolicy>(&json).is_err());
+        }
     }
 }
 

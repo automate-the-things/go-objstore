@@ -394,6 +394,9 @@ impl RestClient {
         if !policy.destination_settings.is_empty() {
             body["destination_settings"] = serde_json::to_value(&policy.destination_settings)?;
         }
+        if policy.keep_newest != 0 {
+            body["keep_newest"] = policy.keep_newest.into();
+        }
 
         let response = self.client.post(&url).json(&body).send().await?;
 
@@ -457,6 +460,8 @@ impl RestClient {
             destination_settings: Option<HashMap<String, String>>,
             #[serde(default)]
             provider_only: bool,
+            #[serde(default)]
+            keep_newest: i32,
         }
 
         #[derive(Deserialize)]
@@ -478,6 +483,7 @@ impl RestClient {
                 destination_type: p.destination_type.filter(|s| !s.is_empty()),
                 destination_settings: p.destination_settings.unwrap_or_default(),
                 provider_only: p.provider_only,
+                keep_newest: p.keep_newest,
             })
             .collect())
     }
@@ -1460,6 +1466,7 @@ mod tests {
             destination_type: Some("glacier".to_string()),
             destination_settings,
             provider_only: false,
+            keep_newest: 0,
         };
         let client = RestClient::new(server.url()).unwrap();
         client.add_policy(policy).await.unwrap();
@@ -1482,6 +1489,7 @@ mod tests {
             destination_type: None,
             destination_settings: HashMap::new(),
             provider_only: false,
+            keep_newest: 0,
         };
         let client = RestClient::new(server.url()).unwrap();
         let err = client.add_policy(policy).await.unwrap_err();
@@ -1590,6 +1598,47 @@ mod tests {
         );
         client.add_policy(policies.next().unwrap()).await.unwrap();
         add.assert_async().await;
+    }
+
+    // A client lists and sends the count, leaves a zero out, and refuses a
+    // negative count before a request is sent.
+    #[tokio::test]
+    async fn rest_keep_newest_round_trip() {
+        let mut server = Server::new_async().await;
+        let _list = server
+            .mock("GET", "/policies")
+            .with_body(
+                r#"{"policies":[{"id":"sets","prefix":"backups/","retention_seconds":86400,"action":"delete","keep_newest":3},{"id":"plain","prefix":"tmp/","retention_seconds":86400,"action":"delete"}]}"#,
+            )
+            .create_async()
+            .await;
+        let mut adds = Vec::new();
+        for body in [
+            serde_json::json!({ "id": "sets", "prefix": "backups/", "retention_seconds": 86400, "action": "delete", "keep_newest": 3 }),
+            serde_json::json!({ "id": "plain", "prefix": "tmp/", "retention_seconds": 86400, "action": "delete" }),
+        ] {
+            let add = server
+                .mock("POST", "/policies")
+                .match_body(mockito::Matcher::Json(body))
+                .with_status(201)
+                .expect(1)
+                .create_async();
+            adds.push(add.await);
+        }
+        let client = RestClient::new(server.url()).unwrap();
+        let policies = client.get_policies(None).await.unwrap();
+        let counts: Vec<i32> = policies.iter().map(|p| p.keep_newest).collect();
+        assert_eq!(counts, [3, 0]);
+        let mut bad = policies[0].clone();
+        bad.keep_newest = -1;
+        let err = client.add_policy(bad).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(m) if m.contains("keep_newest")));
+        for policy in policies {
+            client.add_policy(policy).await.unwrap();
+        }
+        for add in adds {
+            add.assert_async().await;
+        }
     }
 
     #[tokio::test]

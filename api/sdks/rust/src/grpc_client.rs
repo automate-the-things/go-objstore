@@ -527,6 +527,7 @@ fn convert_to_pb_lifecycle_policy(p: LifecyclePolicy) -> pb::LifecyclePolicy {
         destination_type: p.destination_type.unwrap_or_default(),
         destination_settings: p.destination_settings,
         provider_only: p.provider_only,
+        keep_newest: p.keep_newest,
     }
 }
 
@@ -539,6 +540,7 @@ fn convert_from_pb_lifecycle_policy(p: pb::LifecyclePolicy) -> LifecyclePolicy {
         destination_type: Some(p.destination_type).filter(|s| !s.is_empty()),
         destination_settings: p.destination_settings,
         provider_only: p.provider_only,
+        keep_newest: p.keep_newest,
     }
 }
 
@@ -1293,6 +1295,7 @@ mod tests {
                 destination_type: String::new(),
                 destination_settings: HashMap::new(),
                 provider_only: false,
+                keep_newest: 0,
             }),
         };
         assert_eq!(req.policy.unwrap().id, "p1");
@@ -1358,6 +1361,7 @@ mod tests {
                     destination_type: "glacier".to_string(),
                     destination_settings: settings,
                     provider_only: false,
+                    keep_newest: 0,
                 },
                 pb::LifecyclePolicy {
                     id: "p2".to_string(),
@@ -1367,6 +1371,7 @@ mod tests {
                     destination_type: String::new(),
                     destination_settings: HashMap::new(),
                     provider_only: false,
+                    keep_newest: 0,
                 },
             ],
             success: true,
@@ -1417,6 +1422,69 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    // A gRPC message in its frame, as a unary call carries it.
+    fn framed(message: &impl prost::Message) -> Vec<u8> {
+        let body = message.encode_to_vec();
+        let mut frame = vec![0];
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&body);
+        frame
+    }
+
+    // The client lists and sends the count, and refuses a negative count
+    // before a request is sent.
+    #[tokio::test]
+    async fn grpc_keep_newest_round_trip() {
+        use prost::Message;
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let listed = |id: &str, keep_newest| pb::LifecyclePolicy {
+            id: id.to_string(),
+            keep_newest,
+            ..Default::default()
+        };
+        let list = framed(&pb::GetPoliciesResponse {
+            policies: vec![listed("sets", 3), listed("plain", 0)],
+            success: true,
+            message: String::new(),
+        });
+        let added = framed(&pb::AddPolicyResponse {
+            success: true,
+            message: String::new(),
+        });
+        for (method, body) in [("GetPolicies", list), ("AddPolicy", added)] {
+            Mock::given(path(format!("/objstore.v1.ObjectStore/{method}")))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/grpc"))
+                .mount(&server)
+                .await;
+        }
+        let client = GrpcClient {
+            client: GrpcObjectStoreClient::new(
+                Channel::from_shared(server.uri()).unwrap().connect_lazy(),
+            ),
+        };
+        let policies = client.get_policies(None).await.unwrap();
+        let counts: Vec<i32> = policies.iter().map(|p| p.keep_newest).collect();
+        assert_eq!(counts, [3, 0]);
+        let mut bad = policies[0].clone();
+        bad.keep_newest = -1;
+        let err = client.add_policy(bad).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(m) if m.contains("keep_newest")));
+        for policy in policies {
+            client.add_policy(policy).await.unwrap();
+        }
+
+        // One list and two adds: the refused policy was never sent.
+        let requests = server.received_requests().await.unwrap();
+        let sent: Vec<i32> = requests[1..]
+            .iter()
+            .map(|r| pb::AddPolicyRequest::decode(&r.body[5..]).unwrap())
+            .map(|r| r.policy.unwrap().keep_newest)
+            .collect();
+        assert_eq!(sent, [3, 0]);
     }
 
     #[test]

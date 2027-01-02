@@ -375,6 +375,9 @@ impl McpClient {
         if !policy.destination_settings.is_empty() {
             args["destination_settings"] = serde_json::to_value(&policy.destination_settings)?;
         }
+        if policy.keep_newest != 0 {
+            args["keep_newest"] = policy.keep_newest.into();
+        }
         self.call_tool("objstore_add_policy", args).await?;
         Ok(())
     }
@@ -415,6 +418,7 @@ impl McpClient {
                     .map(String::from),
                 destination_settings: string_map(&v["destination_settings"]),
                 provider_only: v["provider_only"].as_bool().unwrap_or(false),
+                keep_newest: LifecyclePolicy::listed_keep_newest(&v),
             })
             .collect())
     }
@@ -919,6 +923,7 @@ mod tests {
             destination_type: None,
             destination_settings: HashMap::new(),
             provider_only: false,
+            keep_newest: 0,
         })
         .await
         .unwrap();
@@ -991,6 +996,54 @@ mod tests {
         );
         client.add_policy(policies.next().unwrap()).await.unwrap();
         add.assert_async().await;
+    }
+
+    // A client lists and sends the count, leaves a zero out, and refuses a
+    // negative count before a request is sent.
+    #[tokio::test]
+    async fn mcp_keep_newest_round_trip() {
+        let mut server = Server::new_async().await;
+        let _list = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::Regex("objstore_get_policies".to_string()))
+            .with_body(mcp_ok(serde_json::json!({ "policies": [
+                { "id": "sets", "prefix": "backups/", "retention_seconds": 86400, "action": "delete", "keep_newest": 3 },
+                { "id": "plain", "prefix": "tmp/", "retention_seconds": 86400, "action": "delete" }
+            ] })))
+            .create_async()
+            .await;
+        let mut adds = Vec::new();
+        for arguments in [
+            serde_json::json!({ "id": "sets", "prefix": "backups/", "retention_seconds": 86400, "action": "delete", "keep_newest": 3 }),
+            serde_json::json!({ "id": "plain", "prefix": "tmp/", "retention_seconds": 86400, "action": "delete" }),
+        ] {
+            let call = serde_json::json!({ "params": { "name": "objstore_add_policy", "arguments": arguments } });
+            let keep = arguments.get("keep_newest").is_some();
+            let add = server
+                .mock("POST", "/")
+                .match_body(mockito::Matcher::PartialJson(call))
+                .match_request(move |r| {
+                    r.utf8_lossy_body().unwrap().contains("keep_newest") == keep
+                })
+                .with_body(mcp_ok(serde_json::json!({ "success": true })))
+                .expect(1)
+                .create_async();
+            adds.push(add.await);
+        }
+        let client = client(server.url());
+        let policies = client.get_policies(None).await.unwrap();
+        let counts: Vec<i32> = policies.iter().map(|p| p.keep_newest).collect();
+        assert_eq!(counts, [3, 0]);
+        let mut bad = policies[0].clone();
+        bad.keep_newest = -1;
+        let err = client.add_policy(bad).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument(m) if m.contains("keep_newest")));
+        for policy in policies {
+            client.add_policy(policy).await.unwrap();
+        }
+        for add in adds {
+            add.assert_async().await;
+        }
     }
 
     #[tokio::test]

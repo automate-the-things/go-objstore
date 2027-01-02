@@ -35,6 +35,7 @@ fn sample_lifecycle_policy() -> LifecyclePolicy {
         destination_type: None,
         destination_settings: HashMap::new(),
         provider_only: false,
+        keep_newest: 0,
     }
 }
 

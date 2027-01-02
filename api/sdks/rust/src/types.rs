@@ -96,17 +96,33 @@ pub struct LifecyclePolicy {
     /// policy with [`Error::InvalidArgument`], before it sends a request.
     #[serde(default)]
     pub provider_only: bool,
+    /// The number of the newest complete backup sets under the prefix that a
+    /// delete policy keeps whatever their age. Zero is off. `add_policy` refuses
+    /// a negative count with [`Error::InvalidArgument`], before it sends a
+    /// request.
+    #[serde(default)]
+    pub keep_newest: i32,
 }
 
 impl LifecyclePolicy {
     /// The error `add_policy` gives for a policy that only the storage provider
-    /// can apply: the new rule would match more objects.
+    /// can apply, because the new rule would match more objects, and for a
+    /// negative `keep_newest`, which no server accepts.
     pub(crate) fn refusal(&self) -> Option<Error> {
-        self.provider_only.then(|| {
-            Error::InvalidArgument(
-                "only the storage provider can apply this lifecycle policy".to_string(),
-            )
-        })
+        let reason = if self.provider_only {
+            "only the storage provider can apply this lifecycle policy"
+        } else if self.keep_newest < 0 {
+            "keep_newest must be a whole number from 0 to 2147483647"
+        } else {
+            return None;
+        };
+        Some(Error::InvalidArgument(reason.to_string()))
+    }
+
+    /// The `keep_newest` of a listed policy, zero when the server left it out.
+    pub(crate) fn listed_keep_newest(policy: &serde_json::Value) -> i32 {
+        let count = policy["keep_newest"].as_i64().unwrap_or(0);
+        count.clamp(0, i32::MAX.into()) as i32
     }
 }
 

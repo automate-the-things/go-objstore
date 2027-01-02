@@ -486,6 +486,7 @@ mod tests {
                 destination_type: None,
                 destination_settings: HashMap::new(),
                 provider_only: false,
+                keep_newest: 0,
             })
             .await;
         let _ = client.remove_policy("p1").await;
@@ -694,6 +695,7 @@ mod tests {
                 destination_type: None,
                 destination_settings: HashMap::new(),
                 provider_only: false,
+                keep_newest: 0,
             })
             .await
             .unwrap();
@@ -822,6 +824,7 @@ mod tests {
                 destination_type: None,
                 destination_settings: HashMap::new(),
                 provider_only: false,
+                keep_newest: 0,
             })
             .await;
         let _ = client.remove_policy("p1").await;
