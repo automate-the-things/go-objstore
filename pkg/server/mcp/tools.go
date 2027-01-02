@@ -179,8 +179,8 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 		},
 	}
 
-	r.tools["objstore_update_metadata"] = Tool{
-		Name:        "objstore_update_metadata",
+	r.tools[updateMetadataTool] = Tool{
+		Name:        updateMetadataTool,
 		Description: "Update metadata for an existing object. Allows updating content type, encoding, and custom metadata.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -341,11 +341,11 @@ func (r *ToolRegistry) GetTool(name string) (Tool, bool) {
 type ToolExecutor struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // How client-supplied archive destinations are treated
-	// authorizer returns the server's authorizer, which the put tool asks for
-	// the overwrite permission; nil means allow-all, like the NoOp default.
+	// authorizer returns the server's authorizer, which the put and the metadata
+	// update tool ask for the overwrite permission; nil means allow-all, like the NoOp default.
 	authorizer func() adapters.Authorizer
-	// logger records puts refused because the backend has no atomic create
-	// (nil = none).
+	// logger records puts refused because the backend has no atomic create, and
+	// refused metadata updates (nil = none).
 	logger adapters.Logger
 }
 
@@ -383,8 +383,8 @@ func (e *ToolExecutor) execute(ctx context.Context, passed gate, toolName string
 		return e.executeExists(ctx, args)
 	case "objstore_get_metadata":
 		return e.executeGetMetadata(ctx, args)
-	case "objstore_update_metadata":
-		return e.executeUpdateMetadata(ctx, args)
+	case updateMetadataTool:
+		return e.executeUpdateMetadata(ctx, passed, args)
 	case "objstore_health":
 		return e.executeHealth(ctx, args)
 	case "objstore_archive":
@@ -417,6 +417,10 @@ func (e *ToolExecutor) execute(ctx context.Context, passed gate, toolName string
 // putTool is the name of the tool that stores an object.
 const putTool = "objstore_put"
 
+// updateMetadataTool is the name of the tool that changes the metadata of an
+// object.
+const updateMetadataTool = "objstore_update_metadata"
+
 // gate says what a transport gate decided about a tool call. The transport
 // handlers pass it down as an argument: a context reaches the backend, which can
 // use it for another call.
@@ -439,7 +443,7 @@ const (
 // atomically.
 func (e *ToolExecutor) storeObject(ctx context.Context, passed gate, key string, data io.Reader, metadata *common.Metadata) error {
 	if passed == gateNone {
-		if err := e.authorizeDirectPut(ctx); err != nil {
+		if err := e.authorizeDirectWrite(ctx, putTool); err != nil {
 			return err
 		}
 	}
@@ -473,9 +477,9 @@ func callPrincipal(ctx context.Context) *adapters.Principal {
 	return anonymousMCPPrincipal()
 }
 
-// authorizeDirectPut asks the authorizer whether the principal of a call that
-// passed no gate may write. The question is the one a gate asks.
-func (e *ToolExecutor) authorizeDirectPut(ctx context.Context) error {
+// authorizeDirectWrite asks the authorizer whether the principal of a call of
+// tool that passed no gate may write. The question is the one a gate asks.
+func (e *ToolExecutor) authorizeDirectWrite(ctx context.Context, tool string) error {
 	if e.authorizer == nil {
 		return nil
 	}
@@ -483,14 +487,14 @@ func (e *ToolExecutor) authorizeDirectPut(ctx context.Context) error {
 	if authz == nil {
 		return nil
 	}
-	if err := authz.Authorize(ctx, callPrincipal(ctx), mcpToolActions[putTool], putTool); err != nil {
+	if err := authz.Authorize(ctx, callPrincipal(ctx), mcpToolActions[tool], tool); err != nil {
 		return fmt.Errorf("%w: %w", common.ErrPermissionDenied, err)
 	}
 	return nil
 }
 
-// mayOverwrite reports whether the principal of the call may replace an object
-// with a put to key.
+// mayOverwrite reports whether the principal of the call may change the object of
+// key with a put or a metadata update.
 func (e *ToolExecutor) mayOverwrite(ctx context.Context, key string) bool {
 	return e.authorizer == nil || putauth.MayOverwrite(ctx, e.authorizer(), callPrincipal(ctx), key)
 }
@@ -723,8 +727,29 @@ func (e *ToolExecutor) executeGetMetadata(ctx context.Context, args map[string]a
 	return string(jsonResult), nil
 }
 
+// authorizeUpdate refuses a metadata update of key unless the principal may write
+// and overwrite: the update changes an existing object and has no create-only
+// form. It does not look at the storage, so the answer does not tell whether the
+// key has an object.
+func (e *ToolExecutor) authorizeUpdate(ctx context.Context, passed gate, key string) error {
+	if passed == gateNone {
+		if err := e.authorizeDirectWrite(ctx, updateMetadataTool); err != nil {
+			return err
+		}
+	}
+	if passed == gateExempt || e.mayOverwrite(ctx, key) {
+		return nil
+	}
+	if e.logger != nil {
+		e.logger.Warn(ctx, "MCP metadata update without the overwrite permission refused",
+			adapters.Field{Key: fieldKey, Value: key},
+		)
+	}
+	return fmt.Errorf("%w: a metadata update needs the overwrite permission", common.ErrPermissionDenied)
+}
+
 // executeUpdateMetadata executes the objstore_update_metadata tool
-func (e *ToolExecutor) executeUpdateMetadata(ctx context.Context, args map[string]any) (string, error) {
+func (e *ToolExecutor) executeUpdateMetadata(ctx context.Context, passed gate, args map[string]any) (string, error) {
 	key, ok := args[fieldKey].(string)
 	if !ok || key == "" {
 		return "", ErrMissingParameter
@@ -732,6 +757,10 @@ func (e *ToolExecutor) executeUpdateMetadata(ctx context.Context, args map[strin
 
 	ref, err := e.keyRef(key)
 	if err != nil {
+		return "", err
+	}
+
+	if err := e.authorizeUpdate(ctx, passed, key); err != nil {
 		return "", err
 	}
 

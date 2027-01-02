@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -550,4 +551,105 @@ func TestRESTListVsReadSeparation(t *testing.T) {
 			}
 		}
 	})
+}
+
+// seededStore returns the facade's default backend with an object at "old".
+func seededStore(t *testing.T) common.Storage {
+	t.Helper()
+	store := servertest.NewLocal(t, t.TempDir())
+	if err := store.PutWithMetadata(context.Background(), "old", strings.NewReader("original"),
+		&common.Metadata{ContentType: "text/original"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	return store
+}
+
+// newMetadataUpdate returns a function that updates the metadata of a key through
+// a server with authz, and gives back the status and the body of a refusal.
+func newMetadataUpdate(t *testing.T, store common.Storage, authz adapters.Authorizer, log auditlog.AuditLogger) func(key string) string {
+	t.Helper()
+	config := DefaultServerConfig()
+	config.Mode = gin.TestMode
+	config.Authenticator = readerOnlyAuthenticator{}
+	config.Authorizer = authz
+	config.AuditLogger = log
+	server, err := NewServer(store, config)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	return func(key string) string {
+		body := strings.NewReader(`{"content_type":"` + servertest.ContentType + `"}`)
+		w := httptest.NewRecorder()
+		server.Router().ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/metadata/"+key, body))
+		if w.Code == http.StatusOK {
+			return servertest.Stored
+		}
+		return strconv.Itoa(w.Code) + " " + w.Body.String()
+	}
+}
+
+// updateForbidden is the answer of AuthorizationMiddleware to a refused request.
+const updateForbidden = `403 {"error":"Forbidden","code":403,"message":"Forbidden"}`
+
+// denialLog keeps the reasons of the recorded authorization failures.
+type denialLog struct {
+	auditlog.AuditLogger
+	reasons []string
+}
+
+func (l *denialLog) LogAuthFailure(_ context.Context, userID, principal, _, _, reason string) error {
+	l.reasons = append(l.reasons, userID+"/"+principal+": "+reason)
+	return nil
+}
+
+// TestUpdateMetadata_RefusalIsAudited: the audit log names the caller without
+// overwrite, as it does for a refusal of the middleware.
+func TestUpdateMetadata_RefusalIsAudited(t *testing.T) {
+	store := seededStore(t)
+	log := &denialLog{AuditLogger: auditlog.NewNoOpAuditLogger()}
+	update := newMetadataUpdate(t, store, servertest.Authorizer(adapters.ActionWrite), log)
+	if got := update("old"); got != updateForbidden {
+		t.Errorf("update = %q, want %q", got, updateForbidden)
+	}
+	want := []string{"reader-1/Reader: authorization denied: a metadata update needs the overwrite permission"}
+	if !slices.Equal(log.reasons, want) {
+		t.Errorf("recorded = %q, want %q", log.reasons, want)
+	}
+}
+
+// TestUpdateMetadata_WriteOnlyRefused: a caller without overwrite cannot change
+// the metadata of an object, and the answer does not tell whether the key has one.
+func TestUpdateMetadata_WriteOnlyRefused(t *testing.T) {
+	store := seededStore(t)
+	update := newMetadataUpdate(t, store, servertest.Authorizer(adapters.ActionWrite), auditlog.NewNoOpAuditLogger())
+	for _, key := range []string{"old", "absent"} {
+		if got := update(key); got != updateForbidden {
+			t.Errorf("update of %q = %q, want %q", key, got, updateForbidden)
+		}
+	}
+	conditionaltest.RequireObject(t, store, "old", "original", "text/original")
+	conditionaltest.RequireAbsent(t, store, "absent")
+}
+
+// TestUpdateMetadata_WithOverwrite: write and overwrite together change the
+// metadata, overwrite alone does not.
+func TestUpdateMetadata_WithOverwrite(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		actions             []string
+		answer, contentType string
+	}{
+		{"write and overwrite", []string{adapters.ActionWrite, adapters.ActionOverwrite}, servertest.Stored, servertest.ContentType},
+		{"overwrite alone", []string{adapters.ActionOverwrite}, updateForbidden, "text/original"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := seededStore(t)
+			update := newMetadataUpdate(t, store, servertest.Authorizer(tt.actions...), auditlog.NewNoOpAuditLogger())
+			if got := update("old"); got != tt.answer {
+				t.Errorf("update = %q, want %q", got, tt.answer)
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", tt.contentType)
+		})
+	}
 }

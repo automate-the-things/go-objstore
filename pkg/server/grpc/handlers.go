@@ -77,8 +77,8 @@ func addAuthzGrant(ctx context.Context, g authzGrant) context.Context {
 	return context.WithValue(ctx, authzGrantsContextKey, append(slices.Clone(grants), g))
 }
 
-// coversPut reports whether g was made for the action and resource of a put. A
-// context can carry the grant of another call, a read for example, when an
+// coversPut reports whether g was made for the action and resource of a put,
+// which are those of a metadata update too. A context can carry the grant of another call, a read for example, when an
 // application calls a handler with the context of a request it serves.
 func (g authzGrant) coversPut() bool {
 	action, resource := actionForMethod(objstorepb.ObjectStore_Put_FullMethodName)
@@ -98,13 +98,13 @@ func (s *Server) askedOwnAuthorizer(g authzGrant) bool {
 	return g.owner == s || sameAuthorizer(g.authorizer, s.opts.Authorizer)
 }
 
-// mayOverwrite reports whether a put to key may replace an object. Every
-// authorizer that let the request pass must allow it, for the principal it
+// mayOverwrite reports whether a put or a metadata update may change the object
+// of key. Every authorizer that let the request pass must allow it, for the principal it
 // authorized: an application can install AuthorizationUnaryInterceptor and
 // AuthorizationStreamInterceptor with a policy of its own, next to the server's
 // or on its own grpc.Server. The server's authorizer is asked about the caller,
 // the principal of ctx, in any case, and not a second time if askedOwnAuthorizer
-// finds its grant of a put to the caller. A grant for another action or another
+// finds its grant of a write to the caller. A grant for another action or another
 // principal does not replace that question.
 func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 	principal := principalFromContext(ctx)
@@ -123,13 +123,14 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 // refused request.
 var errAuthorizationDenied = status.Error(codes.PermissionDenied, "authorization denied")
 
-// authorizeWrite asks the server's authorizer whether a put is allowed, unless
-// an interceptor asked it already, about a put and for the principal of ctx: the
-// server's own interceptor did so for every put that came through it. On
+// authorizeWrite asks the server's authorizer whether a put or a metadata update
+// is allowed, unless an interceptor asked it already, about such a call and for
+// the principal of ctx: the server's own interceptor did so for every call that
+// came through it. On
 // an application's own grpc.Server only the interceptors of the application run,
 // and they may ask another authorizer. There, a server's authorizer that Go
 // cannot compare is asked in any case. The question is the one the interceptors
-// ask for Put and PutStream: write on the object category, not on the key. The
+// ask for Put, PutStream and UpdateMetadata: write on the object category, not on the key. The
 // key is for the log only.
 func (s *Server) authorizeWrite(ctx context.Context, key string) error {
 	authorizer := s.opts.Authorizer
@@ -446,7 +447,27 @@ func (s *Server) GetMetadata(ctx context.Context, req *objstorepb.GetMetadataReq
 	}, nil
 }
 
-// UpdateMetadata updates the metadata for an existing object.
+// authorizeUpdate refuses a metadata update of key unless the principal may write
+// and overwrite: the update changes an existing object and has no create-only
+// form. It does not look at the storage, so the answer does not tell whether the
+// key has an object.
+func (s *Server) authorizeUpdate(ctx context.Context, key string) error {
+	if err := s.authorizeWrite(ctx, key); err != nil {
+		return err
+	}
+	if s.mayOverwrite(ctx, key) {
+		return nil
+	}
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn(ctx, "Metadata update without the overwrite permission refused",
+			adapters.Field{Key: "resource", Value: key},
+		)
+	}
+	return errAuthorizationDenied
+}
+
+// UpdateMetadata updates the metadata for an existing object. The caller needs
+// the write and the overwrite permission.
 func (s *Server) UpdateMetadata(ctx context.Context, req *objstorepb.UpdateMetadataRequest) (*objstorepb.UpdateMetadataResponse, error) {
 	if req.Key == "" {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
@@ -459,6 +480,10 @@ func (s *Server) UpdateMetadata(ctx context.Context, req *objstorepb.UpdateMetad
 	ref, err := s.keyRef(req.Key)
 	if err != nil {
 		return nil, mapError(err)
+	}
+
+	if err := s.authorizeUpdate(ctx, req.Key); err != nil {
+		return nil, err
 	}
 
 	metadata := protoToMetadata(req.Metadata)

@@ -60,12 +60,12 @@ const (
 	ActionRead = "read"
 
 	// ActionWrite covers operations that create objects or update an
-	// object's metadata (put, updatemetadata). Replacing an existing
-	// object's bytes needs ActionOverwrite as well.
+	// object's metadata (put, updatemetadata). Replacing an existing object's
+	// bytes and updating its metadata need ActionOverwrite as well.
 	ActionWrite = "write"
 
-	// ActionOverwrite covers replacing an existing object's bytes; a put to
-	// an existing key needs it in addition to ActionWrite.
+	// ActionOverwrite covers changing an existing object: a put to an existing
+	// key and a metadata update need it in addition to ActionWrite.
 	ActionOverwrite = "overwrite"
 
 	// ActionDelete covers operations that remove objects (delete).

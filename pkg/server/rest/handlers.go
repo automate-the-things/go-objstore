@@ -456,7 +456,35 @@ func (h *Handler) GetObjectMetadata(c *gin.Context) {
 	RespondWithObject(c, key, metadata)
 }
 
-// UpdateObjectMetadata updates object metadata
+// authorizeUpdate reports whether the principal may change the metadata of the
+// object of key, and answers as AuthorizationMiddleware does when it may not.
+// That middleware asked for the write permission. The update changes an existing
+// object and has no create-only form, so it needs the overwrite permission too.
+// The storage is not asked: the answer does not tell whether the key has an
+// object.
+func (h *Handler) authorizeUpdate(c *gin.Context, key string) bool {
+	if mayOverwrite(c, key) {
+		return true
+	}
+	ctx := c.Request.Context()
+	h.log().Warn(ctx, "Metadata update without the overwrite permission refused",
+		adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
+		adapters.Field{Key: "resource", Value: key},
+	)
+	// audit.AuditMiddleware keeps the logger and the request ID in the gin context.
+	if value, ok := c.Get("audit_logger"); ok {
+		if auditLogger, ok := value.(auditlog.AuditLogger); ok {
+			principal, userID := extractPrincipal(c)
+			_ = auditLogger.LogAuthFailure(ctx, userID, principal, c.ClientIP(), c.GetString("request_id"),
+				"authorization denied: a metadata update needs the overwrite permission")
+		}
+	}
+	RespondWithError(c, http.StatusForbidden, "Forbidden")
+	return false
+}
+
+// UpdateObjectMetadata updates object metadata. The caller needs the write and
+// the overwrite permission.
 func (h *Handler) UpdateObjectMetadata(c *gin.Context) {
 	key := objectKey(c)
 	if key == "" {
@@ -467,6 +495,10 @@ func (h *Handler) UpdateObjectMetadata(c *gin.Context) {
 	ref, err := h.keyRef(key)
 	if err != nil {
 		RespondWithBackendError(c, err)
+		return
+	}
+
+	if !h.authorizeUpdate(c, key) {
 		return
 	}
 

@@ -227,27 +227,30 @@ func TestMCPPut_WriteOnly(t *testing.T) {
 		server.config.Authenticator = rolesAuth{roles: []string{servertest.Role}}
 		server.config.Authorizer = authz
 		handler := NewHTTPHandler(server)
-		return func(key, body string) string {
-			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(mcpPutCall(key, body)))
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, req)
-			if w.Code != http.StatusOK {
-				return strconv.Itoa(w.Code)
-			}
-			var resp struct {
-				Error *struct {
-					Code int `json:"code"`
-				} `json:"error"`
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-				return err.Error()
-			}
-			if resp.Error == nil {
-				return servertest.Stored
-			}
-			return strconv.Itoa(resp.Error.Code)
-		}
+		return func(key, body string) string { return mcpAnswer(handler, mcpPutCall(key, body)) }
 	})
+}
+
+// mcpAnswer posts call to handler. It returns servertest.Stored, the status of a
+// refusal of the HTTP gate, or the code of the JSON-RPC error.
+func mcpAnswer(handler http.Handler, call string) string {
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(call)))
+	if w.Code != http.StatusOK {
+		return strconv.Itoa(w.Code)
+	}
+	var resp struct {
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		return err.Error()
+	}
+	if resp.Error == nil {
+		return servertest.Stored
+	}
+	return strconv.Itoa(resp.Error.Code)
 }
 
 // TestMCPStdioPutOverwrite: stdio with EnforceStdioAuthz refuses the overwrite
@@ -574,6 +577,129 @@ func TestMCPHTTPBodyReadFailure(t *testing.T) {
 				t.Errorf("the authorizer was asked %d times, want 0", n)
 			}
 			conditionaltest.RequireAbsent(t, storage, "new")
+		})
+	}
+}
+
+// seededStore returns the facade's default backend with an object at "old".
+func seededStore(t *testing.T) common.Storage {
+	t.Helper()
+	store := servertest.NewLocal(t, t.TempDir())
+	if err := store.PutWithMetadata(context.Background(), "old", strings.NewReader("original"),
+		&common.Metadata{ContentType: "text/original"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	return store
+}
+
+// mcpUpdateCall is the tools/call request of a metadata update of key.
+func mcpUpdateCall(key string) string {
+	return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":` + mcpUpdateParams(key) + `}`
+}
+
+func mcpUpdateParams(key string) string {
+	return `{"name":"objstore_update_metadata","arguments":{"key":"` + key +
+		`","metadata":{"content_type":"` + servertest.ContentType + `"}}}`
+}
+
+// newMetadataUpdate returns a function that updates the metadata of a key through
+// the HTTP handler of a server with authz.
+func newMetadataUpdate(t *testing.T, store common.Storage, authz adapters.Authorizer) func(key string) string {
+	t.Helper()
+	server := createTestServer(t, store, ModeHTTP)
+	server.config.Authenticator = rolesAuth{roles: []string{servertest.Role}}
+	server.config.Authorizer = authz
+	handler := NewHTTPHandler(server)
+	return func(key string) string { return mcpAnswer(handler, mcpUpdateCall(key)) }
+}
+
+// updateForbidden is the code of a refused tool call.
+var updateForbidden = strconv.Itoa(int(ErrCodeForbidden))
+
+// TestUpdateMetadata_WriteOnlyRefused: a caller without overwrite cannot change
+// the metadata of an object, and the answer does not tell whether the key has one.
+func TestUpdateMetadata_WriteOnlyRefused(t *testing.T) {
+	store := seededStore(t)
+	update := newMetadataUpdate(t, store, servertest.Authorizer(adapters.ActionWrite))
+	for _, key := range []string{"old", "absent"} {
+		if got := update(key); got != updateForbidden {
+			t.Errorf("update of %q = %q, want %q", key, got, updateForbidden)
+		}
+	}
+	conditionaltest.RequireObject(t, store, "old", "original", "text/original")
+	conditionaltest.RequireAbsent(t, store, "absent")
+}
+
+// TestUpdateMetadata_WithOverwrite: write and overwrite together change the
+// metadata. Overwrite alone does not pass the HTTP gate, which asks for write.
+func TestUpdateMetadata_WithOverwrite(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		actions             []string
+		answer, contentType string
+	}{
+		{"write and overwrite", []string{adapters.ActionWrite, adapters.ActionOverwrite}, servertest.Stored, servertest.ContentType},
+		{"overwrite alone", []string{adapters.ActionOverwrite}, strconv.Itoa(http.StatusForbidden), "text/original"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := seededStore(t)
+			update := newMetadataUpdate(t, store, servertest.Authorizer(tt.actions...))
+			if got := update("old"); got != tt.answer {
+				t.Errorf("update = %q, want %q", got, tt.answer)
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", tt.contentType)
+		})
+	}
+}
+
+// TestUpdateMetadata_Stdio: a stdio call is asked for overwrite only if the server
+// enforces authorization on stdio.
+func TestUpdateMetadata_Stdio(t *testing.T) {
+	for _, enforce := range []bool{true, false} {
+		t.Run(map[bool]string{true: "enforced", false: "not enforced"}[enforce], func(t *testing.T) {
+			store := seededStore(t)
+			server := createTestServer(t, store, ModeStdio)
+			server.config.EnforceStdioAuthz = enforce
+			server.config.Authorizer = writeOnlyAuthorizer{}
+			params := json.RawMessage(mcpUpdateParams("old"))
+			_, err := NewRPCHandler(server).Handle(context.Background(), nil, &jsonrpc2.Request{Method: methodToolsCall, Params: &params})
+			if !enforce {
+				if err != nil {
+					t.Errorf("update = %v, want success", err)
+				}
+				conditionaltest.RequireObject(t, store, "old", "original", servertest.ContentType)
+				return
+			}
+			var rpcErr *jsonrpc2.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeForbidden {
+				t.Errorf("update = %v, want code %d", err, ErrCodeForbidden)
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", "text/original")
+		})
+	}
+}
+
+// TestUpdateMetadata_DirectCall: a direct call of the tool needs write and
+// overwrite from the server's authorizer.
+func TestUpdateMetadata_DirectCall(t *testing.T) {
+	for _, denied := range []string{adapters.ActionWrite, adapters.ActionOverwrite} {
+		t.Run(denied+" denied", func(t *testing.T) {
+			store := seededStore(t)
+			server := createTestServer(t, store, ModeHTTP)
+			server.config.Authorizer = authorizerFunc(func(_ *adapters.Principal, action string) error {
+				if action == denied {
+					return adapters.ErrInsufficientPermissions
+				}
+				return nil
+			})
+			_, err := server.CallTool(context.Background(), "objstore_update_metadata", map[string]any{
+				"key": "old", "metadata": map[string]any{"content_type": servertest.ContentType},
+			})
+			if !errors.Is(err, common.ErrPermissionDenied) {
+				t.Errorf("direct update = %v, want %v", err, common.ErrPermissionDenied)
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", "text/original")
 		})
 	}
 }
