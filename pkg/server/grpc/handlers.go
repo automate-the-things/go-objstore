@@ -603,6 +603,9 @@ func protoToLifecyclePolicy(p *objstorepb.LifecyclePolicy, opts factory.WireOpti
 	if p.ProviderOnly {
 		return nil, common.ErrProviderOnlyPolicy
 	}
+	if p.KeepNewest < 0 {
+		return nil, fmt.Errorf("%w: keep_newest must not be negative: got %d", common.ErrInvalidArgument, p.KeepNewest)
+	}
 
 	retention, err := lifecycle.RetentionFromSeconds(p.RetentionSeconds)
 	if err != nil {
@@ -610,10 +613,11 @@ func protoToLifecyclePolicy(p *objstorepb.LifecyclePolicy, opts factory.WireOpti
 	}
 
 	policy := &common.LifecyclePolicy{
-		ID:        p.Id,
-		Prefix:    p.Prefix,
-		Retention: retention,
-		Action:    p.Action,
+		ID:         p.Id,
+		Prefix:     p.Prefix,
+		Retention:  retention,
+		Action:     p.Action,
+		KeepNewest: int(p.KeepNewest),
 	}
 
 	if p.Action == "archive" {
@@ -642,6 +646,8 @@ func lifecyclePolicyToProto(p *common.LifecyclePolicy) *objstorepb.LifecyclePoli
 		RetentionSeconds: int64(p.Retention.Seconds()),
 		Action:           p.Action,
 		ProviderOnly:     providerrule.Marked(p),
+		// The Go API can set a count above what the field can carry.
+		KeepNewest: int32(min(p.KeepNewest, math.MaxInt32)),
 	}
 
 	return proto

@@ -1441,7 +1441,11 @@ type LifecyclePolicy struct {
 	DestinationSettings map[string]string `protobuf:"bytes,6,rep,name=destination_settings,json=destinationSettings,proto3" json:"destination_settings,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Set by the server on a policy that does not state its rule in full, so only
 	// the storage provider can apply it. AddPolicy refuses a policy with it set.
-	ProviderOnly  bool `protobuf:"varint,7,opt,name=provider_only,json=providerOnly,proto3" json:"provider_only,omitempty"`
+	ProviderOnly bool `protobuf:"varint,7,opt,name=provider_only,json=providerOnly,proto3" json:"provider_only,omitempty"`
+	// Makes a "delete" policy act on backup sets: the newest complete sets below
+	// the prefix, this many, are kept at any age, and an older set is removed only
+	// as a whole. Zero means not set. AddPolicy refuses a negative count.
+	KeepNewest    int32 `protobuf:"varint,8,opt,name=keep_newest,json=keepNewest,proto3" json:"keep_newest,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1523,6 +1527,13 @@ func (x *LifecyclePolicy) GetProviderOnly() bool {
 		return x.ProviderOnly
 	}
 	return false
+}
+
+func (x *LifecyclePolicy) GetKeepNewest() int32 {
+	if x != nil {
+		return x.KeepNewest
+	}
+	return 0
 }
 
 // AddPolicyRequest represents a request to add a lifecycle policy.
@@ -3155,7 +3166,7 @@ const file_objstore_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"E\n" +
 	"\x0fArchiveResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\x80\x03\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xa1\x03\n" +
 	"\x0fLifecyclePolicy\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06prefix\x18\x02 \x01(\tR\x06prefix\x12+\n" +
@@ -3163,7 +3174,9 @@ const file_objstore_proto_rawDesc = "" +
 	"\x06action\x18\x04 \x01(\tR\x06action\x12)\n" +
 	"\x10destination_type\x18\x05 \x01(\tR\x0fdestinationType\x12h\n" +
 	"\x14destination_settings\x18\x06 \x03(\v25.objstore.v1.LifecyclePolicy.DestinationSettingsEntryR\x13destinationSettings\x12#\n" +
-	"\rprovider_only\x18\a \x01(\bR\fproviderOnly\x1aF\n" +
+	"\rprovider_only\x18\a \x01(\bR\fproviderOnly\x12\x1f\n" +
+	"\vkeep_newest\x18\b \x01(\x05R\n" +
+	"keepNewest\x1aF\n" +
 	"\x18DestinationSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"H\n" +
