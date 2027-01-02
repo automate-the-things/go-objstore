@@ -101,6 +101,30 @@ func checkLength(param string, n int) bool {
 	return true
 }
 
+// nullArgumentError reports a NULL pointer in a parameter that needs a value.
+func nullArgumentError(param string) error {
+	return fmt.Errorf("%w: %s must not be NULL", common.ErrInvalidArgument, param)
+}
+
+// checkArrays validates two parallel C arrays before readSettings copies them.
+// It records a negative count, and a NULL array with a positive count, on which
+// readSettings would panic. name is the common start of the three parameter
+// names: name+"Keys", name+"Values" and name+"Count".
+func checkArrays(name string, keys, values **C.char, count C.int) bool {
+	if !checkLength(name+"Count", int(count)) {
+		return false
+	}
+	if count > 0 && keys == nil {
+		setLastError(nullArgumentError(name + "Keys"))
+		return false
+	}
+	if count > 0 && values == nil {
+		setLastError(nullArgumentError(name + "Values"))
+		return false
+	}
+	return true
+}
+
 // Storage handle registry to manage Go objects from C
 var (
 	storageRegistry = make(map[int]any)
@@ -426,6 +450,139 @@ func ObjstoreDelete(handle C.int, key *C.char) C.int {
 
 	setLastError(nil)
 	return 0
+}
+
+// ObjstoreExists returns 1 when the object exists, 0 when it does not, and -1
+// on failure. ObjstoreGetLastError then gives the reason.
+//
+//export ObjstoreExists
+func ObjstoreExists(handle C.int, key *C.char) C.int {
+	return C.int(objectExists(int(handle), C.GoString(key)))
+}
+
+// ObjstoreList returns one page of a listing as JSON text:
+// {"objects":[...],"common_prefixes":[...]}. It returns NULL on failure.
+//
+// prefix, delimiter and continueFrom can be NULL or "". maxResults 0 means the
+// default of the backend. *nextToken is NULL on the last page and on failure.
+// If not, there is a next page: pass the token unchanged as continueFrom.
+// nextToken itself must not be NULL, because the caller could then not see
+// that the listing is cut.
+//
+// The caller owns the returned text and *nextToken, and frees each one with
+// ObjstoreFreeString.
+//
+//export ObjstoreList
+func ObjstoreList(handle C.int, prefix *C.char, delimiter *C.char, continueFrom *C.char, maxResults C.int, nextToken **C.char) *C.char {
+	if nextToken == nil {
+		setLastError(nullArgumentError("nextToken"))
+		return nil
+	}
+	*nextToken = nil
+	if !checkLength("maxResults", int(maxResults)) {
+		return nil
+	}
+	page, next, ok := listObjects(int(handle), &common.ListOptions{
+		Prefix:       C.GoString(prefix),
+		Delimiter:    C.GoString(delimiter),
+		MaxResults:   int(maxResults),
+		ContinueFrom: C.GoString(continueFrom),
+	})
+	if !ok {
+		return nil
+	}
+	if next != "" {
+		*nextToken = C.CString(next)
+	}
+	return C.CString(page)
+}
+
+// ObjstoreGetMetadata returns the metadata of an object as JSON text, or NULL
+// on failure. A missing object is a failure. The caller owns the text and
+// frees it with ObjstoreFreeString.
+//
+//export ObjstoreGetMetadata
+func ObjstoreGetMetadata(handle C.int, key *C.char) *C.char {
+	text, ok := objectMetadata(int(handle), C.GoString(key))
+	if !ok {
+		return nil
+	}
+	return C.CString(text)
+}
+
+// ObjstoreUpdateMetadata replaces the content type, the content encoding and
+// all custom entries of an object. It does not merge: an entry that is not in
+// the arrays is gone after the call. contentType and contentEncoding can be
+// NULL or "". customKeys and customValues are parallel arrays of customCount
+// strings. It returns 0, or -1 on failure.
+//
+//export ObjstoreUpdateMetadata
+func ObjstoreUpdateMetadata(handle C.int, key *C.char, contentType *C.char, contentEncoding *C.char, customKeys **C.char, customValues **C.char, customCount C.int) C.int {
+	if !checkArrays("custom", customKeys, customValues, customCount) {
+		return -1
+	}
+	return C.int(updateObjectMetadata(int(handle), C.GoString(key), &common.Metadata{
+		ContentType:     C.GoString(contentType),
+		ContentEncoding: C.GoString(contentEncoding),
+		Custom:          readSettings(customKeys, customValues, customCount),
+	}))
+}
+
+// ObjstorePutWithMetadata is ObjstorePut with the metadata of the object. The
+// metadata parameters are those of ObjstoreUpdateMetadata. It returns 0, or -1
+// on failure.
+//
+//export ObjstorePutWithMetadata
+func ObjstorePutWithMetadata(handle C.int, key *C.char, data *C.char, dataLen C.int, contentType *C.char, contentEncoding *C.char, customKeys **C.char, customValues **C.char, customCount C.int) C.int {
+	if !checkLength("dataLen", int(dataLen)) || !checkArrays("custom", customKeys, customValues, customCount) {
+		return -1
+	}
+	if data == nil && dataLen > 0 {
+		setLastError(nullArgumentError("data"))
+		return -1
+	}
+	goData := C.GoBytes(unsafe.Pointer(data), dataLen) // #nosec G103 -- length-checked caller buffer, copied once
+	return C.int(putObjectWithMetadata(int(handle), C.GoString(key), goData, &common.Metadata{
+		ContentType:     C.GoString(contentType),
+		ContentEncoding: C.GoString(contentEncoding),
+		Custom:          readSettings(customKeys, customValues, customCount),
+	}))
+}
+
+// ObjstoreArchive copies an object to an archive destination. destinationType
+// and the parallel settings arrays name and configure the destination, for
+// example "local" with the setting "path". It returns 0, or -1 on failure.
+//
+// credKey and credSecret are the credential of the destination, with the same
+// rules as in ObjstoreNewStorageWithCredentials: byte buffers with explicit
+// lengths, NULL and 0 for none, never in the settings arrays. The library
+// keeps nothing of them after the call. The caller still owns both buffers and
+// must wipe them.
+//
+//export ObjstoreArchive
+func ObjstoreArchive(handle C.int, key *C.char, destinationType *C.char, settingsKeys **C.char, settingsValues **C.char, settingsCount C.int, credKey *C.char, credKeyLen C.int, credSecret *C.char, credSecretLen C.int) C.int {
+	if !checkArrays("settings", settingsKeys, settingsValues, settingsCount) || !checkLength("credKeyLen", int(credKeyLen)) || !checkLength("credSecretLen", int(credSecretLen)) {
+		return -1
+	}
+	if credKey == nil && credKeyLen > 0 {
+		setLastError(nullArgumentError("credKey"))
+		return -1
+	}
+	if credSecret == nil && credSecretLen > 0 {
+		setLastError(nullArgumentError("credSecret"))
+		return -1
+	}
+	// C.GoBytes copies the caller's buffer; both Go copies are zeroized below.
+	var keyBytes, secretBytes []byte
+	if credKeyLen > 0 {
+		keyBytes = C.GoBytes(unsafe.Pointer(credKey), credKeyLen) // #nosec G103 -- length-checked caller buffer, copied once
+		defer clear(keyBytes)
+	}
+	if credSecretLen > 0 {
+		secretBytes = C.GoBytes(unsafe.Pointer(credSecret), credSecretLen) // #nosec G103 -- length-checked caller buffer, copied once
+		defer clear(secretBytes)
+	}
+	return C.int(archiveObject(int(handle), C.GoString(key), C.GoString(destinationType), readSettings(settingsKeys, settingsValues, settingsCount), keyBytes, secretBytes))
 }
 
 //export ObjstoreClose
