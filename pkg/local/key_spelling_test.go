@@ -93,6 +93,7 @@ func TestLocal_OneSpellingPerKey(t *testing.T) {
 	}
 	for name, call := range methods {
 		t.Run(name, func(t *testing.T) {
+			needsCall(t, name)
 			for _, key := range []string{"./a", "a/", "a/.", "d/./b", "d//b", "d/b/", "new/", "./new"} {
 				var invalid *common.ValidationError
 				if err := call(key); !errors.As(err, &invalid) {

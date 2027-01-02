@@ -24,6 +24,23 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
+// needsCreate skips a test of the create-only put on a system where the
+// backend has none.
+func needsCreate(t *testing.T) {
+	t.Helper()
+	if !createOnlyOn(runtime.GOOS) {
+		t.Skip("the local backend has no create-only put on " + runtime.GOOS)
+	}
+}
+
+// needsCall is needsCreate for the case name of a test over several calls.
+func needsCall(t *testing.T, name string) {
+	t.Helper()
+	if name == "PutIfAbsent" {
+		needsCreate(t)
+	}
+}
+
 func TestPutIfAbsentSupportedSystems(t *testing.T) {
 	for system, want := range map[string]bool{
 		"linux":   true,

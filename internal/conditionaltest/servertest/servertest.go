@@ -18,6 +18,7 @@ package servertest
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 )
 
@@ -67,6 +69,19 @@ func NewLocal(t *testing.T, dir string) common.Storage {
 	return store
 }
 
+// localCreates tells whether the local backend has a create-only put on the
+// system of this run.
+const localCreates = runtime.GOOS == "linux"
+
+// NeedsLocalCreate skips the test on a system where the local backend has no
+// create-only put.
+func NeedsLocalCreate(t *testing.T) {
+	t.Helper()
+	if !localCreates {
+		t.Skip("the local backend has no create-only put on " + runtime.GOOS)
+	}
+}
+
 // InitFacade makes backends the facade's backends for the test, the one named
 // "main" the default.
 func InitFacade(t *testing.T, backends map[string]common.Storage) {
@@ -87,6 +102,10 @@ func Plain(store common.Storage) common.Storage {
 // Run tests the put path that start builds. start gets the facade's default
 // backend and must give the server authz as its authorizer and an authenticator
 // that gives every caller Role.
+//
+// The cases run on the memory backend, which has an atomic create on every
+// system. The Local cases run the same path on the local backend: on Linux its
+// create-only put, and elsewhere its refusal.
 func Run(t *testing.T, want Answers, start func(t *testing.T, store common.Storage, authz adapters.Authorizer) Put) {
 	t.Helper()
 	serve := func(t *testing.T, store common.Storage, actions ...string) Put {
@@ -108,26 +127,26 @@ func Run(t *testing.T, want Answers, start func(t *testing.T, store common.Stora
 	}
 
 	t.Run("CreatesNewKey", func(t *testing.T) {
-		store := NewLocal(t, t.TempDir())
+		store := memory.New()
 		expect(t, serve(t, store, adapters.ActionWrite)(key, "new"), Stored)
 		conditionaltest.RequireObject(t, store, key, "new", ContentType)
 	})
 
 	t.Run("ExistingKeyRefused", func(t *testing.T) {
-		store := NewLocal(t, t.TempDir())
+		store := memory.New()
 		seed(t, store)
 		expect(t, serve(t, store, adapters.ActionWrite)(key, "new"), want.Taken)
 		conditionaltest.RequireObject(t, store, key, "original", "text/original")
 	})
 
 	t.Run("ConcurrentOneWinner", func(t *testing.T) {
-		store := NewLocal(t, t.TempDir())
+		store := memory.New()
 		put := serve(t, store, adapters.ActionWrite)
 		OneWinner(t, store, key, want.Taken, slices.Repeat([]Put{put}, 8)...)
 	})
 
 	t.Run("UnsupportedBackendRefused", func(t *testing.T) {
-		store := NewLocal(t, t.TempDir())
+		store := memory.New()
 		seed(t, store)
 		put := serve(t, Plain(store), adapters.ActionWrite)
 		expect(t, put(key, "new"), want.Unsupported)
@@ -137,7 +156,7 @@ func Run(t *testing.T, want Answers, start func(t *testing.T, store common.Stora
 	})
 
 	t.Run("WithOverwriteReplaces", func(t *testing.T) {
-		store := NewLocal(t, t.TempDir())
+		store := memory.New()
 		seed(t, store)
 		// The plain put needs no capability.
 		put := serve(t, Plain(store), adapters.ActionWrite, adapters.ActionOverwrite)
@@ -146,12 +165,41 @@ func Run(t *testing.T, want Answers, start func(t *testing.T, store common.Stora
 	})
 
 	t.Run("OverwriteAloneRefused", func(t *testing.T) {
-		store := NewLocal(t, t.TempDir())
+		store := memory.New()
 		seed(t, store)
 		put := serve(t, store, adapters.ActionOverwrite)
 		expect(t, put(key, "new"), want.Forbidden)
 		conditionaltest.RequireObject(t, store, key, "original", "text/original")
 		expect(t, put("absent", "new"), want.Forbidden)
+		conditionaltest.RequireAbsent(t, store, "absent")
+	})
+
+	t.Run("LocalCreatesOnce", func(t *testing.T) {
+		NeedsLocalCreate(t)
+		store := NewLocal(t, t.TempDir())
+		put := serve(t, store, adapters.ActionWrite)
+		expect(t, put(key, "new"), Stored)
+		expect(t, put(key, "later"), want.Taken)
+		conditionaltest.RequireObject(t, store, key, "new", ContentType)
+	})
+
+	t.Run("LocalConcurrentOneWinner", func(t *testing.T) {
+		NeedsLocalCreate(t)
+		store := NewLocal(t, t.TempDir())
+		put := serve(t, store, adapters.ActionWrite)
+		OneWinner(t, store, key, want.Taken, slices.Repeat([]Put{put}, 8)...)
+	})
+
+	t.Run("LocalRefusesOffLinux", func(t *testing.T) {
+		if localCreates {
+			t.Skip("the local backend has a create-only put on " + runtime.GOOS)
+		}
+		store := NewLocal(t, t.TempDir())
+		seed(t, store)
+		put := serve(t, store, adapters.ActionWrite)
+		expect(t, put(key, "new"), want.Unsupported)
+		conditionaltest.RequireObject(t, store, key, "original", "text/original")
+		expect(t, put("absent", "new"), want.Unsupported)
 		conditionaltest.RequireAbsent(t, store, "absent")
 	})
 }
