@@ -530,8 +530,18 @@ func (lfs *localFileSystem) lstatNoLink(name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
+// Remove removes the file and flushes the directory it was in, so the change
+// survives a crash. When only the sync fails, the file is already gone.
 func (lfs *localFileSystem) Remove(name string) error {
-	return lfs.root.Remove(rootName(name))
+	name = rootName(name)
+	if err := lfs.root.Remove(name); err != nil {
+		return err
+	}
+	err := syncNewDir(lfs.root, filepath.Dir(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the directory is gone too, and the name with it
+	}
+	return err
 }
 
 // ReservesStagingNames reports that the store refuses object keys under the
