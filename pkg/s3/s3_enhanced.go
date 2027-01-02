@@ -149,7 +149,11 @@ func createError(ctx context.Context, err error, key string) error {
 // as it is.
 func rewindableBody(ctx context.Context, data io.Reader) (*sizedSeeker, func(), error) {
 	if rs, ok := data.(io.ReadSeeker); ok {
-		if start, end, ok := seekExtent(rs); ok {
+		start, end, ok, err := seekExtent(rs)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
 			return &sizedSeeker{sizedReader: sizedReader{r: rs, size: end - start}, rs: rs, start: start}, func() {}, nil
 		}
 	}
