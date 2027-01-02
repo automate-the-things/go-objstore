@@ -264,11 +264,9 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 		}
 	}
 
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
-	}
+	// The provider counts whole days. Rounded up, the rule never acts earlier
+	// than the policy asks.
+	days := int64((policy.Retention-1)/(24*time.Hour)) + 1
 
 	// Create new lifecycle rule based on action
 	rule := &s3.LifecycleRule{

@@ -388,6 +388,10 @@ func (f *fakeObj) Delete(ctx context.Context) error {
 	return nil
 }
 
+func (f *fakeObj) DeleteIfUnchanged(ctx context.Context, _, _ int64) error {
+	return f.Delete(ctx)
+}
+
 func (f *fakeObj) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	if f.attrsErr {
 		return nil, errAttrsError

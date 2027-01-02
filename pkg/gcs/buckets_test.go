@@ -434,6 +434,10 @@ func (o *svcObject) Delete(ctx context.Context) error {
 	return nil
 }
 
+func (o *svcObject) DeleteIfUnchanged(ctx context.Context, _, _ int64) error {
+	return o.Delete(ctx)
+}
+
 func (o *svcObject) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	o.st.mu.Lock()
 	defer o.st.mu.Unlock()
