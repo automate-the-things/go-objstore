@@ -43,6 +43,7 @@ Its only first-party dependency is go-enclave.
 - **backup-agent** — prune and verify refuse a repository under a lifecycle policy; the service runs verify on a schedule — [#384](../../issues/384) — open
 - **backup-agent** — the repository store is an objstore server or any provider opened in process, `s3` with its `endpoint` among them — [#391](../../issues/391) — open
 - **storage-interface** — an optional capability reads a byte range of an object on every provider — [#382](../../issues/382) — open
+- **storage-pool** — one backend chosen from a named pool of backends, for go-qrdb's storage API; its page, a test of the exported surface and the consumer in go-qrdb — [#459](../../issues/459) — open
 - **lifecycle** — lifecycle and replication policies kept through a store the embedding application supplies — [#383](../../issues/383) — open
 
 ## Later
