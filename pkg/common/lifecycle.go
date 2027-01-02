@@ -17,8 +17,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/keepnewest"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 )
@@ -47,6 +49,11 @@ type LifecyclePolicy struct {
 	// Destination specifies where to archive to when Action=="archive".
 	// For non-archive actions, this is ignored.
 	Destination Archiver
+	// KeepNewest, when above zero, makes a "delete" policy act on backup sets:
+	// the directories directly under Prefix. The policy keeps this number of the
+	// newest complete sets, whatever their age, and removes only whole sets.
+	// Zero means not set. ValidateKeepNewest tells which policies can have it.
+	KeepNewest int `json:",omitempty"`
 
 	// providerOnly marks the policy of a rule that the policy does not state in
 	// full. A pass does not apply it, since it matches more than the rule does.
@@ -114,7 +121,70 @@ func (p *LifecyclePolicy) ValidateWritable() error {
 // can apply is not the same as a plain one.
 func (p *LifecyclePolicy) sameRule(o *LifecyclePolicy) bool {
 	return p.ID == o.ID && p.Prefix == o.Prefix && p.Retention == o.Retention && p.Action == o.Action &&
-		p.providerOnly == o.providerOnly
+		p.KeepNewest == o.KeepNewest && p.providerOnly == o.providerOnly
+}
+
+// keepNewestError refuses a policy for its KeepNewest setting. It wraps
+// ErrInvalidPolicy, whose text speaks of a nil policy, without that text.
+type keepNewestError struct {
+	msg   string
+	kinds []error
+}
+
+func (e *keepNewestError) Error() string   { return e.msg }
+func (e *keepNewestError) Unwrap() []error { return e.kinds }
+
+// ValidateKeepNewest returns the error AddPolicy gives for a policy whose
+// KeepNewest setting cannot be applied. held are the policies the manager holds.
+// One with the ID of policy does not count, since policy takes its place.
+//
+// KeepNewest must not be negative. A policy that sets it must have the action
+// "delete", a retention above zero, and a prefix that is empty or ends in "/"
+// and that neither contains nor lies inside that of another such policy. The
+// error wraps ErrInvalidPolicy and ErrInvalidArgument.
+func ValidateKeepNewest(policy LifecyclePolicy, held []LifecyclePolicy) error {
+	refuse := func(format string, args ...any) error {
+		return &keepNewestError{
+			msg:   fmt.Sprintf("lifecycle policy %q: ", policy.ID) + fmt.Sprintf(format, args...),
+			kinds: []error{ErrInvalidPolicy, ErrInvalidArgument},
+		}
+	}
+	switch {
+	case policy.KeepNewest == 0:
+		return nil
+	case policy.KeepNewest < 0:
+		return refuse("the keep-newest count must not be negative: got %d", policy.KeepNewest)
+	case policy.Action != "delete":
+		return refuse("a keep-newest count needs the action \"delete\": got %q", policy.Action)
+	case policy.Retention <= 0:
+		return refuse("a keep-newest count needs a retention greater than zero: got %v", policy.Retention)
+	case policy.Prefix != "" && !strings.HasSuffix(policy.Prefix, "/"):
+		return refuse("a keep-newest count needs a prefix that is empty or ends in \"/\": got %q", policy.Prefix)
+	}
+	for i := range held {
+		other := &held[i]
+		if other.KeepNewest > 0 && other.ID != policy.ID && keepnewest.Overlap(other.Prefix, policy.Prefix) {
+			return refuse("its prefix %q overlaps the prefix %q of the keep-newest policy %q",
+				policy.Prefix, other.Prefix, other.ID)
+		}
+	}
+	return nil
+}
+
+// RefuseKeepNewest returns the error AddPolicy gives on a backend that hands
+// expiry to the rules of its provider, which expire single objects by age and
+// cannot keep the newest sets. It is nil for a policy without KeepNewest. For
+// any other the error names the backend and wraps ErrInvalidPolicy and
+// ErrNotSupported.
+func RefuseKeepNewest(policy LifecyclePolicy, backend string) error {
+	if policy.KeepNewest <= 0 {
+		return ValidateKeepNewest(policy, nil)
+	}
+	return &keepNewestError{
+		msg: fmt.Sprintf("lifecycle policy %q: the %s backend does not support a keep-newest count, its provider expires single objects by age",
+			policy.ID, backend),
+		kinds: []error{ErrInvalidPolicy, ErrNotSupported},
+	}
 }
 
 // CurrentPolicy looks policy up in what the manager holds now. It returns the
@@ -167,11 +237,16 @@ func PoliciesToEnforce(manager LifecycleManager) ([]LifecyclePolicy, error) {
 // refuses a policy that ValidateWritable gives an error for, but a policy file
 // written earlier or by hand can still hold one without a positive retention,
 // and a store returns the policies only its provider can apply. Those are left
-// out, and an error with the ID is logged.
+// out, and an error with the ID is logged. So is a policy whose KeepNewest
+// setting cannot be applied, since it must not expire objects by age alone.
 func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []LifecyclePolicy {
 	valid := make([]LifecyclePolicy, 0, len(policies))
 	for i := range policies {
-		if err := policies[i].ValidateWritable(); err != nil {
+		err := policies[i].ValidateWritable()
+		if err == nil {
+			err = ValidateKeepNewest(policies[i], nil)
+		}
+		if err != nil {
 			slog.ErrorContext(ctx, "Lifecycle policy skipped",
 				slog.String("policy_id", policies[i].ID), slog.Any("error", err))
 			continue
@@ -194,7 +269,8 @@ type LifecycleManager interface {
 	// AddPolicy adds a new lifecycle policy. A policy whose retention is not
 	// greater than zero is refused with ErrInvalidRetention, and one that
 	// GetPolicies returned for a rule it does not state in full with
-	// ErrProviderOnlyPolicy.
+	// ErrProviderOnlyPolicy. One whose KeepNewest setting cannot be applied is
+	// refused with the error of ValidateKeepNewest, or of RefuseKeepNewest.
 	AddPolicy(policy LifecyclePolicy) error
 	// RemovePolicy removes a lifecycle policy.
 	RemovePolicy(id string) error

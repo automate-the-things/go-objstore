@@ -361,6 +361,9 @@ func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
 	if policy.ID == "" {
 		return ErrInvalidPolicy
 	}
+	if err := ValidateKeepNewest(policy, nil); err != nil {
+		return err
+	}
 	// The file does not hold the mark, so the stored policy would match every
 	// object under its prefix.
 	if err := policy.ValidateWritable(); err != nil {
@@ -371,16 +374,19 @@ func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
 	defer lm.mutex.Unlock()
 
 	var revision string
-	if err := lm.change(func(policies []persistedPolicy) []persistedPolicy {
+	if err := lm.change(func(policies []persistedPolicy) ([]persistedPolicy, error) {
+		if err := ValidateKeepNewest(policy, unrevised(policies)); err != nil {
+			return nil, err
+		}
 		revision = rand.Text()
 		added := persistedPolicy{LifecyclePolicy: policy, Revision: revision}
 		for i := range policies {
 			if policies[i].ID == policy.ID {
 				policies[i] = added
-				return policies
+				return policies, nil
 			}
 		}
-		return append(policies, added)
+		return append(policies, added), nil
 	}); err != nil {
 		return err
 	}
@@ -399,8 +405,8 @@ func (lm *PersistentLifecycleManager) RemovePolicy(id string) error {
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 
-	if err := lm.change(func(policies []persistedPolicy) []persistedPolicy {
-		return slices.DeleteFunc(policies, func(p persistedPolicy) bool { return p.ID == id })
+	if err := lm.change(func(policies []persistedPolicy) ([]persistedPolicy, error) {
+		return slices.DeleteFunc(policies, func(p persistedPolicy) bool { return p.ID == id }), nil
 	}); err != nil {
 		return err
 	}
@@ -704,11 +710,12 @@ func (lm *PersistentLifecycleManager) leavePolicyLockCall(call *policyLockCall) 
 	}
 }
 
-// change saves what edit makes of the committed policies. On a
+// change saves what edit makes of the committed policies, and nothing when edit
+// returns an error. On a
 // policyLockFileSystem the policy file is locked from the read to the end of
 // the save, so two processes never undo each other's change.
 // Must be called with mutex locked.
-func (lm *PersistentLifecycleManager) change(edit func([]persistedPolicy) []persistedPolicy) error {
+func (lm *PersistentLifecycleManager) change(edit func([]persistedPolicy) ([]persistedPolicy, error)) error {
 	unlock, err := lm.lockPolicyFile()
 	if err != nil {
 		return err
@@ -719,7 +726,10 @@ func (lm *PersistentLifecycleManager) change(edit func([]persistedPolicy) []pers
 		return err
 	}
 	lm.dropDestinations(policies)
-	return lm.save(edit(policies))
+	if policies, err = edit(policies); err != nil {
+		return err
+	}
+	return lm.save(policies)
 }
 
 // lockPolicyFile takes the policy file's lock on a policyLockFileSystem. On any
@@ -763,7 +773,8 @@ func (lm *PersistentLifecycleManager) settled(enforce bool) ([]persistedPolicy, 
 }
 
 // committed reads the policies from the policy file, in its order. An ID the
-// file repeats keeps its last policy.
+// file repeats keeps its last policy. A file with a policy that
+// ValidateKeepNewest refuses is refused, since no pass could apply it.
 func (lm *PersistentLifecycleManager) committed() ([]persistedPolicy, error) {
 	raw, exists, err := lm.readPolicyFile()
 	if err != nil {
@@ -787,7 +798,22 @@ func (lm *PersistentLifecycleManager) committed() ([]persistedPolicy, error) {
 		at[policy.ID] = len(policies)
 		policies = append(policies, policy)
 	}
+	held := unrevised(policies)
+	for i := range held {
+		if err := ValidateKeepNewest(held[i], held); err != nil {
+			return nil, fmt.Errorf("lifecycle policy file %s: %w", lm.policyFile, err)
+		}
+	}
 	return policies, nil
+}
+
+// unrevised returns policies without their revisions.
+func unrevised(policies []persistedPolicy) []LifecyclePolicy {
+	plain := make([]LifecyclePolicy, len(policies))
+	for i := range policies {
+		plain[i] = policies[i].LifecyclePolicy
+	}
+	return plain
 }
 
 // save writes policies to the policy file.

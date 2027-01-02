@@ -55,7 +55,8 @@ type Held = policyrev.Held[common.LifecyclePolicy]
 // SameRule reports whether a and b act on the same objects at the same age in
 // the same way. The destinations are not compared.
 func SameRule(a, b *common.LifecyclePolicy) bool {
-	return a.ID == b.ID && a.Prefix == b.Prefix && a.Retention == b.Retention && a.Action == b.Action
+	return a.ID == b.ID && a.Prefix == b.Prefix && a.Retention == b.Retention && a.Action == b.Action &&
+		a.KeepNewest == b.KeepNewest
 }
 
 // revisions are those of the policies when the pass began.
