@@ -78,11 +78,11 @@ func (s *S3) Configure(settings map[string]string, creds common.Credentials) err
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
-	s.bucket = settings["bucket"]
-	if s.bucket == "" {
+	bucket := settings["bucket"]
+	if bucket == "" {
 		return common.ErrBucketNotSet
 	}
-	return s.configureClient(settings, creds)
+	return s.configureClient(bucket, settings, creds)
 }
 
 // NewManager returns an S3 that manages buckets and has no bucket of its own,
@@ -93,7 +93,7 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 		return nil, err
 	}
 	s := &S3{}
-	if err := s.configureClient(settings, creds); err != nil {
+	if err := s.configureClient("", settings, creds); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -103,7 +103,7 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 // the credential handles, and reads the multipartExpiry and
 // endpointConditionalPut settings. The handles are opened only to build the SDK
 // credential and are not retained.
-func (s *S3) configureClient(settings map[string]string, creds common.Credentials) error {
+func (s *S3) configureClient(bucket string, settings map[string]string, creds common.Credentials) error {
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
@@ -112,9 +112,6 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 	if err != nil {
 		return err
 	}
-	s.region = settings["region"]
-	s.multipartExpiry = expiry
-	s.putIfAbsentAllowed = settings["endpoint"] == "" || stated
 
 	cfg := &aws.Config{
 		Region: aws.String(settings["region"]),
@@ -145,6 +142,10 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 	}
 
 	s.svc = s3.New(sess)
+	s.bucket = bucket
+	s.region = settings["region"]
+	s.multipartExpiry = expiry
+	s.putIfAbsentAllowed = settings["endpoint"] == "" || stated
 	return nil
 }
 
