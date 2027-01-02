@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"strings"
 	"testing"
@@ -94,6 +95,161 @@ func TestEncryptedStorageContract(t *testing.T) {
 		"at_rest_encryption_algorithm": "header",
 		"at_rest_encryption_key_id":    "test",
 	}))
+}
+
+// errStream is the error of a decrypting stream that fails to close.
+var errStream = errors.New("stream does not close")
+
+// trackingEncrypter is headerEncrypter that keeps every source it is given to
+// decrypt. Its decrypting stream closes as closeStream says.
+type trackingEncrypter struct {
+	headerEncrypter
+	sources     []io.Reader
+	decryptErr  error
+	closeStream func(source io.Reader) error
+}
+
+func (e *trackingEncrypter) GetEncrypter(string) (common.Encrypter, error) { return e, nil }
+
+func (e *trackingEncrypter) Decrypt(ctx context.Context, ciphertext io.Reader) (io.ReadCloser, error) {
+	e.sources = append(e.sources, ciphertext)
+	if e.decryptErr != nil {
+		return nil, e.decryptErr
+	}
+	r, err := e.headerEncrypter.Decrypt(ctx, ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	return trackedStream{r, func() error { return e.closeStream(ciphertext) }}, nil
+}
+
+type trackedStream struct {
+	io.Reader
+	closeFn func() error
+}
+
+func (s trackedStream) Close() error { return s.closeFn() }
+
+// closed fails the test unless the encrypter was given n sources and each of
+// them is closed.
+func (e *trackingEncrypter) closed(t *testing.T, n int) {
+	t.Helper()
+	if len(e.sources) != n {
+		t.Fatalf("Decrypt got %d sources, want %d", len(e.sources), n)
+	}
+	for i, src := range e.sources {
+		if _, err := src.Read(make([]byte, 1)); !errors.Is(err, fs.ErrClosed) {
+			t.Errorf("read of source %d = %v, want fs.ErrClosed: the file is still open", i, err)
+		}
+	}
+}
+
+// newTrackedStorage returns a local store that encrypts with enc and holds the
+// object "k" with the content "body".
+func newTrackedStorage(t *testing.T, enc *trackingEncrypter) *local.Local {
+	t.Helper()
+	l, ok := newStorage(t).(*local.Local)
+	if !ok {
+		t.Fatal("local.New returns no *local.Local")
+	}
+	l.SetAtRestEncrypterFactory(enc)
+	if err := l.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	return l
+}
+
+// TestEncryptedReadClosesFile checks that a read of an encrypted object closes
+// the object file with the stream, whatever the encrypter does with its source.
+func TestEncryptedReadClosesFile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		closeStream func(io.Reader) error
+		want        error
+	}{
+		"stream leaves its source open": {func(io.Reader) error { return nil }, nil},
+		"stream fails to close":         {func(io.Reader) error { return errStream }, errStream},
+		"stream closes its source": {func(source io.Reader) error {
+			if c, ok := source.(io.Closer); ok {
+				return c.Close()
+			}
+			return nil
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			enc := &trackingEncrypter{closeStream: tc.closeStream}
+			r, err := newTrackedStorage(t, enc).Get("k")
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if b, err := io.ReadAll(r); err != nil || string(b) != "body" {
+				t.Errorf("content = %q, %v, want body", b, err)
+			}
+			if err := r.Close(); !errors.Is(err, tc.want) {
+				t.Errorf("Close = %v, want %v", err, tc.want)
+			}
+			enc.closed(t, 1)
+		})
+	}
+
+	t.Run("decrypt fails", func(t *testing.T) {
+		enc := &trackingEncrypter{decryptErr: errNoHeader}
+		if _, err := newTrackedStorage(t, enc).Get("k"); !errors.Is(err, errNoHeader) {
+			t.Errorf("Get = %v, want %v", err, errNoHeader)
+		}
+		enc.closed(t, 1)
+	})
+
+	t.Run("archive", func(t *testing.T) {
+		enc := &trackingEncrypter{closeStream: func(io.Reader) error { return nil }}
+		if err := newTrackedStorage(t, enc).Archive("k", newStorage(t)); err != nil {
+			t.Errorf("Archive: %v", err)
+		}
+		enc.closed(t, 1)
+	})
+}
+
+// TestUpdateMetadataKeepsAtRestFields checks that the fields which record the
+// at-rest encryption are the store's alone: an update neither drops nor sets
+// them, and does not change the map of the caller.
+func TestUpdateMetadataKeepsAtRestFields(t *testing.T) {
+	fields := map[string]string{
+		"at_rest_encryption_algorithm": "header",
+		"at_rest_encryption_key_id":    "test",
+	}
+	forged := map[string]string{"owner": "alice", "At_Rest_Encryption_Key_ID": "x", "at_rest_encryption_key_id": "y"}
+
+	encrypted := newTrackedStorage(t, &trackingEncrypter{})
+	plain := newStorage(t)
+	if err := plain.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	withOwner := maps.Clone(fields)
+	withOwner["owner"] = "alice"
+	for name, tc := range map[string]struct {
+		s    common.Storage
+		md   *common.Metadata
+		want map[string]string
+	}{
+		"nil metadata":               {encrypted, nil, fields},
+		"fields of the caller":       {encrypted, &common.Metadata{Custom: maps.Clone(forged)}, withOwner},
+		"store without an encrypter": {plain, &common.Metadata{Custom: maps.Clone(forged)}, map[string]string{"owner": "alice"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := tc.s.UpdateMetadata(t.Context(), "k", tc.md); err != nil {
+				t.Fatalf("UpdateMetadata: %v", err)
+			}
+			got, err := tc.s.GetMetadata(t.Context(), "k")
+			if err != nil {
+				t.Fatalf("GetMetadata: %v", err)
+			}
+			if !maps.Equal(got.Custom, tc.want) {
+				t.Errorf("Custom = %v, want %v", got.Custom, tc.want)
+			}
+			if tc.md != nil && !maps.Equal(tc.md.Custom, forged) {
+				t.Errorf("the map of the caller is now %v", tc.md.Custom)
+			}
+		})
+	}
 }
 
 // cancelReader cancels a context when its content is first read.
