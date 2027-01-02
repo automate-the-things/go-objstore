@@ -199,7 +199,9 @@ func (m *Memory) GetMetadata(ctx context.Context, key string) (*common.Metadata,
 	return ownMetadata(obj.metadata), nil
 }
 
-// UpdateMetadata updates the metadata for an existing object.
+// UpdateMetadata updates the metadata for an existing object. After a
+// successful update the caller's metadata carries the size, time and ETag of
+// the object.
 func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	if err := m.validateKey(key); err != nil {
 		return err
@@ -219,13 +221,18 @@ func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *commo
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
 
-	// Update metadata while preserving size
-	metadata = ownMetadata(metadata)
+	// The store keeps its own copy of the caller's metadata, with the size of
+	// the object.
+	given := metadata
+	metadata = ownMetadata(given)
 	metadata.Size = int64(len(obj.data))
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
 	obj.metadata = metadata
+	if given != nil {
+		given.Size, given.LastModified, given.ETag = metadata.Size, metadata.LastModified, metadata.ETag
+	}
 	return nil
 }
 
