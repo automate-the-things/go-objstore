@@ -147,15 +147,15 @@ Every other failure of an object or bucket operation also surfaces as the SDK or
 ### Deleting a bucket
 `DeleteBucket` refuses a bucket that holds objects or uploads, but not every backend checks and deletes in one step:
 
-| Backend | A write that runs at the same time as `DeleteBucket` |
+| Backend | An object written at the same time as `DeleteBucket` |
 |---------|------------------------------------------------------|
-| `local` | no stored object is lost: only empty directories are removed, so either the delete or the write fails |
+| `local` | can be lost: empty directories are listed first and removed by name later. When a delete of an object prunes such a directory and a write stores an object at the same name in between, that object is removed. Stop all writers and deleters of a local bucket before it is deleted |
 | `memory` | can be lost: a write through a `Storage` that `Bucket` returned earlier succeeds between the check and the delete, and also after the delete, but the bucket no longer exists |
 | `s3` | no stored object is lost: the service refuses a bucket that holds one. Uploads are checked in a separate request first, so an upload started in between does not stop the delete |
 | `gcs` | no stored object is lost: the service refuses a bucket that holds one, and the staged parts of an upload are objects |
 | `azure` | can be lost: the blobs are listed in one request and the container is deleted in a second one, which also deletes a blob written in between |
 
-Before it deletes a bucket, a caller that must work on every backend stops all writers and uploads of that bucket.
+Before it deletes a bucket, a caller that must work on every backend stops all writers, deleters and uploads of that bucket.
 
 ## Thread Safety
 
