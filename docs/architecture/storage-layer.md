@@ -46,7 +46,11 @@ All backends implement the complete interface, ensuring consistent behavior acro
 
 A backend can offer a ranged read, `common.RangeReader`, beside `Storage`. It is an optional capability found by type assertion, and `Storage` has no method for it. `common.ReadRange(ctx, storage, key, r)` makes the assertion and returns `ErrNotSupported` for a storage without the capability. `objstore.GetRange` is the facade call.
 
-`local` and `memory` offer it. `s3`, `gcs` and `azure` do not.
+`local`, `memory`, `s3`, `gcs` and `azure` offer it. In every answer the bytes, the size and the ETag are of one revision of the object:
+
+- `s3` serves a range with one `GetObject` that carries a `Range` header; offset, length, size and ETag come from that same answer. When the range cannot be met, the size in the error comes from a `HeadObject`; if the object was replaced between the two requests, the call returns `ErrUnavailable`. An S3 endpoint that ignores the header, or answers with another range, gives `ErrNotSupported`; its bytes are never handed on.
+- `gcs` takes the size and the ETag from the object's attributes and reads the bytes on the condition that the generation and metageneration are unchanged. If the object changed in between, it starts again, at most three times, and then returns an error wrapping `ErrUnavailable`. The range counts stored bytes, so a range of a gzip-encoded object is a range of its compressed bytes.
+- `azure` takes the size and the ETag from the blob's properties and downloads the range with `If-Match` on that ETag. If the blob changed in between, it starts again as `gcs` does. A blob with the content encoding gzip is refused with `ErrNotSupported`.
 
 ### The range
 
