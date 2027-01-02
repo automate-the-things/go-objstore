@@ -12,12 +12,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/dynamicpb"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 )
@@ -40,9 +47,13 @@ func TestPolicyRoundTrip_ProviderOnly(t *testing.T) {
 		"quic": func(t *testing.T) Client { return quicServer(t, overHTTP) },
 		"grpc": func(t *testing.T) Client {
 			c, mc := newGRPCMock()
+			// The mark arrives on the wire, whether or not the message has a
+			// field for it.
+			tagged := &objstorepb.LifecyclePolicy{Id: "tagged", Prefix: "logs/", RetentionSeconds: 3600, Action: "delete"}
+			require.NoError(t, proto.UnmarshalOptions{Merge: true}.Unmarshal(appendProviderOnly(nil, true), tagged))
 			mc.On("GetPolicies", mock.Anything, mock.Anything).Return(&objstorepb.GetPoliciesResponse{
 				Success: true, Policies: []*objstorepb.LifecyclePolicy{
-					lifecyclePolicyToProto(&LifecyclePolicy{ID: "tagged", Prefix: "logs/", RetentionSeconds: 3600, Action: "delete", ProviderOnly: true}),
+					tagged,
 					{Id: "plain", Prefix: "tmp/", RetentionSeconds: 3600, Action: "delete"},
 				},
 			}, nil)
@@ -104,4 +115,54 @@ func TestLifecyclePolicyToProto_ProviderOnly(t *testing.T) {
 // that does not know the mark has none.
 func TestProviderOnly_MessageWithoutTheField(t *testing.T) {
 	assert.False(t, providerOnly(&objstorepb.Metadata{}))
+}
+
+// appendProviderOnly appends the provider-only mark of a policy as a server
+// sends it.
+func appendProviderOnly(data []byte, value bool) []byte {
+	return protowire.AppendVarint(protowire.AppendTag(data, 7, protowire.VarintType), protowire.EncodeBool(value))
+}
+
+// pinnedPolicy returns an empty policy message as the go-objstore module of the
+// SDK's go.mod describes it, which ends at field 6.
+func pinnedPolicy(t *testing.T) proto.Message {
+	t.Helper()
+	file := protodesc.ToFileDescriptorProto((&objstorepb.LifecyclePolicy{}).ProtoReflect().Descriptor().ParentFile())
+	for _, message := range file.GetMessageType() {
+		if message.GetName() == "LifecyclePolicy" {
+			message.Field = slices.DeleteFunc(message.Field, func(field *descriptorpb.FieldDescriptorProto) bool {
+				return field.GetNumber() > 6
+			})
+			require.Len(t, message.Field, 6)
+		}
+	}
+	pinned, err := protodesc.NewFile(file, protoregistry.GlobalFiles)
+	require.NoError(t, err)
+	return dynamicpb.NewMessage(pinned.Messages().ByName("LifecyclePolicy"))
+}
+
+// TestProviderOnly_UnknownField: the mark of a server's answer is seen with a
+// go-objstore module whose policy message has no field for it.
+func TestProviderOnly_UnknownField(t *testing.T) {
+	plain := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), "p")
+	mark := appendProviderOnly
+	// A field that a later server adds, before and after the mark.
+	later := protowire.AppendString(protowire.AppendTag(nil, 8, protowire.BytesType), "later")
+	for name, tc := range map[string]struct {
+		data []byte
+		want bool
+	}{
+		"plain":            {plain, false},
+		"marked":           {mark(slices.Clone(plain), true), true},
+		"marked false":     {mark(slices.Clone(plain), false), false},
+		"last value":       {mark(mark(slices.Clone(plain), true), false), false},
+		"among others":     {append(mark(slices.Concat(plain, later), true), later...), true},
+		"not a bool field": {protowire.AppendString(protowire.AppendTag(slices.Clone(plain), 7, protowire.BytesType), "x"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := pinnedPolicy(t)
+			require.NoError(t, proto.Unmarshal(tc.data, policy))
+			assert.Equal(t, tc.want, providerOnly(policy))
+		})
+	}
 }
