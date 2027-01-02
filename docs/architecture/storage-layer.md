@@ -90,7 +90,7 @@ Each object can have associated metadata:
 What a backend does with it differs:
 - `PutWithMetadata`: `local`, `memory` and `s3` store the content type, content encoding and custom pairs. `gcs` and `azure` do not: they write the object and drop the metadata without an error. A caller that needs it there calls `UpdateMetadata` after the write.
 - `UpdateMetadata`: all five replace the stored content type, content encoding and custom pairs.
-- `ListWithOptions`: `local` and `memory` return the full metadata of each object, `s3` its size, ETag and modification time, and `gcs` and `azure` leave `Metadata` nil.
+- `ListWithOptions`: `local` and `memory` return the full metadata of each object, `s3` its size, ETag and modification time, and `gcs` and `azure` leave `Metadata` nil. When `local` cannot read or parse an object's sidecar file, or finds none, the listing still succeeds and gives the file's size and modification time and an ETag made from them, without content type, content encoding or custom pairs. A caller that must tell these states apart calls `GetMetadata`: it returns `ErrMetadataNotFound` without a sidecar file, and the filesystem or JSON error when the file cannot be read or parsed.
 - `s3` returns the names of custom pairs in lower case.
 
 ### Readers and Writers
@@ -121,14 +121,14 @@ Where a backend normalizes a failure, it returns or wraps a sentinel of `pkg/com
 | `ErrInvalidArgument` | all five | the key of a `Put`, `Get` or `Delete`, a bucket name or a multipart parameter is invalid, or a credential is in the settings map |
 | `ErrBucketNotFound` | all five | a bucket operation names a missing bucket; of the object operations only `Get`, `GetWithContext` and `UpdateMetadata` on `s3` return it |
 | `ErrAlreadyExists` | all five | a bucket being created already exists (`ErrBucketAlreadyExists`, which wraps it) |
-| `ErrBucketNotEmpty` | all five | a bucket being deleted still holds objects or uploads |
+| `ErrBucketNotEmpty` | all five | a bucket being deleted holds objects or uploads when it is checked; see [Deleting a bucket](#deleting-a-bucket) for writes that run at the same time |
 | `ErrUploadNotFound` | all five | the multipart upload is unknown, finished or expired |
 | `ErrNotSupported` | `gcs`, `azure` | the backend's client lacks a bucket or multipart capability |
 | `ErrNotConfigured` | `azure` | `Put`, `Get`, `Delete` or `List` is called before `Configure` succeeds |
 
 A missing required setting has its own sentinel. `ErrPathNotSet`, `ErrBucketNotSet` and `ErrAccountNotSet` do not match `ErrInvalidArgument`; `ErrBucketRootNotSet` and `ErrProjectNotSet` do.
 
-No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `ErrResourceExhausted` or `ErrUnavailable`. A refused or unavailable service shows up as the error below it:
+No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `ErrResourceExhausted` or `ErrUnavailable`. When the service refuses an object or bucket operation, or is unavailable, the caller gets:
 
 | Backend | Permission refused | Service or disk not available |
 |---------|--------------------|-------------------------------|
@@ -138,7 +138,22 @@ No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `Er
 | `gcs` | the SDK error, but `GetMetadata` returns no error | the SDK error, but `GetMetadata` returns no error |
 | `azure` | the SDK error | the SDK error |
 
-Every other failure also surfaces as the SDK or filesystem error. Deleting a missing key is not uniform: `s3` succeeds, `local` and `memory` return `ErrKeyNotFound`, and `gcs` and `azure` return the SDK error. `GetMetadata` on `gcs` reports only a missing object: after any other failure it returns empty metadata and a nil error.
+The table does not cover the lifecycle policy calls. On `azure`, when the lookup of the account's management policy fails for any reason, `GetPolicies` returns an empty list and a nil error, and `RemovePolicy` returns nil and removes nothing. An empty list there does not prove that no policy is set.
+
+Every other failure of an object or bucket operation also surfaces as the SDK or filesystem error. Deleting a missing key is not uniform: `s3` succeeds, `local` and `memory` return `ErrKeyNotFound`, and `gcs` and `azure` return the SDK error. `GetMetadata` on `gcs` reports only a missing object: after any other failure it returns empty metadata and a nil error.
+
+### Deleting a bucket
+`DeleteBucket` refuses a bucket that holds objects or uploads, but not every backend checks and deletes in one step:
+
+| Backend | A write that runs at the same time as `DeleteBucket` |
+|---------|------------------------------------------------------|
+| `local` | no stored object is lost: only empty directories are removed, so either the delete or the write fails |
+| `memory` | can be lost: a write through a `Storage` that `Bucket` returned earlier succeeds between the check and the delete, and also after the delete, but the bucket no longer exists |
+| `s3` | no stored object is lost: the service refuses a bucket that holds one. Uploads are checked in a separate request first, so an upload started in between does not stop the delete |
+| `gcs` | no stored object is lost: the service refuses a bucket that holds one, and the staged parts of an upload are objects |
+| `azure` | can be lost: the blobs are listed in one request and the container is deleted in a second one, which also deletes a blob written in between |
+
+Before it deletes a bucket, a caller that must work on every backend stops all writers and uploads of that bucket.
 
 ## Thread Safety
 
