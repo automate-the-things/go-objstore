@@ -44,6 +44,7 @@ Its only first-party dependency is go-enclave.
 - **backup-agent** — the repository store is an objstore server or any provider opened in process, `s3` with its `endpoint` among them — [#391](../../issues/391) — open
 - **storage-interface** — an optional capability reads a byte range of an object on every provider — [#382](../../issues/382) — open
 - **lifecycle** — lifecycle and replication policies kept through a store the embedding application supplies — [#383](../../issues/383) — open
+- **lifecycle-keep-newest** — expiry by age never deletes the newest N backup sets of a prefix, on every backend or refused — [#367](../../issues/367) — in progress
 
 ## Later
 
@@ -51,7 +52,6 @@ Its only first-party dependency is go-enclave.
 - **file-engine** — a tree of files for several machines over object storage, sealed on the machine that uses it, with records, locks and keys through interfaces the embedder fills; consumer go-qrdb `tenant-file-store` — [#445](../../issues/445) — blocked: **sealed-parts**, [#382](../../issues/382), [#238](../../issues/238)
 - **object-versioning** — earlier versions of an object kept, listed, restored and expired, with a retention floor nobody can go under — [#364](../../issues/364) — open
 - **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas; next after the first cut and object versioning, because tenant backups reach a tenant's bucket through it — [#324](../../issues/324) — open
-- **lifecycle-keep-newest** — expiry by age never deletes the newest N backup sets of a prefix, on every backend or refused — [#367](../../issues/367) — open
 - **object-catalog** — one record per object with its copies, rules, key id and queries; lifecycle, replication, verify and re-encrypt act on it; records kept through a store the embedder supplies — [#342](../../issues/342) — open
 - **qrdb-storage-provider** — go-objstore backends serve as a go-qrdb backend storage provider, configured per backend by go-quicbaas; waits on a Software-seated lane (P2) — [#329](../../issues/329) — open
 - **public-surface-stability** — the interface, the server APIs, the CLI, the C library, the SDKs and the stored forms listed with versions; additive-only from the platform's version 1 freeze; guarded by API and protobuf diffs, the conformance suite and golden stored objects — [#325](../../issues/325) — open
