@@ -425,8 +425,8 @@ func TestS3_AddPolicy_InvalidID(t *testing.T) {
 		Action:    "delete",
 	}
 	err := s.AddPolicy(policy)
-	if err != common.ErrInvalidPolicy {
-		t.Fatalf("expected ErrInvalidPolicy, got %v", err)
+	if !errors.Is(err, common.ErrInvalidPolicy) || !errors.Is(err, common.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidPolicy and ErrInvalidArgument, got %v", err)
 	}
 }
 
@@ -440,8 +440,8 @@ func TestS3_AddPolicy_InvalidAction(t *testing.T) {
 		Action:    "invalid",
 	}
 	err := s.AddPolicy(policy)
-	if err != common.ErrInvalidPolicy {
-		t.Fatalf("expected ErrInvalidPolicy, got %v", err)
+	if !errors.Is(err, common.ErrInvalidPolicy) || !errors.Is(err, common.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidPolicy and ErrInvalidArgument, got %v", err)
 	}
 }
 

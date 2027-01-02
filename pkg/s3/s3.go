@@ -231,12 +231,6 @@ func (s *S3) Archive(key string, destination common.Archiver) error {
 
 // AddPolicy adds a new lifecycle policy by configuring S3 bucket lifecycle rules.
 func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
-	if policy.ID == "" {
-		return common.ErrInvalidPolicy
-	}
-	if policy.Action != actionDelete && policy.Action != actionArchive {
-		return common.ErrInvalidPolicy
-	}
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}

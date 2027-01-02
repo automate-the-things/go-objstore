@@ -188,8 +188,8 @@ func TestGCS_AddPolicy_InvalidID(t *testing.T) {
 		Action:    "delete",
 	}
 	err := g.AddPolicy(policy)
-	if !errors.Is(err, common.ErrInvalidPolicy) {
-		t.Fatalf("expected ErrInvalidPolicy, got %v", err)
+	if !errors.Is(err, common.ErrInvalidPolicy) || !errors.Is(err, common.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidPolicy and ErrInvalidArgument, got %v", err)
 	}
 }
 
@@ -203,8 +203,8 @@ func TestGCS_AddPolicy_InvalidAction(t *testing.T) {
 		Action:    "invalid",
 	}
 	err := g.AddPolicy(policy)
-	if !errors.Is(err, common.ErrInvalidPolicy) {
-		t.Fatalf("expected ErrInvalidPolicy, got %v", err)
+	if !errors.Is(err, common.ErrInvalidPolicy) || !errors.Is(err, common.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidPolicy and ErrInvalidArgument, got %v", err)
 	}
 }
 
