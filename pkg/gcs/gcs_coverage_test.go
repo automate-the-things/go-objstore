@@ -230,22 +230,54 @@ func (s *stubReplicationManager) SetDestinationEncrypterFactory(_ string, _ comm
 }
 func (s *stubReplicationManager) Run(_ context.Context) {}
 
-// TestGCS_GetMetadata_AttrsError covers the Attrs-failure branch of GetMetadata
-// which returns an empty *common.Metadata (not nil) when Attrs fails.
+// TestGCS_GetMetadata_AttrsError checks that a failed lookup returns its error and no
+// record, because an empty record says that the object has no metadata.
 func TestGCS_GetMetadata_AttrsError(t *testing.T) {
-	objs := map[string]*fakeObj{
-		"key": {attrsErr: true},
+	g := gcsWithFailedLookup()
+	meta, err := g.GetMetadata(context.Background(), "key")
+	if !errors.Is(err, errAttrsError) {
+		t.Fatalf("expected the error of the lookup, got %v", err)
 	}
-	fc := fakeClient{b: fakeBucket{objs: objs}}
-	g := &GCS{client: fc, bucket: "test-bucket"}
-	ctx := context.Background()
+	if meta != nil {
+		t.Fatalf("expected no metadata, got %+v", meta)
+	}
+}
 
-	meta, err := g.GetMetadata(ctx, "key")
-	if err != nil {
-		t.Fatalf("expected no error (empty struct returned on attrs failure), got %v", err)
+// gcsWithFailedLookup has the object key, whose body can be read and whose attributes
+// cannot.
+func gcsWithFailedLookup() *GCS {
+	objs := map[string]*fakeObj{"key": {data: []byte("ciphertext"), attrsErr: true}}
+	return &GCS{client: fakeClient{b: fakeBucket{objs: objs}}, bucket: "test-bucket"}
+}
+
+// plainFactory gives for every key an encrypter that does not encrypt.
+type plainFactory struct{}
+
+func (plainFactory) DefaultKeyID() string                          { return "plain" }
+func (plainFactory) GetEncrypter(string) (common.Encrypter, error) { return plainEncrypter{}, nil }
+func (plainFactory) Close() error                                  { return nil }
+
+type plainEncrypter struct{}
+
+func (plainEncrypter) Encrypt(_ context.Context, r io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(r), nil
+}
+func (plainEncrypter) Decrypt(_ context.Context, r io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(r), nil
+}
+func (plainEncrypter) Algorithm() string { return "none" }
+func (plainEncrypter) KeyID() string     { return "plain" }
+
+// TestGCS_EncryptedReadAfterFailedLookup reads an object through the encrypted storage
+// when its metadata, which tells whether it is encrypted, cannot be read.
+func TestGCS_EncryptedReadAfterFailedLookup(t *testing.T) {
+	store := common.NewEncryptedStorage(gcsWithFailedLookup(), plainFactory{})
+	reader, err := store.GetWithContext(context.Background(), "key")
+	if !errors.Is(err, errAttrsError) {
+		t.Fatalf("expected the error of the lookup, got %v", err)
 	}
-	if meta == nil {
-		t.Fatal("expected non-nil metadata even on attrs error")
+	if reader != nil {
+		t.Fatal("expected no content")
 	}
 }
 

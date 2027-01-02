@@ -926,3 +926,38 @@ func TestEncryptedStorage_MissingKeyID_UsesDefault(t *testing.T) {
 		t.Error("read with default keyA: want error, got nil")
 	}
 }
+
+// failedLookup is a store whose metadata cannot be read, while the bodies can.
+type failedLookup struct {
+	*mockUnderlyingStorage
+	bodies int
+}
+
+var errTestLookup = errors.New("metadata lookup failed")
+
+func (*failedLookup) GetMetadata(context.Context, string) (*Metadata, error) {
+	return nil, errTestLookup
+}
+
+func (f *failedLookup) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	f.bodies++
+	return f.mockUnderlyingStorage.GetWithContext(ctx, key)
+}
+
+// Without its metadata an object can be encrypted or not, so a read returns the error of
+// the lookup and no content.
+func TestEncryptedStorage_FailedMetadataLookup(t *testing.T) {
+	ctx := context.Background()
+	underlying := &failedLookup{mockUnderlyingStorage: newMockUnderlyingStorage()}
+	store := NewEncryptedStorage(underlying, newKeyedFactory("keyA"))
+	if err := store.PutWithContext(ctx, "a", strings.NewReader("content")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	reader, err := store.GetWithContext(ctx, "a")
+	if !errors.Is(err, errTestLookup) {
+		t.Errorf("error = %v, want that of the lookup", err)
+	}
+	if reader != nil || underlying.bodies > 0 {
+		t.Error("the body was read")
+	}
+}
