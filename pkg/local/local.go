@@ -728,24 +728,38 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 
 	// The walk returns directory order, in which "a/b" precedes "a.txt".
 	sort.Strings(keys)
-	page := listpage.Page(keys, filepath.ToSlash(opts.Prefix), opts.Delimiter, opts.ContinueFrom, opts.MaxResults)
-	result.CommonPrefixes = append(result.CommonPrefixes, page.CommonPrefixes...)
-	result.Truncated = page.Truncated
-	result.NextToken = page.NextToken
-
-	for _, key := range page.Keys {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	limit := opts.MaxResults
+	if limit <= 0 {
+		limit = listpage.DefaultLimit
+	}
+	for token := opts.ContinueFrom; ; {
+		room := limit - len(result.Objects) - len(result.CommonPrefixes)
+		page := listpage.Page(keys, filepath.ToSlash(opts.Prefix), opts.Delimiter, token, room)
+		result.CommonPrefixes = append(result.CommonPrefixes, page.CommonPrefixes...)
+		for _, key := range page.Keys {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			metadata, err := l.listedMetadata(key)
+			if errors.Is(err, fs.ErrNotExist) {
+				// The object was removed since the directory was read: a later
+				// entry takes its place.
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			result.Objects = append(result.Objects, &common.ObjectInfo{Key: key, Metadata: metadata})
 		}
-		metadata, err := l.listedMetadata(key)
-		if errors.Is(err, fs.ErrNotExist) {
-			// The object was removed since the directory was read.
-			continue
+		if !page.Truncated {
+			break
 		}
-		if err != nil {
-			return nil, err
+		if len(result.Objects)+len(result.CommonPrefixes) == limit {
+			// No entry of this page is gone, so the token is one the caller got.
+			result.Truncated, result.NextToken = true, page.NextToken
+			break
 		}
-		result.Objects = append(result.Objects, &common.ObjectInfo{Key: key, Metadata: metadata})
+		token = page.NextToken
 	}
 
 	// Log list operation
