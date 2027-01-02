@@ -90,3 +90,27 @@ func TestClassify(t *testing.T) {
 		})
 	}
 }
+
+func TestClassifyVersioningErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want ErrorCode
+	}{
+		{"versioning not supported", ErrVersioningNotSupported, CodeUnimplemented},
+		{"retention floor not supported", ErrRetentionFloorNotSupported, CodeUnimplemented},
+		{"retention floor", ErrRetentionFloor, CodeFailedPrecondition},
+		{"version not found", ErrVersionNotFound, CodeNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Classify(tt.err); got != tt.want {
+				t.Errorf("Classify(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+			wrapped := fmt.Errorf("remove %q: %w", "k", fmt.Errorf("backend: %w", tt.err))
+			if got := Classify(wrapped); got != tt.want {
+				t.Errorf("Classify(%v) = %v, want %v", wrapped, got, tt.want)
+			}
+		})
+	}
+}

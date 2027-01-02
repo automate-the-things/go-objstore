@@ -36,6 +36,11 @@ type Metadata struct {
 
 	// Custom is a map of custom metadata key-value pairs
 	Custom map[string]string `json:"custom,omitempty"`
+
+	// VersionID is the version ID of the object. The store sets it; a value
+	// given to a put is ignored. It is empty on a store that keeps no
+	// versions.
+	VersionID string `json:"version_id,omitempty"`
 }
 
 // ObjectInfo represents complete information about a stored object.
