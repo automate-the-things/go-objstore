@@ -54,13 +54,24 @@ public class LifecyclePolicy
     public bool ProviderOnly { get; set; }
 
     /// <summary>
-    /// Refuses a policy that only the storage provider can apply: the new rule would match more
-    /// objects.
+    /// The number of the newest complete backup sets under the prefix that a delete policy keeps
+    /// whatever their age. Zero, the default, is off. AddPolicyAsync refuses a negative count with a
+    /// <see cref="ValidationException"/>.
     /// </summary>
-    internal void ThrowIfProviderOnly()
+    [JsonPropertyName("keep_newest")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int KeepNewest { get; set; }
+
+    /// <summary>
+    /// Refuses a policy that no client sends: one that only the storage provider can apply, because
+    /// the new rule would match more objects, and one with a count that no server accepts.
+    /// </summary>
+    internal void ThrowIfNotWritable()
     {
         if (ProviderOnly)
             throw new ValidationException("only the storage provider can apply this lifecycle policy");
+        if (KeepNewest < 0)
+            throw new ValidationException("keep_newest must be a whole number from 0 to 2147483647");
     }
 }
 

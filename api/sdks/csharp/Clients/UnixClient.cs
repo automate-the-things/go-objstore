@@ -279,7 +279,7 @@ public class UnixClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        policy.ThrowIfProviderOnly();
+        policy.ThrowIfNotWritable();
 
         _logger?.LogDebug("Unix AddPolicy: id={PolicyId}", policy.Id);
 
@@ -292,6 +292,9 @@ public class UnixClient : IObjectStoreClient
             ["action"] = policy.Action,
             ["retention_seconds"] = policy.RetentionSeconds
         };
+
+        if (policy.KeepNewest != 0)
+            paramsNode["keep_newest"] = policy.KeepNewest;
 
         await CallAsync("add_policy", paramsNode, cancellationToken).ConfigureAwait(false);
         return true;
@@ -335,7 +338,8 @@ public class UnixClient : IObjectStoreClient
                 Action = p["action"]?.GetValue<string>() ?? string.Empty,
                 RetentionSeconds = p["retention_seconds"]?.GetValue<long>()
                     ?? (p["after_days"]?.GetValue<long>() ?? 0) * 86400,
-                ProviderOnly = p["provider_only"]?.GetValue<bool>() ?? false
+                ProviderOnly = p["provider_only"]?.GetValue<bool>() ?? false,
+                KeepNewest = p["keep_newest"]?.GetValue<int>() ?? 0
             });
         }
 
