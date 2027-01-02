@@ -57,6 +57,14 @@ func TestAzure_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 		{"delete", armstorage.ManagementPolicyAction{BaseBlob: remove}, false},
 		{"archive", armstorage.ManagementPolicyAction{
 			BaseBlob: &armstorage.ManagementPolicyBaseBlob{TierToArchive: after(30)}}, false},
+		{"one and a half days", armstorage.ManagementPolicyAction{
+			BaseBlob: &armstorage.ManagementPolicyBaseBlob{Delete: after(1.5)}}, false},
+		{"one day and a third", armstorage.ManagementPolicyAction{
+			BaseBlob: &armstorage.ManagementPolicyBaseBlob{TierToArchive: after(4. / 3)}}, false},
+		{"delete after half a day", armstorage.ManagementPolicyAction{
+			BaseBlob: &armstorage.ManagementPolicyBaseBlob{Delete: after(0.5)}}, true},
+		{"archive just before one day", armstorage.ManagementPolicyAction{
+			BaseBlob: &armstorage.ManagementPolicyBaseBlob{TierToArchive: after(0.999)}}, true},
 		{"archive then delete", armstorage.ManagementPolicyAction{
 			BaseBlob: &armstorage.ManagementPolicyBaseBlob{TierToArchive: after(30), Delete: after(365)}}, true},
 		{"cool then archive", armstorage.ManagementPolicyAction{
@@ -94,8 +102,12 @@ func TestAzure_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 				if err != nil {
 					t.Fatalf("AddPolicy error = %v, want the rule replaced", err)
 				}
-				if n := len(client.policy.Properties.Policy.Rules); n != 1 {
-					t.Errorf("%d rules after the replacement, want 1", n)
+				rules := client.policy.Properties.Policy.Rules
+				if len(rules) != 1 {
+					t.Fatalf("%d rules after the replacement, want 1", len(rules))
+				}
+				if got, want := asJSON(t, rules[0].Definition.Actions), asJSON(t, &tt.actions); got != want {
+					t.Errorf("actions after the replacement = %s, want %s", got, want)
 				}
 				return
 			}
