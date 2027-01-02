@@ -95,6 +95,9 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 // the credential handles, and reads the multipartExpiry setting. The handles
 // are opened only to build the SDK credential and are not retained.
 func (s *S3) configureClient(settings map[string]string, creds common.Credentials) error {
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return err
+	}
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err

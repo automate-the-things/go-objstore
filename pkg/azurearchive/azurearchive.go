@@ -70,6 +70,9 @@ func (a *AzureArchive) Configure(settings map[string]string, creds common.Creden
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return err
+	}
 	accountName := settings["accountName"]
 	containerName := settings["containerName"]
 

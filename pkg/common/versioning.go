@@ -15,7 +15,9 @@ package common
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"strconv"
 	"time"
 )
 
@@ -46,6 +48,25 @@ const NullVersionID = "null"
 // removed for good. A backend that cannot hold a floor refuses the setting
 // with ErrRetentionFloorNotSupported.
 const SettingRetentionFloorDays = "retentionFloorDays"
+
+// RejectRetentionFloor reads SettingRetentionFloorDays for a backend that
+// cannot hold a retention floor. An absent setting and 0 set no floor. A
+// positive whole number is refused with ErrRetentionFloorNotSupported and any
+// other value with ErrInvalidArgument.
+func RejectRetentionFloor(settings map[string]string) error {
+	raw, ok := settings[SettingRetentionFloorDays]
+	if !ok {
+		return nil
+	}
+	days, err := strconv.Atoi(raw)
+	if err != nil || days < 0 {
+		return fmt.Errorf("%w: %s must be a whole number of days, got %q", ErrInvalidArgument, SettingRetentionFloorDays, raw)
+	}
+	if days > 0 {
+		return fmt.Errorf("%w: %s is %d", ErrRetentionFloorNotSupported, SettingRetentionFloorDays, days)
+	}
+	return nil
+}
 
 // VersionedStorage keeps the earlier versions of the objects of a store. Keys
 // are object keys, validated by ValidateKey exactly as Put validates them.

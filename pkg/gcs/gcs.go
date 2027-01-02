@@ -162,6 +162,9 @@ func (g *GCS) configureClient(settings map[string]string) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return err
+	}
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err

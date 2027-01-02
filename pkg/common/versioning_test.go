@@ -55,3 +55,30 @@ func TestVersioningErrorsAreNotSupported(t *testing.T) {
 		t.Error("ErrVersioningNotSupported matches ErrRetentionFloorNotSupported")
 	}
 }
+
+func TestRejectRetentionFloor(t *testing.T) {
+	for name, settings := range map[string]map[string]string{
+		"no settings": nil,
+		"absent":      {"path": "/data"},
+		"zero":        {SettingRetentionFloorDays: "0"},
+	} {
+		if err := RejectRetentionFloor(settings); err != nil {
+			t.Errorf("%s: %v, want no error", name, err)
+		}
+	}
+	for value, want := range map[string]error{
+		"1":     ErrRetentionFloorNotSupported,
+		"30":    ErrRetentionFloorNotSupported,
+		"-1":    ErrInvalidArgument,
+		"1.5":   ErrInvalidArgument,
+		"30d":   ErrInvalidArgument,
+		" 30":   ErrInvalidArgument,
+		"month": ErrInvalidArgument,
+		"":      ErrInvalidArgument,
+	} {
+		err := RejectRetentionFloor(map[string]string{SettingRetentionFloorDays: value})
+		if !errors.Is(err, want) {
+			t.Errorf("%q: %v, want %v", value, err, want)
+		}
+	}
+}

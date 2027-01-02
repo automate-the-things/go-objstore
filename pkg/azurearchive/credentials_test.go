@@ -62,6 +62,19 @@ func TestConfigureRejectsCredentialInSettings(t *testing.T) {
 	}
 }
 
+// The backend cannot hold a retention floor, so it does not open with one.
+func TestConfigureRefusesRetentionFloor(t *testing.T) {
+	for value, want := range map[string]error{
+		"30":   common.ErrRetentionFloorNotSupported,
+		"soon": common.ErrInvalidArgument,
+	} {
+		settings := map[string]string{"accountName": "acct", "containerName": "c", common.SettingRetentionFloorDays: value}
+		if err := New().(*AzureArchive).Configure(settings, common.Credentials{Secret: credHandle(t, "dGVzdC1rZXk=")}); !errors.Is(err, want) {
+			t.Errorf("Configure with the floor %q: err = %v, want %v", value, err, want)
+		}
+	}
+}
+
 func TestConfigureFailsClosedOnUnusableHandle(t *testing.T) {
 	destroyed := credHandle(t, "dGVzdC1rZXk=")
 	if err := destroyed.Destroy(); err != nil {
