@@ -1540,14 +1540,15 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 }
 
 // directApart is called before a direct archive writes key to destination. It
-// reports true when destination is known to be another store. The error is
-// errArchiveToSelf when destination tells the time of change of this store's own
-// object for key, so that nothing is written over the source. False without an
+// reports true when destination is known to be another store: its object for key
+// may have the same time of change by chance. The error is errArchiveToSelf when
+// any other destination tells the time of change of this store's own object for
+// key, so that nothing is written over the source. False without an
 // error means that only the copy can tell: the store that gets it refuses it or
 // reports it, or else checkNotReplaced looks after the copy.
 func (l *Local) directApart(ctx context.Context, key string, destination common.Archiver) (bool, error) {
-	if localStoreOf(destination) != nil {
-		return true, nil // checkArchiveToSelf compared the directories
+	if isApart(destination) {
+		return true, nil // for a Local, checkArchiveToSelf compared the directories
 	}
 	if l.tellsOwnTime(ctx, key, destination) {
 		return false, errArchiveToSelf
