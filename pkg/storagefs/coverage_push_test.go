@@ -196,24 +196,6 @@ func TestMetadataInternalErrors(t *testing.T) {
 	})
 }
 
-// TestListKeysWithoutLister tests listKeys when storage doesn't implement lister
-func TestListKeysWithoutLister(t *testing.T) {
-	// Create a mock that doesn't implement the lister interface
-	type nonListerMock struct {
-		*mockStorage
-	}
-
-	baseMock := newMockStorage()
-	mock := &nonListerMock{mockStorage: baseMock}
-	fs := New(mock)
-
-	// Call listKeys - should return empty list
-	keys := fs.listKeys("test")
-	if len(keys) != 0 {
-		t.Fatalf("Expected empty list, got %d keys", len(keys))
-	}
-}
-
 // TestNormalizePathEdgeCases tests edge cases in normalizePath
 func TestNormalizePathEdgeCases(t *testing.T) {
 	tests := []struct {

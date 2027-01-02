@@ -156,6 +156,9 @@ err := fs.Remove("file.txt")
 err := fs.RemoveAll("path/to/dir")
 ```
 
+`RemoveAll` removes the path and everything below it. It tries every object and then returns the first error, and it returns nil when the path does not exist.
+It refuses the root: `RemoveAll("")`, `RemoveAll("/")` and `RemoveAll(".")` return `os.ErrInvalid` and remove nothing.
+
 ### File Information
 
 #### Get File Stats
@@ -272,6 +275,10 @@ err := fs.Chtimes("file.txt", newTime, newTime)
 ```go
 err := fs.Rename("old/path.txt", "new/path.txt")
 ```
+
+A rename copies the data to the new name and then deletes the old name. It is not atomic. If the delete fails, `Rename` returns the error and both names can exist; no data is lost.
+
+A directory moves with everything below it. If a copy fails, all files stay below the old name. If the new name is a directory that is not empty, `Rename` returns `os.ErrExist`. If the new name is inside the old directory, or one of the names is the root, it returns `os.ErrInvalid`.
 
 ### Advanced Operations
 

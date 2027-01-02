@@ -105,6 +105,17 @@ File:     "docs/readme.txt"
 Metadata: ".meta/docs/readme.txt"
 ```
 
+The metadata of a directory is below its name, so that a file store such as the local backend can also keep the metadata of the files in it:
+```
+Directory: "docs/examples/"
+Metadata:  ".meta/docs/examples/.dir"
+Old key:   ".meta/docs/examples"
+```
+
+Older versions wrote the old key. StorageFS reads it when the new key does not exist, and any other read error is returned. The next write of the directory's metadata, for example by Chmod, moves it to the new key. On a file store, creating something below the directory moves it too, with mode and time kept. The old key is deleted before the new one is written, because a file store cannot hold both, and it is put back when the write fails. Remove, RemoveAll and Rename handle both keys.
+
+Older versions do not read the new key: they show such a directory with the default mode and the current time.
+
 ### 3. Directory Simulation
 Directories represented as marker files with `.dir` suffix:
 ```
@@ -249,7 +260,7 @@ pkg/gcs/gcs_test.go                (added List() tests)
 ### Performance Considerations
 1. Metadata overhead (additional read/write per operation)
 2. Directory listing may be slow with many objects
-3. Rename operations are expensive (copy + delete)
+3. Rename operations are expensive (copy + delete); a directory costs one copy and one delete for each object below it
 
 ## Future Enhancements
 
