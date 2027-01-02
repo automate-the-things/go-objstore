@@ -419,17 +419,26 @@ After the retention period (in days), objects will be either deleted or archived
 
 Actions:
   delete  - Permanently delete objects after retention period
-  archive - Move objects to archival storage after retention period`,
+  archive - Move objects to archival storage after retention period
+
+With --keep-newest n, a delete policy acts on backup sets: it keeps the n newest
+complete sets below the prefix at any age, and removes an older set as a whole.
+The prefix must be empty or end in "/".`,
 	Example: `  objstore policy add cleanup-old-logs logs/ 30 delete           # Delete logs after 30 days
   objstore policy add archive-reports reports/ 365 archive       # Archive reports after 1 year
   objstore policy add temp-cleanup temp/ 1 delete                # Delete temp files after 1 day
-  objstore policy add monthly-archive data/monthly/ 90 archive   # Archive monthly data after 90 days`,
+  objstore policy add monthly-archive data/monthly/ 90 archive   # Archive monthly data after 90 days
+  objstore policy add db-backups backups/db/ 5 delete --keep-newest 1  # Delete backup sets after 5 days, keep the newest`,
 	Args: cobra.ExactArgs(4),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		id := args[0]
 		prefix := args[1]
 		retentionDays := args[2]
 		action := args[3]
+		keepNewest, err := cmd.Flags().GetString("keep-newest")
+		if err != nil {
+			return err
+		}
 
 		ctx, err := cli.NewCommandContext(globalConfig)
 		if err != nil {
@@ -438,7 +447,7 @@ Actions:
 		}
 		defer func() { _ = ctx.Close() }()
 
-		if err := ctx.AddPolicyCommand(id, prefix, retentionDays, action); err != nil {
+		if err := ctx.AddPolicyCommand(id, prefix, retentionDays, action, keepNewest); err != nil {
 			fmt.Fprintln(os.Stderr, cli.FormatError(err, cli.OutputFormat(globalConfig.OutputFormat)))
 			return err
 		}
@@ -886,6 +895,9 @@ Use "{{.CommandPath}} [command] --help" for more information about a command.{{e
 	archiveCmd.Flags().String("destination-key", "", "access key for cloud archivers")
 	archiveCmd.Flags().String("destination-secret", "", "secret key for cloud archivers")
 	archiveCmd.Flags().String("destination-url", "", "custom endpoint URL for cloud archivers")
+
+	// policy add command flags
+	policyAddCmd.Flags().String("keep-newest", "0", "keep the `n` newest complete backup sets at any age (delete policies only, 0 is off)")
 
 	// Add policy subcommands
 	policyCmd.AddCommand(policyAddCmd)

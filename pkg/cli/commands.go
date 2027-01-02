@@ -327,7 +327,7 @@ func (ctx *CommandContext) ArchiveCommandWithSettings(key, destinationBackend st
 // the dedicated archive settings (archive-vault-name, archive-region) with
 // the storage backend region as the region fallback. See newPolicyArchiver
 // for the validation rules.
-func (ctx *CommandContext) AddPolicyCommand(id, prefix, retentionDays, action string) error {
+func (ctx *CommandContext) AddPolicyCommand(id, prefix, retentionDays, action, keepNewest string) error {
 	days, err := strconv.ParseInt(retentionDays, 10, 64)
 	if err != nil {
 		return fmt.Errorf("invalid retention-days: %w", err)
@@ -336,12 +336,21 @@ func (ctx *CommandContext) AddPolicyCommand(id, prefix, retentionDays, action st
 	if err != nil {
 		return fmt.Errorf("invalid retention-days %q: %w", retentionDays, err)
 	}
+	// 31 bits: the servers take a count up to the largest int32.
+	count, err := strconv.ParseUint(keepNewest, 10, 31)
+	if err != nil {
+		return fmt.Errorf("invalid keep-newest count: %w", err)
+	}
 
 	policy := common.LifecyclePolicy{
-		ID:        id,
-		Prefix:    prefix,
-		Retention: retention,
-		Action:    action,
+		ID:         id,
+		Prefix:     prefix,
+		Retention:  retention,
+		Action:     action,
+		KeepNewest: int(count),
+	}
+	if err := common.ValidateKeepNewest(policy, nil); err != nil {
+		return err
 	}
 
 	ctxBg := context.Background()

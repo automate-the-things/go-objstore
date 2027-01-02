@@ -15,11 +15,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -55,6 +57,42 @@ func TestPolicyApplyNamesPolicyOnce(t *testing.T) {
 	}
 	if got := strings.Count(string(printed), "keep-copy"); got != 1 {
 		t.Errorf("the policy is named %d times, want once:\n%s", got, printed)
+	}
+}
+
+// TestPolicyAddSendsKeepNewest checks that the flag of policy add reaches the
+// server, and that without it the request has no count.
+func TestPolicyAddSendsKeepNewest(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("request body: %v", err)
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+	defer rootCmd.SetArgs(nil)
+
+	add := []string{"policy", "add", "keep", "db/", "5", "delete", "--server", server.URL}
+	for _, tt := range []struct {
+		args []string
+		want any
+	}{
+		{add, nil},
+		{append(slices.Clone(add), "--keep-newest", "2"), 2.0},
+	} {
+		rootCmd.SetArgs(tt.args)
+		err := rootCmd.Execute()
+		if resetErr := policyAddCmd.Flags().Set("keep-newest", "0"); resetErr != nil {
+			t.Fatal(resetErr)
+		}
+		if err != nil {
+			t.Fatalf("%v: %v", tt.args, err)
+		}
+		if body["id"] != "keep" || body["keep_newest"] != tt.want {
+			t.Errorf("%v sent %v, want the keep_newest %v", tt.args, body, tt.want)
+		}
 	}
 }
 
