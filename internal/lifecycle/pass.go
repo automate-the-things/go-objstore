@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/keepnewest"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -57,6 +58,18 @@ type Held = policyrev.Held[common.LifecyclePolicy]
 func SameRule(a, b *common.LifecyclePolicy) bool {
 	return a.ID == b.ID && a.Prefix == b.Prefix && a.Retention == b.Retention && a.Action == b.Action &&
 		a.KeepNewest == b.KeepNewest
+}
+
+// KeepNewestRules returns the rules of those policies that set a keep-newest
+// count.
+func KeepNewestRules(policies []common.LifecyclePolicy) []keepnewest.Rule {
+	var rules []keepnewest.Rule
+	for i := range policies {
+		if p := &policies[i]; p.KeepNewest > 0 {
+			rules = append(rules, keepnewest.Rule{ID: p.ID, Prefix: p.Prefix, N: p.KeepNewest, Retention: p.Retention})
+		}
+	}
+	return rules
 }
 
 // revisions are those of the policies when the pass began.
