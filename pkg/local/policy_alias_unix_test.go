@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +131,110 @@ func TestPolicyAlias_ObjectCallsRefused(t *testing.T) {
 			}
 			if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(alias.key)) + metadataSuffix); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("sidecar beside the policy file: %v, want none", err)
+			}
+		})
+	}
+}
+
+// makeOld sets the time of the file name below dir to one that every test policy
+// expires.
+func makeOld(t *testing.T, dir, name string) {
+	t.Helper()
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, filepath.FromSlash(name)), old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPolicyAlias_FileIsNoObject: a listing does not show a policy file by the
+// real name of its directory, and no pass copies it, also in a store with other
+// settings.
+func TestPolicyAlias_FileIsNoObject(t *testing.T) {
+	for name, alias := range policyAliases {
+		for path, pass := range lifecyclePasses {
+			t.Run(name+", "+path, func(t *testing.T) {
+				dir := t.TempDir()
+				makeLink(t, dir, alias.link, alias.target)
+				owner := openPolicyStore(t, dir, alias.setting)
+				wantKept := addKept(t, owner, dir)
+				makeOld(t, dir, owner.policyFile)
+				putOldObject(t, owner, "config2/a")
+
+				destination := &archiveStore{}
+				other := newMemoryStore(t, dir)
+				mustAddPolicy(t, other, common.LifecyclePolicy{
+					ID: "archive-all", Retention: time.Hour, Action: "archive", Destination: destination,
+				})
+				keys, err := other.ListWithContext(t.Context(), "")
+				// The link is listed by its own name, which reads no file.
+				keys = slices.DeleteFunc(keys, func(key string) bool { return key == alias.link })
+				if want := []string{"config2/a"}; err != nil || !slices.Equal(keys, want) {
+					t.Errorf("listing = %q, %v, want %q", keys, err, want)
+				}
+				pass(t, other)
+				if len(destination.puts) != 1 || !strings.HasSuffix(destination.puts[0], "config2/a") {
+					t.Errorf("archived %q, want config2/a only", destination.puts)
+				}
+				wantKept("the pass")
+			})
+		}
+	}
+}
+
+// TestPolicyAlias_OpenedSourceIsChecked: a key that leads to a policy file when
+// it is opened for the archive is not copied, whether the directory became one
+// for policy files after the walk or the key is a link to the file.
+func TestPolicyAlias_OpenedSourceIsChecked(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key    string
+		before [][2]string // links made before the pass
+		later  [][2]string // links made between the judgement and the open
+	}{
+		"directory linked later":     {key: "config/policies.json", later: [][2]string{{policyDir, "config"}}},
+		"key is a link to the file":  {key: "logs/a", before: [][2]string{{"logs/a", "../" + policyDir + "/policies.json"}}},
+		"key is a link to a link":    {key: "logs/a", before: [][2]string{{"logs/b", "../" + policyDir + "/policies.json"}, {"logs/a", "b"}}},
+		"link behind another parent": {key: "logs/a", before: [][2]string{{"logs/up", "../deep/down"}, {"logs/a", "up/../../" + policyDir + "/policies.json"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, sub := range []string{"config", "logs", "deep/down"} {
+				if err := os.MkdirAll(filepath.Join(dir, sub), 0750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := func(links [][2]string) {
+				for _, pair := range links {
+					if err := os.Symlink(pair[1], filepath.Join(dir, pair[0])); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			file := tc.key
+			if len(tc.before) > 0 {
+				file = policyDir + "/policies.json"
+				if err := os.Mkdir(filepath.Join(dir, policyDir), 0750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(forgedPolicies), 0600); err != nil {
+				t.Fatal(err)
+			}
+			link(tc.before)
+
+			l := newMemoryStore(t, dir)
+			destination := &archiveStore{}
+			// A link has a time of its own, so the retention is over at once.
+			mustAddPolicy(t, l, common.LifecyclePolicy{
+				ID: "archive-all", Retention: time.Nanosecond, Action: "archive", Destination: destination,
+			})
+			later := tc.later
+			l.underStoreLock = func(string) { link(later); later = nil }
+			l.processLifecycle(t.Context())
+			if len(destination.puts) != 0 {
+				t.Errorf("archived %q, want nothing", destination.puts)
+			}
+			if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
+				t.Errorf("the policy file is gone: %v", err)
 			}
 		})
 	}
