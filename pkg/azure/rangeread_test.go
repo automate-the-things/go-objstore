@@ -106,28 +106,54 @@ func TestGetRange_SendsIfMatch(t *testing.T) {
 	}
 }
 
-// TestGetRange_GzipEncodedBlob checks that a blob the HTTP client decompresses
-// is refused: its bytes are not the ones the range counts.
+// TestGetRange_GzipEncodedBlob checks that a blob with the content encoding
+// gzip is refused whatever the HTTP client does with the answer: its
+// decompressed bytes are not the ones the range counts.
 func TestGetRange_GzipEncodedBlob(t *testing.T) {
-	a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("ETag", `"tag-1"`)
-		w.Header().Set("Content-Encoding", "gzip")
-		if req.Method == http.MethodHead {
-			w.Header().Set("Content-Length", "10")
-			return
-		}
-		w.Header().Set("Content-Range", "bytes 2-5/10")
-		w.WriteHeader(http.StatusPartialContent)
-		_, _ = io.WriteString(w, "2345")
-	})
-
-	res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
-	if !errors.Is(err, common.ErrNotSupported) {
-		t.Errorf("err = %v, want ErrNotSupported", err)
+	tests := []struct {
+		name       string
+		properties string // the content encoding in the blob's properties
+		answer     string // the content encoding the HTTP client sees in the answer
+		wantReads  int
+	}{
+		{"decompressed on the way", "gzip", "gzip", 0},
+		// Without the header the client hands the body on as it is, as one
+		// with decompression disabled does.
+		{"decompression disabled", "gzip", "", 0},
+		{"other case", "GZIP", "", 0},
+		{"named by the answer only", "", "gzip", 1},
 	}
-	if res != nil {
-		_ = res.Body.Close()
-		t.Error("a result came for a blob that is decompressed on the way")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reads := 0
+			a := newServedAzure(t, func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("ETag", `"tag-1"`)
+				if req.Method == http.MethodHead {
+					w.Header().Set("Content-Encoding", tt.properties)
+					w.Header().Set("Content-Length", "10")
+					return
+				}
+				reads++
+				if tt.answer != "" {
+					w.Header().Set("Content-Encoding", tt.answer)
+				}
+				w.Header().Set("Content-Range", "bytes 2-5/10")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = io.WriteString(w, "2345")
+			})
+
+			res, err := a.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 4})
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if res != nil {
+				_ = res.Body.Close()
+				t.Error("a result came for a gzip-encoded blob")
+			}
+			if reads != tt.wantReads {
+				t.Errorf("%d reads of the blob, want %d", reads, tt.wantReads)
+			}
+		})
 	}
 }
 
@@ -249,7 +275,19 @@ func TestGetRange_ReadErrors(t *testing.T) {
 }
 
 func TestGetRange_NotConfigured(t *testing.T) {
-	if _, err := (&Azure{}).GetRange(context.Background(), "k", common.ByteRange{}); !errors.Is(err, common.ErrNotConfigured) {
-		t.Errorf("err = %v, want ErrNotConfigured", err)
+	tests := []struct {
+		name  string
+		store common.Storage
+		want  error
+	}{
+		{"New", New(), common.ErrNotConfigured},
+		{"manager without a container", &Azure{account: newSvcAccount()}, common.ErrBucketNotSet},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := common.ReadRange(context.Background(), tt.store, "k", common.ByteRange{}); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
 	}
 }

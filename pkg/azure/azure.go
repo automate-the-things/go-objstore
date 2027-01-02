@@ -104,12 +104,12 @@ var (
 			return nil, err
 		}
 		body := resp.Body(azblob.RetryReaderOptions{})
-		// The HTTP client decompresses the answer for a blob with the content
-		// encoding gzip. A part of a gzip stream cannot be decompressed, and
-		// the range counts the stored bytes.
+		// The HTTP client decompresses an answer with the content encoding
+		// gzip, also where the blob's properties do not name it. The range
+		// counts the stored bytes.
 		if resp.Response().Uncompressed {
 			_ = body.Close()
-			return nil, fmt.Errorf("%w: ranged read of a gzip-encoded blob", common.ErrNotSupported)
+			return nil, errGzipRange
 		}
 		return body, nil
 	}
