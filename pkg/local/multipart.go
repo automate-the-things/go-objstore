@@ -174,6 +174,9 @@ func writeJSONAtomic(root *os.Root, name string, v any) error {
 // InitiateMultipartUpload starts a multipart upload for the key. The upload
 // directory appears whole, with its record inside, or not at all.
 func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadata *common.Metadata) (string, error) {
+	if err := l.validateKey(key); err != nil {
+		return "", err
+	}
 	if err := multipart.ValidateInitiate(key, metadata); err != nil {
 		return "", err
 	}
@@ -187,6 +190,9 @@ func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadat
 
 	root, err := l.fsRoot()
 	if err != nil {
+		return "", err
+	}
+	if err := l.checkWriteName(root, rootName(key)); err != nil {
 		return "", err
 	}
 	stage := l.stagingPath()
@@ -372,6 +378,10 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	if err != nil {
 		return err
 	}
+	name := rootName(key)
+	if err := l.checkWriteName(root, name); err != nil {
+		return err
+	}
 
 	records := make(map[int]partRecord, len(parts))
 	numbers, err := multipart.CheckComplete(parts, func(n int) (common.PartInfo, bool) {
@@ -410,9 +420,8 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		in = sealed
 	}
 
-	name := rootName(key)
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	if err := l.writeObjectContext(ctx, root, name, name, 0644, func(w io.Writer) error {
 		n, werr := io.Copy(w, in)
 		size = n
 		return werr
@@ -454,22 +463,23 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 
 // AbortMultipartUpload discards an upload and its staged parts. An upload
 // past its expiry is still removed, so the cleanup that lists and aborts
-// expired uploads succeeds.
+// expired uploads succeeds. The key only has to equal the recorded one, so an
+// upload recorded under a key that is refused today can still be aborted.
 func (l *Local) AbortMultipartUpload(ctx context.Context, key, uploadID string) error {
-	if err := l.validateKey(key); err != nil {
-		return err
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	rec, dir, err := l.readUpload(uploadID)
+	if err == nil && rec.Key == key {
+		return l.removeAll(dir)
+	}
+	if keyErr := l.validateKey(key); keyErr != nil {
+		return keyErr
+	}
 	if err != nil {
 		return err
 	}
-	if rec.Key != key {
-		return notFound(uploadID)
-	}
-	return l.removeAll(dir)
+	return notFound(uploadID)
 }
 
 // ListMultipartUploads returns the uploads in progress whose key starts with

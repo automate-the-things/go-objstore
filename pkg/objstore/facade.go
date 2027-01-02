@@ -275,28 +275,41 @@ func parseKeyReference(keyRef string) (backend, key string) {
 
 // getStorageForKey determines which storage backend to use for a given key reference
 func getStorageForKey(keyRef string) (common.Storage, string, error) {
-	if !IsInitialized() {
-		return nil, "", ErrNotInitialized
+	storage, _, key, err := resolveKeyReference(keyRef)
+	return storage, key, err
+}
+
+// resolveKeyReference returns the storage a key reference names, the name of
+// that backend and the key. The storage and the name come from one look at the
+// facade, so they belong together also when Reset runs at the same time.
+func resolveKeyReference(keyRef string) (storage common.Storage, name, key string, err error) {
+	initMu.RLock()
+	f := facade
+	initMu.RUnlock()
+	if f == nil {
+		return nil, "", "", ErrNotInitialized
 	}
 
-	backend, key := parseKeyReference(keyRef)
-
-	var storage common.Storage
-	var err error
-
-	if backend == "" {
-		// Use default backend
-		storage, err = DefaultBackend()
-	} else {
-		// Use specified backend
-		storage, err = Backend(backend)
+	name, key = parseKeyReference(keyRef)
+	if name != "" {
+		if err := validation.ValidateBackendName(name); err != nil {
+			return nil, "", "", fmt.Errorf("invalid backend name: %w", err)
+		}
 	}
 
-	if err != nil {
-		return nil, "", err
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if name == "" {
+		name = f.defaultBackend
 	}
-
-	return storage, key, nil
+	if name == "" {
+		return nil, "", "", ErrNoDefaultBackend
+	}
+	storage, ok := f.backends[name]
+	if !ok {
+		return nil, "", "", fmt.Errorf("%w: %s", ErrBackendNotFound, validation.SanitizeForLog(name))
+	}
+	return storage, name, key, nil
 }
 
 // Simplified API - applications use these functions directly
@@ -351,6 +364,41 @@ func PutWithMetadata(ctx context.Context, keyRef string, data io.Reader, metadat
 	}
 
 	return storage.PutWithMetadata(ctx, key, data, metadata)
+}
+
+// PutIfAbsent stores an object only if its key has none, decided by the backend
+// in one step (see common.ConditionalPutter). An existing key gives an error
+// that wraps common.ErrAlreadyExists and leaves the object as it is. A backend
+// without the capability gives an error that wraps common.ErrNotSupported
+// before data is read; no check followed by a put stands in for it.
+func PutIfAbsent(ctx context.Context, keyRef string, data io.Reader, metadata *common.Metadata) error {
+	// Validate key reference to prevent injection attacks
+	if err := validation.ValidateKeyReference(keyRef); err != nil {
+		return fmt.Errorf("invalid key reference: %w", err)
+	}
+
+	// Validate metadata
+	if metadata != nil && metadata.Custom != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return fmt.Errorf("invalid metadata: %w", err)
+		}
+	}
+
+	storage, name, key, err := resolveKeyReference(keyRef)
+	if err != nil {
+		return err
+	}
+
+	putter, ok := storage.(common.ConditionalPutter)
+	if !ok {
+		return fmt.Errorf("%w: backend %s has no atomic create (put if absent)", common.ErrNotSupported, name)
+	}
+
+	err = putter.PutIfAbsent(ctx, key, data, metadata)
+	if errors.Is(err, common.ErrNotSupported) {
+		return fmt.Errorf("backend %s: %w", name, err)
+	}
+	return err
 }
 
 // Get retrieves an object from the default backend

@@ -104,28 +104,89 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	default:
 	}
 
-	// Read all data from the reader
-	dataBytes, err := io.ReadAll(data)
+	dataBytes, err := readBody(ctx, data)
 	if err != nil {
 		return err
 	}
 
-	// Create or update metadata
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
-	metadata.Size = int64(len(dataBytes))
-	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	obj := newObject(dataBytes, metadata)
 
 	m.mu.Lock()
-	m.objects[key] = &object{
-		data:     dataBytes,
-		metadata: metadata,
-	}
+	m.objects[key] = obj
 	m.mu.Unlock()
 
 	return nil
+}
+
+// PutIfAbsent stores an object only if key has none, see
+// common.ConditionalPutter. The check and the insert run under one hold of
+// the lock.
+func (m *Memory) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := m.validateKey(key); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	dataBytes, err := readBody(ctx, data)
+	if err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// The wait for the lock can outlast the caller.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, taken := m.objects[key]; taken {
+		return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
+	}
+	// newObject writes to the caller's metadata, so it runs only for the
+	// creator that gets the key.
+	m.objects[key] = newObject(dataBytes, metadata)
+	return nil
+}
+
+// readBody reads data to its end. It stops with the error of ctx at the first
+// read after ctx is done, and also when ctx ended during the last read.
+func readBody(ctx context.Context, data io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(contextReader{ctx: ctx, r: data})
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// contextReader reads from r until ctx is done, and then fails with the error
+// of ctx. It cannot interrupt a Read that is blocked.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+// newObject returns the object to store for data. It fills in the size, the
+// modification time and the ETag of metadata, which may be nil, and stores a
+// deep copy of it, so that the store and the caller share nothing.
+func newObject(data []byte, metadata *common.Metadata) *object {
+	if metadata == nil {
+		metadata = &common.Metadata{}
+	}
+	metadata.Size = int64(len(data))
+	metadata.LastModified = time.Now()
+	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	return &object{data: data, metadata: multipart.CloneMetadata(metadata)}
 }
 
 // Get retrieves an object from the backend.

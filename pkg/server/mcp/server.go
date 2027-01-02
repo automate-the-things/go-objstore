@@ -38,7 +38,16 @@ import (
 // contextKey is a custom type for context keys to avoid collisions
 type contextKey string
 
-const principalContextKey contextKey = "principal"
+const (
+	// principalContextKey holds the *adapters.Principal a gate authorized.
+	principalContextKey contextKey = "principal"
+)
+
+// principalFromContext returns the principal a gate authorized, nil if none.
+func principalFromContext(ctx context.Context) *adapters.Principal {
+	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
+	return principal
+}
 
 // ServerMode defines the transport mode for the MCP server
 type ServerMode string
@@ -197,13 +206,17 @@ func NewServer(config *ServerConfig) (*Server, error) {
 		rateLimiter = middleware.NewRateLimiter(config.RateLimitConfig, config.Logger)
 	}
 
-	return &Server{
+	s := &Server{
 		config:          config,
 		toolRegistry:    toolRegistry,
 		toolExecutor:    toolExecutor,
 		resourceManager: resourceManager,
 		rateLimiter:     rateLimiter,
-	}, nil
+	}
+	// The put tool asks the same authorizer as the gates.
+	toolExecutor.authorizer = func() adapters.Authorizer { return s.config.Authorizer }
+	toolExecutor.logger = config.Logger
+	return s, nil
 }
 
 // Start starts the MCP server
@@ -254,9 +267,8 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		_, _ = w.Write([]byte("OK")) // #nosec G104 -- Error writing to response is non-critical for health check
 	})
 
-	// JSON-RPC handler with authentication
-	jsonrpcHandler := NewHTTPHandler(s)
-	mux.Handle("/", s.authenticationMiddleware(jsonrpcHandler))
+	// JSON-RPC handler; it authenticates and authorizes each request itself.
+	mux.Handle("/", NewHTTPHandler(s))
 
 	// Wrap the mux with the shared middleware stack. Order (outermost first):
 	// request ID → rate limit → audit → mux, matching the REST server.
@@ -348,9 +360,12 @@ func (s *Server) authenticationMiddleware(next http.Handler) http.Handler {
 
 		// Authenticate the request
 		principal, err := s.config.Authenticator.AuthenticateHTTP(r.Context(), r)
+		if err == nil && principal == nil {
+			err = adapters.ErrUnauthorized
+		}
 		if err != nil {
 			s.config.Logger.Warn(r.Context(), "MCP HTTP authentication failed",
-				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: fieldError, Value: err.Error()},
 				adapters.Field{Key: "path", Value: r.URL.Path},
 				adapters.Field{Key: "method", Value: r.Method},
 			)
@@ -372,11 +387,24 @@ func (s *Server) authenticationMiddleware(next http.Handler) http.Handler {
 		// Authorize the request. Peek at the JSON-RPC body to derive the
 		// MCP method (and tool name for tools/call), then restore the body
 		// for the downstream handler.
-		action, resource, body := s.deriveMCPActionResource(r)
+		action, resource, body, err := s.deriveMCPActionResource(r)
+		if err != nil {
+			reqLogger.Warn(ctx, "MCP HTTP request body not read",
+				adapters.Field{Key: fieldError, Value: err.Error()},
+				adapters.Field{Key: "path", Value: r.URL.Path},
+			)
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+			return
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if err := s.config.Authorizer.Authorize(ctx, principal, action, resource); err != nil {
 			reqLogger.Warn(ctx, "MCP HTTP authorization denied",
-				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: fieldError, Value: err.Error()},
 				adapters.Field{Key: "path", Value: r.URL.Path},
 				adapters.Field{Key: "action", Value: action},
 			)
@@ -395,18 +423,23 @@ var mcpToolActions = map[string]string{
 	"objstore_exists":          adapters.ActionRead,
 	"objstore_get_metadata":    adapters.ActionRead,
 	"objstore_list":            adapters.ActionList,
-	"objstore_put":             adapters.ActionWrite,
+	putTool:                    adapters.ActionWrite,
 	"objstore_update_metadata": adapters.ActionWrite,
 	"objstore_delete":          adapters.ActionDelete,
 }
 
 // deriveMCPActionResource reads the request body and maps the MCP JSON-RPC
 // method (and tool name for tools/call) to an (action, resource) pair. It
-// returns the consumed body bytes so the caller can restore r.Body. Read-only
-// protocol methods (initialize, tools/list, resources/*, ping) map to read.
-func (s *Server) deriveMCPActionResource(r *http.Request) (action, resource string, body []byte) {
-	body, _ = io.ReadAll(r.Body) // #nosec G104 -- body re-read errors surface downstream as invalid JSON
+// returns the consumed body bytes so the caller can restore r.Body, or the error
+// of a body it could not read to its end: the part before it can be a valid call.
+// Read-only protocol methods (initialize, tools/list, resources/*, ping) map to
+// read.
+func (s *Server) deriveMCPActionResource(r *http.Request) (action, resource string, body []byte, err error) {
+	body, err = io.ReadAll(r.Body)
 	_ = r.Body.Close()
+	if err != nil {
+		return "", "", nil, err
+	}
 
 	var parsed struct {
 		Method string `json:"method"`
@@ -418,19 +451,19 @@ func (s *Server) deriveMCPActionResource(r *http.Request) (action, resource stri
 
 	if parsed.Method != methodToolsCall {
 		// initialize, tools/list, resources/list, resources/read, ping.
-		return adapters.ActionRead, "", body
+		return adapters.ActionRead, "", body, nil
 	}
 
 	tool := parsed.Params.Name
 	if act, ok := mcpToolActions[tool]; ok {
-		return act, tool, body
+		return act, tool, body, nil
 	}
 	// Lifecycle/replication tools and any unmapped tool require admin.
 	switch {
 	case strings.Contains(tool, "replication"):
-		return adapters.ActionAdmin, adapters.ResourceReplication, body
+		return adapters.ActionAdmin, adapters.ResourceReplication, body, nil
 	default:
-		return adapters.ActionAdmin, adapters.ResourcePolicy, body
+		return adapters.ActionAdmin, adapters.ResourcePolicy, body, nil
 	}
 }
 
@@ -439,14 +472,24 @@ func (s *Server) ListTools() []Tool {
 	return s.toolRegistry.ListTools()
 }
 
-// CallTool executes a tool
+// CallTool executes a tool. It is a direct call that passed no transport gate:
+// a put stores an object only when the server's Authorizer grants write, and
+// replaces one only when it grants overwrite too. The question is about the
+// anonymous principal, or about the principal of the MCP request that ctx comes
+// from. The default Authorizer grants both.
 func (s *Server) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	return s.callTool(ctx, gateNone, name, args)
+}
+
+// callTool executes a tool for a transport handler, which says what its gate
+// decided about the call.
+func (s *Server) callTool(ctx context.Context, passed gate, name string, args map[string]any) (string, error) {
 	// Verify tool exists
 	if _, ok := s.toolRegistry.GetTool(name); !ok {
 		return "", ErrUnknownTool
 	}
 
-	return s.toolExecutor.Execute(ctx, name, args)
+	return s.toolExecutor.execute(ctx, passed, name, args)
 }
 
 // ListResources returns available resources

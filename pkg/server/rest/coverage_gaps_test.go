@@ -77,16 +77,16 @@ func TestKeyRefWithBackend(t *testing.T) {
 		t.Fatalf("NewHandler: %v", err)
 	}
 
-	got := h.keyRef("mykey")
+	got, err := h.keyRef("mykey")
 	want := "mybackend:mykey"
-	if got != want {
-		t.Errorf("keyRef(%q) = %q, want %q", "mykey", got, want)
+	if err != nil || got != want {
+		t.Errorf("keyRef(%q) = %q, %v, want %q", "mykey", got, err, want)
 	}
 
 	// Also verify the empty-backend fast path still returns the bare key.
 	hDefault, _ := NewHandler("")
-	if got := hDefault.keyRef("k"); got != "k" {
-		t.Errorf("keyRef(%q) with empty backend = %q, want %q", "k", got, "k")
+	if got, err := hDefault.keyRef("k"); err != nil || got != "k" {
+		t.Errorf("keyRef(%q) with empty backend = %q, %v, want %q", "k", got, err, "k")
 	}
 }
 

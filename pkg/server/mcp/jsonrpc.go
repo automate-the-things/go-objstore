@@ -61,6 +61,7 @@ const (
 	fieldSourceBackend       = "source_backend"
 	fieldDestinationBackend  = "destination_backend"
 	fieldDestinationSettings = "destination_settings"
+	fieldError               = "error"
 )
 
 // JSONRPCRequest, JSONRPCResponse, and JSONRPCError are the JSON-RPC 2.0
@@ -92,15 +93,19 @@ const (
 // RPCHandler handles JSON-RPC requests
 type RPCHandler struct {
 	server       *Server
-	enforceAuthz bool
+	transport    ServerMode // ModeStdio or ModeHTTP: which gate a request passes
+	enforceAuthz bool       // stdio only: ServerConfig.EnforceStdioAuthz
 }
 
-// NewRPCHandler creates a new RPC handler. When enforceAuthz is true the
-// server's Authorizer is evaluated on every request; the anonymous principal
-// (no credential) is used since stdio carries no identity token.
+// NewRPCHandler creates the RPC handler of the stdio transport. With
+// EnforceStdioAuthz the server's Authorizer is evaluated on every request; the
+// anonymous principal (no credential) is used since stdio carries no identity
+// token. Without it no request is authorized, so never expose this handler over
+// a network: use NewHTTPHandler, which authenticates and authorizes.
 func NewRPCHandler(server *Server) *RPCHandler {
 	return &RPCHandler{
 		server:       server,
+		transport:    ModeStdio,
 		enforceAuthz: server.config.EnforceStdioAuthz,
 	}
 }
@@ -136,17 +141,9 @@ func (h *RPCHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 		}
 	}
 
-	// For stdio mode, enforce authorization when configured to do so.
-	// HTTP mode is always authorized by authenticationMiddleware before Handle is called.
-	if h.enforceAuthz {
-		action, resource := stdioActionResource(req)
-		principal := anonymousMCPPrincipal()
-		if err = h.server.config.Authorizer.Authorize(ctx, principal, action, resource); err != nil {
-			return nil, &jsonrpc2.Error{
-				Code:    ErrCodeForbidden,
-				Message: "forbidden",
-			}
-		}
+	ctx, passed, err := h.authorize(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 
 	switch req.Method {
@@ -155,7 +152,7 @@ func (h *RPCHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 	case "tools/list":
 		return h.handleToolsList(ctx)
 	case methodToolsCall:
-		return h.handleToolsCall(ctx, req.Params)
+		return h.handleToolsCall(ctx, passed, req.Params)
 	case "resources/list":
 		return h.handleResourcesList(ctx, req.Params)
 	case "resources/read":
@@ -168,6 +165,33 @@ func (h *RPCHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 			Message: fmt.Sprintf("method not found: %s", req.Method),
 		}
 	}
+}
+
+// authorize applies the gate of the handler's transport and returns the context
+// for the call and what the gate decided.
+//
+//   - HTTP: authenticationMiddleware already authorized the request and stored
+//     its principal. A request without one did not pass that gate and is refused.
+//   - stdio with EnforceStdioAuthz: the anonymous principal is authorized here
+//     and stored for the put tool's overwrite check.
+//   - stdio without it: the call is marked as exempt from authorization.
+func (h *RPCHandler) authorize(ctx context.Context, req *jsonrpc2.Request) (context.Context, gate, error) {
+	forbidden := &jsonrpc2.Error{Code: ErrCodeForbidden, Message: "forbidden"}
+	if h.transport != ModeStdio {
+		if principalFromContext(ctx) == nil {
+			return ctx, gateNone, forbidden
+		}
+		return ctx, gateAuthorized, nil
+	}
+	if !h.enforceAuthz {
+		return ctx, gateExempt, nil
+	}
+	action, resource := stdioActionResource(req)
+	principal := anonymousMCPPrincipal()
+	if err := h.server.config.Authorizer.Authorize(ctx, principal, action, resource); err != nil {
+		return ctx, gateNone, forbidden
+	}
+	return context.WithValue(ctx, principalContextKey, principal), gateAuthorized, nil
 }
 
 // anonymousMCPPrincipal returns the anonymous principal used for stdio authz.
@@ -239,8 +263,9 @@ func (h *RPCHandler) handleToolsList(ctx context.Context) (any, error) {
 	}, nil
 }
 
-// handleToolsCall handles the tools/call request
-func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessage) (any, error) {
+// handleToolsCall handles the tools/call request, about which the gate of the
+// transport decided as passed says.
+func (h *RPCHandler) handleToolsCall(ctx context.Context, passed gate, params *json.RawMessage) (any, error) {
 	if params == nil {
 		return nil, &jsonrpc2.Error{
 			Code:    ErrCodeInvalidParams,
@@ -260,7 +285,7 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 		}
 	}
 
-	result, err := h.server.CallTool(ctx, callParams.Name, callParams.Arguments)
+	result, err := h.server.callTool(ctx, passed, callParams.Name, callParams.Arguments)
 	if err != nil {
 		// Map backend errors through the shared taxonomy so not-found and
 		// permission errors surface with their proper JSON-RPC codes.
@@ -364,19 +389,36 @@ func (h *RPCHandler) handleResourcesRead(ctx context.Context, params *json.RawMe
 // HTTPHandler provides HTTP transport for JSON-RPC
 type HTTPHandler struct {
 	handler *RPCHandler
+	gated   http.Handler // serveRPC behind the server's authentication and authorization
 }
 
-// NewHTTPHandler creates a new HTTP handler
+// NewHTTPHandler creates the JSON-RPC handler of the HTTP transport. It applies
+// the server's Authenticator and Authorizer to every request itself, so it can be
+// mounted on any mux as it is; Server.Start mounts the same handler. A request
+// that fails is answered 401 or 403.
 func NewHTTPHandler(server *Server) *HTTPHandler {
-	return &HTTPHandler{
-		handler: NewRPCHandler(server),
+	h := &HTTPHandler{
+		handler: &RPCHandler{server: server, transport: ModeHTTP},
 	}
+	h.gated = server.authenticationMiddleware(http.HandlerFunc(h.serveRPC))
+	return h
 }
 
 // ServeHTTP implements http.Handler
 func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.gated.ServeHTTP(w, r)
+}
+
+// Outcomes of an HTTP request, as recorded in the request metrics.
+const (
+	outcomeOK    = "ok"
+	outcomeError = "error"
+)
+
+// serveRPC answers a request that passed authenticationMiddleware.
+func (h *HTTPHandler) serveRPC(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	outcome := "error"
+	outcome := outcomeError
 	defer func() {
 		if rec := recover(); rec != nil {
 			slog.ErrorContext(r.Context(), "[MCP HTTP] Panic recovered", slog.Any("panic", rec))
@@ -432,7 +474,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		resp.Result = result
-		outcome = "ok"
+		outcome = outcomeOK
 	}
 
 	w.Header().Set("Content-Type", "application/json")

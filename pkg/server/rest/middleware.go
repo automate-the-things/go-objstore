@@ -14,8 +14,10 @@
 package rest
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,12 +26,19 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/putauth"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
 // MetricsMiddleware records each request into the shared metrics registry,
 // labeled by the "rest" transport and the response status code. The /metrics
 // endpoint itself is not recorded so scrapes do not inflate the counters.
+// Log field keys shared by the request logging helpers.
+const (
+	logKeyPath   = "path"
+	logKeyMethod = "method"
+)
+
 func MetricsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.URL.Path == "/metrics" {
@@ -45,6 +54,62 @@ func MetricsMiddleware() gin.HandlerFunc {
 // principalContextKey is the gin context key under which the authenticated
 // principal is stored by AuthenticationMiddleware.
 const principalContextKey = "principal"
+
+// authzGrantsKey is the request context key of the []authzGrant of a request.
+// Its type is private, so no other package can read or replace the value.
+type authzGrantsKey struct{}
+
+// authzCountKey is the gin context key of the number of grants the middlewares
+// made. It tells a request whose grants were lost from one that never needed any.
+type authzCountKey struct{}
+
+// authzGrant records that an AuthorizationMiddleware let principal pass by
+// authorizer.
+type authzGrant struct {
+	authorizer adapters.Authorizer
+	principal  *adapters.Principal
+}
+
+// addAuthzGrant adds a grant to those of the middlewares that ran before.
+func addAuthzGrant(c *gin.Context, authorizer adapters.Authorizer, principal *adapters.Principal) {
+	ctx := c.Request.Context()
+	grants, _ := ctx.Value(authzGrantsKey{}).([]authzGrant)
+	grants = append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal})
+	c.Request = c.Request.WithContext(context.WithValue(ctx, authzGrantsKey{}, grants))
+	c.Set(authzCountKey{}, c.GetInt(authzCountKey{})+1)
+}
+
+// authzGrants returns the grants of the request. It is false when they are not
+// those the middlewares made: a later middleware gave the request another
+// context, or the gin context was reset.
+func authzGrants(c *gin.Context) ([]authzGrant, bool) {
+	value := c.Request.Context().Value(authzGrantsKey{})
+	count, counted := c.Get(authzCountKey{})
+	if value == nil && !counted {
+		return nil, true // no AuthorizationMiddleware is installed
+	}
+	grants, ok := value.([]authzGrant)
+	return grants, ok && count == len(grants)
+}
+
+// mayOverwrite reports whether a put or a metadata update may change the object
+// of key. Every authorizer that let the request pass must allow it, for the
+// principal it authorized: an application can install AuthorizationMiddleware
+// more than once, each with a policy of its own. A request that passed the
+// middleware and lost its grants may not overwrite. On a router without that
+// middleware every request may.
+func mayOverwrite(c *gin.Context, key string) bool {
+	grants, ok := authzGrants(c)
+	if !ok {
+		return false
+	}
+	for _, g := range grants {
+		if !putauth.MayOverwrite(c.Request.Context(), g.authorizer, g.principal, key) {
+			return false
+		}
+	}
+	return true
+}
 
 // CORSMiddleware handles Cross-Origin Resource Sharing.
 //
@@ -126,8 +191,8 @@ func LoggingMiddleware(logger adapters.Logger) gin.HandlerFunc {
 
 		// Use the logger adapter
 		fields := []adapters.Field{
-			{Key: "method", Value: method},
-			{Key: "path", Value: path},
+			{Key: logKeyMethod, Value: method},
+			{Key: logKeyPath, Value: path},
 			{Key: "status", Value: statusCode},
 			{Key: "latency", Value: latency.String()},
 			{Key: "client_ip", Value: clientIP},
@@ -200,8 +265,8 @@ func AuthenticationMiddleware(authenticator adapters.Authenticator, logger adapt
 		if err != nil {
 			logger.Warn(c.Request.Context(), "Authentication failed",
 				adapters.Field{Key: "error", Value: err.Error()},
-				adapters.Field{Key: "path", Value: c.Request.URL.Path},
-				adapters.Field{Key: "method", Value: c.Request.Method},
+				adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
+				adapters.Field{Key: logKeyMethod, Value: c.Request.Method},
 			)
 
 			// Audit log authentication failure
@@ -254,8 +319,8 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 		if !ok {
 			// No matched route, or a route with no action: refuse.
 			logger.Warn(c.Request.Context(), "Authorization denied: no action for route",
-				adapters.Field{Key: "path", Value: c.Request.URL.Path},
-				adapters.Field{Key: "method", Value: c.Request.Method},
+				adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
+				adapters.Field{Key: logKeyMethod, Value: c.Request.Method},
 				adapters.Field{Key: "principal_id", Value: principal.ID},
 			)
 			RespondWithError(c, http.StatusForbidden, "Forbidden")
@@ -266,8 +331,8 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 		if err := authorizer.Authorize(c.Request.Context(), principal, action, resource); err != nil {
 			logger.Warn(c.Request.Context(), "Authorization denied",
 				adapters.Field{Key: "error", Value: err.Error()},
-				adapters.Field{Key: "path", Value: c.Request.URL.Path},
-				adapters.Field{Key: "method", Value: c.Request.Method},
+				adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
+				adapters.Field{Key: logKeyMethod, Value: c.Request.Method},
 				adapters.Field{Key: "action", Value: action},
 				adapters.Field{Key: "resource", Value: resource},
 				adapters.Field{Key: "principal_id", Value: principal.ID},
@@ -284,6 +349,7 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 			return
 		}
 
+		addAuthzGrant(c, authorizer, principal)
 		c.Next()
 	}
 }
@@ -325,10 +391,17 @@ func deriveActionResource(c *gin.Context) (action, resource string, ok bool) {
 	}
 	switch rule.resource {
 	case resourceFromKey:
-		return rule.action, strings.TrimPrefix(c.Param("key"), "/"), true
+		return rule.action, objectKey(c), true
 	default:
 		return rule.action, rule.resource, true
 	}
+}
+
+// objectKey returns the object key of a request: the "key" route parameter
+// without its leading separators. The authorizer and the object handlers both
+// take the key from here, so they always see the same one.
+func objectKey(c *gin.Context) string {
+	return strings.TrimLeft(c.Param(keyField), "/")
 }
 
 // apiV1Prefix is the prefix of the versioned route set; the unprefixed twins

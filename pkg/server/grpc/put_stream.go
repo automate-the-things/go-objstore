@@ -21,7 +21,6 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
-	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -108,11 +107,7 @@ func (s *Server) PutStream(stream objstorepb.ObjectStore_PutStreamServer) error 
 		}
 	}()
 
-	if metadata != nil {
-		err = objstore.PutWithMetadata(ctx, s.keyRef(key), pr, metadata)
-	} else {
-		err = objstore.PutWithContext(ctx, s.keyRef(key), pr)
-	}
+	err = s.storeObject(ctx, key, pr, metadata)
 	// Unblock the receive loop if the backend returned before reading to EOF.
 	_ = pr.CloseWithError(errPutStreamAborted)
 

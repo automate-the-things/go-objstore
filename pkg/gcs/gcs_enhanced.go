@@ -32,19 +32,16 @@ func (g *GCS) PutWithContext(ctx context.Context, key string, data io.Reader) er
 	return g.PutWithMetadata(ctx, key, data, nil)
 }
 
-// PutWithMetadata stores an object with associated metadata.
+// PutWithMetadata stores an object with associated metadata. A put that fails
+// leaves the object that was there as it was.
 func (g *GCS) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(ctx)
-	if _, err := io.Copy(w, data); err != nil {
-		// Close to release the GCS write stream; ignore close error.
-		_ = w.Close()
+	return g.writeObject(ctx, key, func(w io.Writer) error {
+		_, err := io.Copy(w, data)
 		return err
-	}
-	// Close finalizes the GCS upload; capture its error.
-	return w.Close()
+	})
 }
 
 // GetWithContext retrieves an object from the backend with context support.

@@ -16,15 +16,18 @@ package local
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
 	"github.com/jeremyhahn/go-objstore/internal/uploadtest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -599,6 +602,57 @@ func TestLocal_CompleteNeedsEncrypterForEncryptedParts(t *testing.T) {
 	}
 	if ok, _ := l.Exists(ctx, "k"); ok {
 		t.Error("a failed complete left an object")
+	}
+}
+
+// recordUpload writes an upload record with key by hand, in any spelling, and
+// stages one part with the content body.
+func recordUpload(t *testing.T, l *Local, dir, key, body string) (id string, parts []common.CompletedPart) {
+	t.Helper()
+	ctx := context.Background()
+	id, err := l.InitiateMultipartUpload(ctx, "placeholder", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := l.UploadPart(ctx, "placeholder", id, 1, strings.NewReader(body), int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"key": key, "metadata": textMeta("text/a"), "initiated": l.clock()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, stagingDir, id, uploadFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return id, []common.CompletedPart{{PartNumber: 1, ETag: info.ETag}}
+}
+
+// TestLocal_RecordWithUncleanedKeyRefused: a part and a complete need a key in
+// cleaned form, also when the record of the upload has the same spelling. The
+// abort takes it, so that the cleanup of old uploads can remove the record.
+func TestLocal_RecordWithUncleanedKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range []string{"./dir/key", "dir/./key", "dir//key", "dir/key/"} {
+		t.Run(key, func(t *testing.T) {
+			l, _, dir := newClockedLocal(t, nil)
+			id, parts := recordUpload(t, l, dir, key, "body")
+			before := treeOf(t, dir)
+
+			_, err := l.UploadPart(ctx, key, id, 2, conditionaltest.UnreadReader(t), 5)
+			requireRefusedKey(t, err)
+			requireRefusedKey(t, l.CompleteMultipartUpload(ctx, key, id, parts))
+			if after := treeOf(t, dir); !maps.Equal(before, after) {
+				t.Errorf("the refused calls changed the store: %v, want %v", after, before)
+			}
+
+			if err := l.AbortMultipartUpload(ctx, key, id); err != nil {
+				t.Errorf("AbortMultipartUpload: %v", err)
+			}
+			if ups, err := l.ListMultipartUploads(ctx, ""); err != nil || len(ups) != 0 {
+				t.Errorf("uploads after the abort = %v, %v", ups, err)
+			}
+		})
 	}
 }
 

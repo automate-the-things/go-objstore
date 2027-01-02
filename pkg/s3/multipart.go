@@ -165,7 +165,11 @@ func noContentMD5(r *request.Request) {
 // streamed with an unsigned payload.
 func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []request.Option, error) {
 	if rs, ok := data.(io.ReadSeeker); ok {
-		if start, end, ok := seekExtent(rs); ok {
+		start, end, ok, err := seekExtent(rs)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if ok {
 			// The signer only reads as many bytes as the request declares, so a
 			// reader of another length is caught here, before anything is sent.
 			if end-start != size {
@@ -180,18 +184,22 @@ func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []request.Op
 }
 
 // seekExtent reports the current offset of rs and the offset of its end, and
-// leaves rs where it was. It is false for a reader that implements io.Seeker
-// but cannot seek (os.Stdin, a pipe).
-func seekExtent(rs io.ReadSeeker) (start, end int64, ok bool) {
-	start, err := rs.Seek(0, io.SeekCurrent)
+// leaves rs where it was. ok is false for a reader that implements io.Seeker
+// but cannot seek (os.Stdin, a pipe). An error means that rs did not return to
+// its offset: what it reads next is not the body, so it must not be sent.
+func seekExtent(rs io.ReadSeeker) (start, end int64, ok bool, err error) {
+	start, err = rs.Seek(0, io.SeekCurrent)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, nil
 	}
-	end, err = rs.Seek(0, io.SeekEnd)
-	if _, backErr := rs.Seek(start, io.SeekStart); err != nil || backErr != nil {
-		return 0, 0, false
+	end, endErr := rs.Seek(0, io.SeekEnd)
+	if _, err := rs.Seek(start, io.SeekStart); err != nil {
+		return 0, 0, false, fmt.Errorf("s3: seek back to the start of the body: %w", err)
 	}
-	return start, end, true
+	if endErr != nil {
+		return 0, 0, false, nil
+	}
+	return start, end, true, nil
 }
 
 // uploadError maps the service errors of a call on an upload.

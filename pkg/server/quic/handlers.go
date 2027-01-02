@@ -31,6 +31,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/putauth"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
@@ -97,12 +99,24 @@ func NewHandler(backend string, maxRequestBodySize int64, readTimeout, writeTime
 	}, nil
 }
 
-// keyRef builds a key reference with optional backend prefix.
-func (h *Handler) keyRef(key string) string {
-	if h.backend == "" {
-		return key
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (h *Handler) keyRef(key string) (string, error) {
+	return keyref.Ref(h.backend, key)
+}
+
+// objectKey returns the key that a request names with raw, the decoded text
+// after the route prefix. It checks the key as the client sent it and then
+// cleans it: the other order would turn a refused key such as "old:name/../item"
+// into an accepted one.
+func (h *Handler) objectKey(raw string) (string, error) {
+	if _, err := h.keyRef(raw); err != nil {
+		return "", err
 	}
-	return h.backend + ":" + key
+	if err := common.ValidateKey(raw); err != nil {
+		return "", err
+	}
+	return path.Clean(raw), nil
 }
 
 // setCORSHeaders applies CORS response headers based on the handler's allowed
@@ -216,7 +230,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	// Authorize the request after successful authentication.
-	action, resource := deriveActionResource(r)
+	action, resource, err := h.deriveActionResource(r)
+	if err != nil {
+		reqLogger.Warn(ctx, "QUIC request with an invalid key refused",
+			adapters.Field{Key: fieldError, Value: err.Error()},
+			adapters.Field{Key: fieldPath, Value: r.URL.Path},
+			adapters.Field{Key: fieldMethod, Value: r.Method},
+		)
+		writeBackendError(ctx, w, err)
+		return
+	}
 	if err := h.authorizer.Authorize(ctx, principal, action, resource); err != nil {
 		reqLogger.Warn(ctx, "QUIC authorization denied",
 			adapters.Field{Key: fieldError, Value: err.Error()},
@@ -230,14 +253,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// rw (declared at the top of ServeHTTP) wraps w and captures the status
 	// code for logging and metrics.
 
-	// Route based on path
+	// Route based on path. The object and metadata routes use the key that was
+	// authorized.
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/metadata/"):
-		h.handleGetMetadata(rw, r)
+		h.handleGetMetadata(rw, r, resource)
 	case strings.HasPrefix(r.URL.Path, "/exists/"):
 		h.handleExistsHead(rw, r)
 	case strings.HasPrefix(r.URL.Path, "/objects/"):
-		h.handleObject(rw, r)
+		h.handleObject(rw, r, resource)
 	case r.URL.Path == "/objects":
 		h.handleList(rw, r)
 	case r.URL.Path == "/archive":
@@ -325,18 +349,9 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleObject handles requests for individual objects.
-func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
-	// Extract key from path
-	key := strings.TrimPrefix(r.URL.Path, "/objects/")
-	if key == "" {
-		http.Error(w, "invalid key", http.StatusBadRequest)
-		return
-	}
-
-	// Decode URL-encoded key
-	key = path.Clean(key)
-
+// handleObject handles requests for individual objects. key comes from
+// objectKey.
+func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, key string) {
 	// Check for exists query parameter
 	if r.Method == http.MethodGet && r.URL.Query().Get("exists") != "" {
 		h.handleExists(w, r, key)
@@ -363,10 +378,42 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// mayOverwrite reports whether the principal of the request may change the object
+// of key with a put or a metadata update.
+func (h *Handler) mayOverwrite(ctx context.Context, key string) bool {
+	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
+	return putauth.MayOverwrite(ctx, h.authorizer, principal, key)
+}
+
+// storeObject makes the storage call of a put to key, whose facade reference is
+// ref and whose principal the gate allowed to write. A principal that may
+// overwrite gets the plain put. Any other gets the create-only put (#238): the
+// backend decides whether the key is free, and refuses if it cannot decide that
+// atomically.
+func (h *Handler) storeObject(ctx context.Context, key, ref string, data io.Reader, metadata *common.Metadata) error {
+	if h.mayOverwrite(ctx, key) {
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
+	}
+	err := objstore.PutIfAbsent(ctx, ref, data, metadata)
+	if errors.Is(err, common.ErrNotSupported) {
+		h.logger.Warn(ctx, "QUIC put without the overwrite permission refused",
+			adapters.Field{Key: fieldError, Value: err.Error()},
+			adapters.Field{Key: fieldKey, Value: key},
+		)
+	}
+	return err
+}
+
 // handlePut handles PUT requests to store objects.
 func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
+
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
 
 	// Check content length
 	if r.ContentLength > h.maxRequestBodySize {
@@ -374,8 +421,9 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 		return
 	}
 
-	// Limit request body size
-	limitedReader := io.LimitReader(r.Body, h.maxRequestBodySize)
+	// Bound a body of unknown length. Past the limit the reader fails, so the
+	// backend stores nothing; an EOF there would store a prefix.
+	limitedReader := http.MaxBytesReader(w, r.Body, h.maxRequestBodySize)
 
 	// Extract metadata from headers
 	metadata := &common.Metadata{
@@ -393,8 +441,12 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 	}
 
 	// Store the object using facade
-	err := objstore.PutWithMetadata(ctx, h.keyRef(key), limitedReader, metadata)
-	if err != nil {
+	if err := h.storeObject(ctx, key, ref, limitedReader, metadata); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		writeBackendError(ctx, w, err)
 		return
 	}
@@ -414,8 +466,14 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, key string) 
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Get object metadata first using facade
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	info, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -426,7 +484,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, key string) 
 	}
 
 	// Get object data using facade
-	reader, err := objstore.GetWithContext(ctx, h.keyRef(key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -467,8 +525,14 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request, key strin
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Delete the object using facade
-	err := objstore.DeleteWithContext(ctx, h.keyRef(key))
+	err = objstore.DeleteWithContext(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -482,8 +546,14 @@ func (h *Handler) handleHead(w http.ResponseWriter, r *http.Request, key string)
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Get object metadata using facade
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	info, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -543,7 +613,13 @@ func (h *Handler) handleExistsHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	exists, err := objstore.Exists(r.Context(), h.keyRef(key))
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(r.Context(), w, err)
+		return
+	}
+
+	exists, err := objstore.Exists(r.Context(), ref)
 	if err != nil {
 		writeBackendError(r.Context(), w, err)
 		return
@@ -558,16 +634,15 @@ func (h *Handler) handleExistsHead(w http.ResponseWriter, r *http.Request) {
 
 // handleGetMetadata handles GET /metadata/<key> requests, returning object
 // metadata as a JSON body. This mirrors the REST GET /metadata/*key route,
-// keeping the existing HEAD /objects/<key> behavior unchanged.
-func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request) {
+// keeping the existing HEAD /objects/<key> behavior unchanged. key comes from
+// objectKey.
+func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	key := strings.TrimPrefix(r.URL.Path, "/metadata/")
-	key = path.Clean(key)
-	if key == "" || key == "." {
+	if key == "." {
 		http.Error(w, "key is required", http.StatusBadRequest)
 		return
 	}
@@ -575,7 +650,13 @@ func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
+	info, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -623,6 +704,11 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 		ContinueFrom: query.Get("continue"),
 	}
 
+	if _, err := h.keyRef(options.Prefix); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Parse max results
 	if maxStr := query.Get("max"); maxStr != "" {
 		var maxResults int
@@ -665,8 +751,14 @@ func (h *Handler) handleExists(w http.ResponseWriter, r *http.Request, key strin
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Check existence using facade
-	exists, err := objstore.Exists(ctx, h.keyRef(key))
+	exists, err := objstore.Exists(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -681,10 +773,27 @@ func (h *Handler) handleExists(w http.ResponseWriter, r *http.Request, key strin
 	}
 }
 
-// handleUpdateMetadata handles PATCH requests to update object metadata.
+// handleUpdateMetadata handles PATCH requests to update object metadata. The gate
+// asked for the write permission. The update changes an existing object and has
+// no create-only form, so it needs the overwrite permission too. A refusal comes
+// before any storage call: it does not tell whether the key has an object.
 func (h *Handler) handleUpdateMetadata(w http.ResponseWriter, r *http.Request, key string) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
+
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
+	if !h.mayOverwrite(ctx, key) {
+		h.logger.Warn(ctx, "QUIC metadata update without the overwrite permission refused",
+			adapters.Field{Key: fieldKey, Value: key},
+		)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 
 	// Parse request body
 	var req struct {
@@ -706,7 +815,7 @@ func (h *Handler) handleUpdateMetadata(w http.ResponseWriter, r *http.Request, k
 	}
 
 	// Update metadata using facade
-	err := objstore.UpdateMetadata(ctx, h.keyRef(key), metadata)
+	err = objstore.UpdateMetadata(ctx, ref, metadata)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -749,6 +858,12 @@ func (h *Handler) handleArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ref, err := h.keyRef(req.Key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	if req.DestinationType == "" {
 		http.Error(w, "destination_type is required", http.StatusBadRequest)
 		return
@@ -762,7 +877,7 @@ func (h *Handler) handleArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Archive the object using facade
-	err = objstore.Archive(h.keyRef(req.Key), archiver)
+	err = objstore.Archive(ref, archiver)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -1015,10 +1130,15 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
+			ref, err := h.keyRef(obj.Key)
+			if err != nil {
+				continue
+			}
+
 			// Apply action using facade
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					h.logger.Error(ctx, "Failed to delete object during policy application",
 						adapters.Field{Key: fieldKey, Value: obj.Key},
 						adapters.Field{Key: fieldError, Value: err.Error()},
@@ -1028,7 +1148,7 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						h.logger.Error(ctx, "Failed to archive object during policy application",
 							adapters.Field{Key: fieldKey, Value: obj.Key},
 							adapters.Field{Key: fieldError, Value: err.Error()},
@@ -1054,41 +1174,48 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 
 // deriveActionResource maps an HTTP/3 request to a (action, resource) pair using
 // the route taxonomy. Object operations use the object key as the resource;
-// management operations use the resource category constants.
-func deriveActionResource(r *http.Request) (action, resource string) {
+// management operations use the resource category constants. The error is that
+// of objectKey for a key the server does not take.
+func (h *Handler) deriveActionResource(r *http.Request) (action, resource string, err error) {
 	urlPath := r.URL.Path
 	method := r.Method
 
 	switch {
 	case strings.HasPrefix(urlPath, "/metadata/"):
-		key := path.Clean(strings.TrimPrefix(urlPath, "/metadata/"))
-		return adapters.ActionRead, key
+		key, err := h.objectKey(strings.TrimPrefix(urlPath, "/metadata/"))
+		if err != nil {
+			return "", "", err
+		}
+		return adapters.ActionRead, key, nil
 	case strings.HasPrefix(urlPath, "/replication"):
-		return adapters.ActionAdmin, adapters.ResourceReplication
+		return adapters.ActionAdmin, adapters.ResourceReplication, nil
 	case strings.HasPrefix(urlPath, "/policies"):
-		return adapters.ActionAdmin, adapters.ResourcePolicy
+		return adapters.ActionAdmin, adapters.ResourcePolicy, nil
 	case urlPath == "/archive":
-		return adapters.ActionAdmin, adapters.ResourcePolicy
+		return adapters.ActionAdmin, adapters.ResourcePolicy, nil
 	case urlPath == "/objects":
-		return adapters.ActionList, ""
+		return adapters.ActionList, "", nil
 	case strings.HasPrefix(urlPath, "/objects/"):
-		key := path.Clean(strings.TrimPrefix(urlPath, "/objects/"))
+		key, err := h.objectKey(strings.TrimPrefix(urlPath, "/objects/"))
+		if err != nil {
+			return "", "", err
+		}
 		// exists check is a GET with the exists query parameter.
 		if method == http.MethodGet && r.URL.Query().Get("exists") != "" {
-			return adapters.ActionRead, key
+			return adapters.ActionRead, key, nil
 		}
 		switch method {
 		case http.MethodPut:
-			return adapters.ActionWrite, key
+			return adapters.ActionWrite, key, nil
 		case http.MethodPatch:
-			return adapters.ActionWrite, key
+			return adapters.ActionWrite, key, nil
 		case http.MethodDelete:
-			return adapters.ActionDelete, key
+			return adapters.ActionDelete, key, nil
 		default:
-			return adapters.ActionRead, key
+			return adapters.ActionRead, key, nil
 		}
 	default:
-		return adapters.ActionRead, urlPath
+		return adapters.ActionRead, urlPath, nil
 	}
 }
 

@@ -21,7 +21,12 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
-// SetupRoutes configures all routes for the REST API
+// SetupRoutes configures all routes for the REST API.
+//
+// It installs no authorization. When no AuthorizationMiddleware ran before the
+// handlers, a plain put replaces an existing object. To make a put without the
+// overwrite permission an atomic create, install that middleware on the router
+// before the call.
 func SetupRoutes(router *gin.Engine, handler *Handler) {
 	// Health check endpoint (no auth required)
 	router.GET("/health", handler.HealthCheck)

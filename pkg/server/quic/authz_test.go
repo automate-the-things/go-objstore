@@ -16,13 +16,18 @@ package quic
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -118,4 +123,116 @@ func TestQUICAuthorizationEnforced(t *testing.T) {
 			t.Errorf("health must remain public, got 403")
 		}
 	})
+}
+
+// TestQUICPut_WriteOnly: only a caller with write and overwrite can
+// replace an object.
+func TestQUICPut_WriteOnly(t *testing.T) {
+	want := servertest.Answers{Taken: "409", Unsupported: "501", Forbidden: "403"}
+	servertest.Run(t, want, func(t *testing.T, _ common.Storage, authz adapters.Authorizer) servertest.Put {
+		put := newQUICPut(t, "", authz)
+		return func(key, body string) string { return put(key, strings.NewReader(body)) }
+	})
+}
+
+// newQUICPut returns the put of a handler that serves the named backend (empty =
+// the facade's default) to a caller with servertest.Role.
+func newQUICPut(t *testing.T, backend string, authz adapters.Authorizer) func(key string, body io.Reader) string {
+	t.Helper()
+	handler, err := NewHandler(backend, 1024*1024, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(), readerAuthenticator{}, authz, nil)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	return func(key string, body io.Reader) string {
+		req := httptest.NewRequest(http.MethodPut, "/objects/"+key, body)
+		req.Header.Set("Content-Type", servertest.ContentType)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code == http.StatusCreated {
+			return servertest.Stored
+		}
+		return strconv.Itoa(w.Code)
+	}
+}
+
+// TestQUICPut_WriteOnly_UnsupportedBackendLeavesBodyUnread: the refusal does
+// not wait for the upload.
+func TestQUICPut_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": servertest.Plain(store)})
+	put := newQUICPut(t, "", servertest.Authorizer(adapters.ActionWrite))
+	if got := put("key", conditionaltest.UnreadReader(t)); got != "501" {
+		t.Errorf("answer = %q, want 501", got)
+	}
+	conditionaltest.RequireAbsent(t, store, "key")
+}
+
+// seededStore returns the facade's default backend with an object at "old".
+func seededStore(t *testing.T) common.Storage {
+	t.Helper()
+	store := servertest.NewLocal(t, t.TempDir())
+	if err := store.PutWithMetadata(context.Background(), "old", strings.NewReader("original"),
+		&common.Metadata{ContentType: "text/original"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	return store
+}
+
+// newMetadataUpdate returns a function that updates the metadata of a key through
+// a handler with authz, and gives back the status and the body of a refusal.
+func newMetadataUpdate(t *testing.T, authz adapters.Authorizer) func(key string) string {
+	t.Helper()
+	handler, err := NewHandler("", 1024*1024, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(), readerAuthenticator{}, authz, nil)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	return func(key string) string {
+		body := strings.NewReader(`{"content_type":"` + servertest.ContentType + `"}`)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/objects/"+key, body))
+		if w.Code == http.StatusOK {
+			return servertest.Stored
+		}
+		return strconv.Itoa(w.Code) + " " + strings.TrimSpace(w.Body.String())
+	}
+}
+
+// updateForbidden is the answer of the gate to a refused request.
+const updateForbidden = "403 forbidden"
+
+// TestUpdateMetadata_WriteOnlyRefused: a caller without overwrite cannot change
+// the metadata of an object, and the answer does not tell whether the key has one.
+func TestUpdateMetadata_WriteOnlyRefused(t *testing.T) {
+	store := seededStore(t)
+	update := newMetadataUpdate(t, servertest.Authorizer(adapters.ActionWrite))
+	for _, key := range []string{"old", "absent"} {
+		if got := update(key); got != updateForbidden {
+			t.Errorf("update of %q = %q, want %q", key, got, updateForbidden)
+		}
+	}
+	conditionaltest.RequireObject(t, store, "old", "original", "text/original")
+	conditionaltest.RequireAbsent(t, store, "absent")
+}
+
+// TestUpdateMetadata_WithOverwrite: write and overwrite together change the
+// metadata, overwrite alone does not.
+func TestUpdateMetadata_WithOverwrite(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		actions             []string
+		answer, contentType string
+	}{
+		{"write and overwrite", []string{adapters.ActionWrite, adapters.ActionOverwrite}, servertest.Stored, servertest.ContentType},
+		{"overwrite alone", []string{adapters.ActionOverwrite}, updateForbidden, "text/original"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := seededStore(t)
+			update := newMetadataUpdate(t, servertest.Authorizer(tt.actions...))
+			if got := update("old"); got != tt.answer {
+				t.Errorf("update = %q, want %q", got, tt.answer)
+			}
+			conditionaltest.RequireObject(t, store, "old", "original", tt.contentType)
+		})
+	}
 }

@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - server: an `auth` section turns on mutual TLS (client certificates verified against `auth.client_ca`) and role-based access control on gRPC, REST, QUIC, MCP HTTP, MCP stdio and the Unix socket; identities are the certificate common name or `uid:N` of the local user; invalid or incomplete settings refuse to start; without `auth` behaviour is unchanged and each listener logs a warning; `rest.tls_cert`/`rest.tls_key` and `mcp.tls_cert`/`mcp.tls_key` serve TLS. See `docs/configuration/auth.md` (#216)
+- server: an `overwrite` action: a put to an existing key needs `overwrite` as well as `write`; a role with `write` alone can create objects but not replace them; `*` includes it (#238)
 
 ### Changed
 
@@ -27,6 +28,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - encryption: `Put` and `PutWithContext` on the encrypted storage now record `encryption_key_id` (and `encryption_algorithm`) like `PutWithMetadata`, so an object still decrypts after the default key changes; `PutWithMetadata` accepts nil metadata. `UpdateMetadata` keeps the stored `encryption_*` entries, so a metadata update no longer drops the key id; caller-supplied `encryption_*` entries are ignored. Objects stored earlier without `encryption_key_id` still decrypt with the default key only (#226)
 - **Upgrade:** encryption: objects written by `Put` or `PutWithContext` before this release carry no `encryption_key_id`; if the default key was already rotated, set the old key as the default again to read or rewrite them (#226)
 - server: with `auth` set, any authenticated identity may call the objstore gRPC `Health` RPC whatever its roles; it needed `admin` before. A call with no principal is still refused, and any other unknown gRPC method still needs `admin`. The standard health and reflection services skip authorization by exact service prefix instead of a substring match (#239)
+- memory: a put whose context ends while the body is read stops reading, stores nothing and returns the error of the context (#238)
+- encryption: the storage of `common.NewEncryptedStorage` is a `common.ConditionalPutter` only when the storage it wraps is one, also with several wrappers; a create that cannot be served is refused before the body is read or encrypted (#238)
+- **Upgrade:** QUIC: the object and metadata routes check a key as the client sent it, before it is cleaned, so `old:name/../item`, `dir/../item` and `a//b` are refused with 400; before, they were served as `item` and `a/b` (#238)
+- REST: a handler from `rest.NewHandler`, mounted without `NewServer`, logs the warning about a put that is refused because the backend has no atomic create; it had no logger (#238)
+- encryption: an encrypted storage around another one records its key ID and algorithm in fields of its own (`encryption_key_id_2`, `encryption_algorithm_2`, and so on outwards); both layers wrote `encryption_key_id`, so the outer ID was lost and an object with two different key IDs could not be read back. Objects with one layer do not change, and older objects with one key ID in both layers stay readable (#238)
+- REST: a `rest.Handler` made without `rest.NewHandler` answers a put with 501 when its backend has no atomic create and the caller may not overwrite; it panicked because it had no logger (#238)
+- facade: `objstore.PutIfAbsent` names the backend that got the create in its `ErrNotSupported` message; it panicked when `objstore.Reset` ran during the create (#238)
+- local: a create whose context ends before the object is published returns the error of the context, publishes nothing and leaves no temporary file (#238)
 
 ### Security
 
