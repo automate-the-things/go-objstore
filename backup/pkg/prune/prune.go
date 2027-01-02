@@ -18,10 +18,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
+	"github.com/jeremyhahn/go-objstore/pkg/keyseam"
 )
 
 // DefaultGrace is the grace period when Options.Grace is zero.

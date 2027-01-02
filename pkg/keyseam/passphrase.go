@@ -11,8 +11,8 @@ import (
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
-	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
-	"github.com/jeremyhahn/go-objstore/backup/internal/gcm"
+	"github.com/jeremyhahn/go-objstore/internal/conv"
+	"github.com/jeremyhahn/go-objstore/internal/gcm"
 )
 
 const (

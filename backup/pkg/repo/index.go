@@ -6,8 +6,8 @@ import (
 	"encoding/binary"
 	"slices"
 
-	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
+	"github.com/jeremyhahn/go-objstore/internal/conv"
 )
 
 // An index object maps chunk IDs to where they are stored. Each backup run
