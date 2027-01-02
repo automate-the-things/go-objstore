@@ -1733,7 +1733,10 @@ type copyFilesKey struct{}
 
 // copyFilesOf returns what ctx carries, or nil, which keeps nothing.
 func copyFilesOf(ctx context.Context) *copyFiles {
-	files, _ := ctx.Value(copyFilesKey{}).(*copyFiles)
+	files, ok := ctx.Value(copyFilesKey{}).(*copyFiles)
+	if !ok {
+		return nil
+	}
 	return files
 }
 
