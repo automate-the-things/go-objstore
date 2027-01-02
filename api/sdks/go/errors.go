@@ -66,6 +66,10 @@ var (
 	// state its rule in full: the new rule would match more objects.
 	ErrProviderOnlyPolicy = fmt.Errorf("%w: only the storage provider can apply this lifecycle policy", ErrInvalidArgument)
 
+	// ErrInvalidKeepNewest is returned by AddPolicy for a policy with a negative
+	// number of backup sets to keep.
+	ErrInvalidKeepNewest = fmt.Errorf("%w: the keep-newest count of a lifecycle policy cannot be negative", ErrInvalidArgument)
+
 	// ErrUnauthenticated is returned when the request lacks valid credentials
 	// (HTTP 401, gRPC Unauthenticated, JSON-RPC -32002).
 	ErrUnauthenticated = errors.New("unauthenticated")
