@@ -15,6 +15,8 @@ package main
 
 import (
 	"net"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/cmd/internal/servertest"
@@ -26,7 +28,7 @@ func TestMain(m *testing.M) { servertest.Main(m, main) }
 // stopped and before it ends.
 func TestStop(t *testing.T) {
 	addr := servertest.FreeAddr(t)
-	p := servertest.Start(t, addr, "-mode", "http", "-addr", addr)
+	p := servertest.Start(t, exec.Command(os.Args[0], "-mode", "http", "-addr", addr), addr)
 	servertest.WaitOpen(t, addr)
 	p.Terminate()
 	p.CheckStopped(0)
@@ -35,7 +37,7 @@ func TestStop(t *testing.T) {
 // TestStop_Stdio checks that the command also stops while the client keeps
 // stdin open.
 func TestStop_Stdio(t *testing.T) {
-	p := servertest.Start(t, "", "-mode", "stdio")
+	p := servertest.Start(t, exec.Command(os.Args[0], "-mode", "stdio"), "")
 	p.WaitFor("Starting MCP server")
 	p.Terminate()
 	p.CheckStopped(0)
@@ -50,6 +52,6 @@ func TestStop_AddressInUse(t *testing.T) {
 	}
 	defer func() { _ = listener.Close() }()
 
-	p := servertest.Start(t, "", "-mode", "http", "-addr", listener.Addr().String())
+	p := servertest.Start(t, exec.Command(os.Args[0], "-mode", "http", "-addr", listener.Addr().String()), "")
 	p.CheckStopped(1)
 }

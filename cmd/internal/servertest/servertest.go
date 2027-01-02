@@ -13,7 +13,7 @@
 
 // Package servertest runs a server command as a process of its own and checks
 // how it stops. The process is the test binary of the command, so no build step
-// is needed: TestMain calls Main, and a test calls Start.
+// is needed: TestMain calls Main, and a test hands Start the exec.Cmd to run.
 package servertest
 
 import (
@@ -93,17 +93,18 @@ type Process struct {
 	seen  []string
 }
 
-// Start runs the command with args and a store in a new directory. addr is the
-// TCP address its transport listens on, or empty when it has none. Its stdin
-// stays open until the process has ended.
-func Start(t *testing.T, addr string, args ...string) *Process {
+// Start runs cmd, which a test makes of its own test binary, os.Args[0], and the
+// arguments of the command. It adds those of a store in a new directory and the
+// environment that Main looks for. addr is the TCP address the transport of the
+// command listens on, or empty when it has none. Its stdin stays open until the
+// process has ended.
+func Start(t *testing.T, cmd *exec.Cmd, addr string) *Process {
 	t.Helper()
 	if addr == "" {
 		addr = noAddr
 	}
-	args = append([]string{"-path", t.TempDir(), "-lifecycle-run", "-lifecycle-interval", "1s"}, args...)
-	cmd := exec.Command(os.Args[0], args...) // #nosec G204 -- the test binary itself
-	cmd.Env = append(os.Environ(), addrEnv+"="+addr)
+	cmd.Args = slices.Insert(cmd.Args, 1, "-path", t.TempDir(), "-lifecycle-run", "-lifecycle-interval", "1s")
+	cmd.Env = append(cmd.Environ(), addrEnv+"="+addr)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -15,6 +15,8 @@ package main
 
 import (
 	"net"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/cmd/internal/servertest"
@@ -30,8 +32,9 @@ func TestStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := servertest.Start(t, addr, "-rest-host", host, "-rest-port", port,
+	cmd := exec.Command(os.Args[0], "-rest-host", host, "-rest-port", port,
 		"-grpc=false", "-quic=false", "-mcp=false", "-unix=false")
+	p := servertest.Start(t, cmd, addr)
 	servertest.WaitOpen(t, addr)
 	p.Terminate()
 	p.CheckStopped(0)
