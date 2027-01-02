@@ -20,20 +20,31 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/jeremyhahn/go-objstore/cmd/internal/shutdown"
 	"github.com/jeremyhahn/go-objstore/internal/serverconfig"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	grpcserver "github.com/jeremyhahn/go-objstore/pkg/server/grpc"
 )
 
+// stopWait is how long open calls may take to end after the signal.
+var stopWait = 30 * time.Second
+
 func main() {
-	cfg, err := serverconfig.Load(os.Args[0], os.Args[1:], serverconfig.Defaults(), serverconfig.BindGRPCServerFlags)
+	os.Exit(run(os.Args[0], os.Args[1:]))
+}
+
+// run opens the storage, serves it until the command is told to stop, and closes
+// it. It returns the exit code.
+func run(name string, args []string) int {
+	cfg, err := serverconfig.Load(name, args, serverconfig.Defaults(), serverconfig.BindGRPCServerFlags)
 	if errors.Is(err, flag.ErrHelp) {
-		os.Exit(0)
+		return 0
 	}
 	if err != nil {
 		slog.Error("Invalid configuration", "error", err)
-		os.Exit(2)
+		return 2
 	}
 
 	// The local backend also gets the lifecycle settings; other backends
@@ -56,10 +67,27 @@ func main() {
 		DefaultBackend: "default",
 	}); err != nil {
 		slog.Error("Failed to initialize objstore facade", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	slog.Info("Initialized storage backend", "backend", cfg.Backend)
+
+	code := serve(cfg)
+
+	// The server no longer uses the storage. Closing it lets a lifecycle pass
+	// that is under way finish its current object.
+	shutdown.DefaultStore()
+	slog.Info("Server stopped")
+	return code
+}
+
+// serve runs the gRPC server on the default backend until a signal or an error
+// stops it, and returns the exit code.
+func serve(cfg *serverconfig.Config) int {
+	// Before the first transport starts, so that a signal never ends the process
+	// with the storage open.
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
 	// Enable replication on the default backend
 	cfg.EnableReplication(objstore.EnableReplication)
@@ -68,7 +96,7 @@ func main() {
 	opts, err := cfg.GRPCOptions(cfg.Middleware())
 	if err != nil {
 		slog.Error("Failed to configure gRPC server", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	opts = append(opts, grpcserver.WithBackend("")) // Use default backend
 	if cfg.GRPCTLSEnabled() {
@@ -79,7 +107,7 @@ func main() {
 	server, err := grpcserver.NewServer(opts...)
 	if err != nil {
 		slog.Error("Failed to create gRPC server", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	slog.Info("Starting gRPC server", "addr", cfg.GRPC.Addr)
@@ -93,9 +121,6 @@ func main() {
 	}()
 
 	// Wait for interrupt signal or error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
 	select {
 	case err := <-errChan:
 		slog.Error("Server error", "transport", "gRPC", "error", err)
@@ -104,6 +129,16 @@ func main() {
 	}
 
 	slog.Info("Shutting down gRPC server")
-	server.Stop()
-	slog.Info("Server stopped")
+	// A graceful stop waits for every open call, so it gets a limit.
+	stopped := make(chan struct{})
+	go func() {
+		server.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(stopWait):
+		server.ForceStop()
+	}
+	return 0
 }

@@ -404,8 +404,10 @@ func (s *Syncer) copyObject(ctx context.Context, key string) (common.Metadata, e
 	}
 	read := *srcMetadata // the destination may change what it is given
 
-	// Put to destination (automatically encrypted if enabled)
-	err = s.dest.PutWithMetadata(ctx, key, reader, srcMetadata)
+	// Put to destination (automatically encrypted if enabled). The copy keeps
+	// the revision read, so a pass that gives up on a source replaced during
+	// each copy leaves one that the next pass knows to be out of date.
+	err = s.dest.PutWithMetadata(ctx, key, reader, withSourceRevision(srcMetadata))
 	if err != nil {
 		_ = s.auditLog.LogObjectMutation(ctx, "replication_failed",
 			"", "", "", key, "", "", 0, "failure", err)

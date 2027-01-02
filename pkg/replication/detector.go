@@ -39,16 +39,13 @@ func NewChangeDetector(source, dest common.Storage) *ChangeDetector {
 }
 
 // DetectChanges compares source and destination to find objects that need syncing.
-// It compares the size and the LastModified time, and the ETag when both stores
-// are of the same provider.
+// It compares the source with the source revision that the replica was copied
+// from, and the size and the LastModified time of both. A replica without that
+// revision has its ETag compared when both stores are of the same provider.
 // Returns a list of keys that have changed or are new, or for which the metadata
 // cannot tell.
 func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]string, error) {
 	var changedKeys []string
-	changed := hasChanged
-	if cd.otherProvider {
-		changed = differs
-	}
 
 	opts := &common.ListOptions{
 		Prefix:     prefix,
@@ -64,7 +61,7 @@ func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]s
 		for _, obj := range result.Objects {
 			destMeta, err := cd.dest.GetMetadata(ctx, obj.Key)
 			// If error occurs getting dest metadata, assume object doesn't exist or needs sync
-			if err != nil || changed(obj.Metadata, destMeta) {
+			if err != nil || cd.changed(obj.Metadata, destMeta) {
 				changedKeys = append(changedKeys, obj.Key)
 			}
 		}
@@ -76,6 +73,19 @@ func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]s
 	}
 
 	return changedKeys, nil
+}
+
+// changed reports whether the source must be copied again. The ETag of a replica
+// is its own at a provider that makes one for each write, so the ETag of the
+// source is compared with the one it had when it was copied.
+func (cd *ChangeDetector) changed(src, dest *common.Metadata) bool {
+	if same, known := copiedRevision(src, dest); known {
+		return !same || differs(src, dest)
+	}
+	if cd.otherProvider {
+		return differs(src, dest)
+	}
+	return hasChanged(src, dest)
 }
 
 // hasChanged compares source and destination metadata of the same provider to
