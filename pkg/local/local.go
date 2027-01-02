@@ -516,7 +516,9 @@ func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, 
 	return l.loadMetadata(key)
 }
 
-// UpdateMetadata updates the metadata for an existing object.
+// UpdateMetadata updates the metadata for an existing object. After a
+// successful update the caller's metadata carries the size, time and ETag of
+// the object.
 func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -541,13 +543,21 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 		return err
 	}
 
-	// Update size and last modified from file
-	metadata = multipart.CloneMetadata(metadata)
+	// The store keeps its own copy of the caller's metadata, with the size
+	// and last modified of the file.
+	given := metadata
+	metadata = multipart.CloneMetadata(given)
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 
-	return l.saveMetadata(key, metadata)
+	if err := l.saveMetadata(key, metadata); err != nil {
+		return err
+	}
+	if given != nil {
+		given.Size, given.LastModified, given.ETag = metadata.Size, metadata.LastModified, metadata.ETag
+	}
+	return nil
 }
 
 // Delete removes an object from the backend.

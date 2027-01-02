@@ -96,8 +96,11 @@ func TestCallerVersionIDIsNotStored(t *testing.T) {
 		t.Fatalf("UpdateMetadata: %v", err)
 	}
 	expectNoVersionID(t, store, "put")
-	if update.VersionID != callerID || update.Size != 0 || update.ETag != "" {
-		t.Errorf("the update changed the caller's metadata: %+v", update)
+	if update.VersionID != callerID {
+		t.Errorf("the update changed the caller's version ID to %q", update.VersionID)
+	}
+	if update.Size != int64(len("content")) || update.ETag == "" || update.LastModified.IsZero() {
+		t.Errorf("the update did not fill in size, ETag and time: %+v", update)
 	}
 	expectOwnCopy(t, store, "put", update)
 }
