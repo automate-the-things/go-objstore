@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/cmd/internal/shutdown"
 	"github.com/jeremyhahn/go-objstore/internal/serverconfig"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -37,18 +38,20 @@ import (
 )
 
 func main() {
-	cfg, err := serverconfig.Load(os.Args[0], os.Args[1:], serverconfig.Defaults(), serverconfig.BindServerFlags)
+	os.Exit(run(os.Args[0], os.Args[1:]))
+}
+
+// run opens the storage, serves it until the command is told to stop, and closes
+// it. It returns the exit code.
+func run(name string, args []string) int {
+	cfg, err := serverconfig.Load(name, args, serverconfig.Defaults(), serverconfig.BindServerFlags)
 	if errors.Is(err, flag.ErrHelp) {
-		os.Exit(0)
+		return 0
 	}
 	if err != nil {
 		slog.Error("Invalid configuration", "error", err)
-		os.Exit(2)
+		return 2
 	}
-
-	// Shared middleware (rate limiting, one audit logger) applied to every
-	// enabled transport by the serverconfig builders.
-	mw := cfg.Middleware()
 
 	// Create storage backend
 	// The local backend also gets the lifecycle settings; other backends
@@ -64,7 +67,7 @@ func main() {
 	storage, err := factory.NewStorage(cfg.Backend, settings, common.Credentials{})
 	if err != nil {
 		slog.Error("Failed to create storage backend", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Initialize the objstore facade
@@ -72,9 +75,31 @@ func main() {
 		Backends:       map[string]common.Storage{"default": storage},
 		DefaultBackend: "default",
 	}); err != nil {
+		shutdown.Store(storage)
 		slog.Error("Failed to initialize objstore facade", "error", err)
-		os.Exit(1)
+		return 1
 	}
+
+	serve(cfg, storage)
+
+	// The transports no longer use the storage. Closing it lets a lifecycle
+	// pass that is under way finish its current object.
+	shutdown.Store(storage)
+	slog.Info("Servers stopped")
+	return 0
+}
+
+// serve runs every enabled transport on storage until a signal or an error, and
+// then stops them.
+func serve(cfg *serverconfig.Config, storage common.Storage) {
+	// Before the first transport starts, so that a signal never ends the process
+	// with the storage open.
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	// Shared middleware (rate limiting, one audit logger) applied to every
+	// enabled transport by the serverconfig builders.
+	mw := cfg.Middleware()
 
 	// Enable replication on the default backend so the replication API
 	// (policies, trigger, status) is fully functional. Backends that do not
@@ -250,9 +275,6 @@ func main() {
 	}
 
 	// Wait for interrupt signal or error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
 	select {
 	case err := <-errChan:
 		slog.Error("Server error", "error", err)
@@ -324,8 +346,6 @@ func main() {
 			slog.Error("Failed to remove Unix socket", "error", err)
 		}
 	}
-
-	slog.Info("Servers stopped")
 }
 
 // newGRPCServer builds the gRPC server from the resolved configuration:

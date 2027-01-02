@@ -23,19 +23,26 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/cmd/internal/shutdown"
 	"github.com/jeremyhahn/go-objstore/internal/serverconfig"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	restserver "github.com/jeremyhahn/go-objstore/pkg/server/rest"
 )
 
 func main() {
-	cfg, err := serverconfig.Load(os.Args[0], os.Args[1:], serverconfig.RESTServerDefaults(), serverconfig.BindRESTServerFlags)
+	os.Exit(run(os.Args[0], os.Args[1:]))
+}
+
+// run opens the storage, serves it until the command is told to stop, and closes
+// it. It returns the exit code.
+func run(name string, args []string) int {
+	cfg, err := serverconfig.Load(name, args, serverconfig.RESTServerDefaults(), serverconfig.BindRESTServerFlags)
 	if errors.Is(err, flag.ErrHelp) {
-		os.Exit(0)
+		return 0
 	}
 	if err != nil {
 		slog.Error("Invalid configuration", "error", err)
-		os.Exit(2)
+		return 2
 	}
 
 	// The local backend also gets the lifecycle settings; other backends
@@ -58,10 +65,27 @@ func main() {
 		DefaultBackend: "default",
 	}); err != nil {
 		slog.Error("Failed to initialize objstore facade", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	slog.Info("Initialized storage backend", "backend", cfg.Backend)
+
+	code := serve(cfg)
+
+	// The server no longer uses the storage. Closing it lets a lifecycle pass
+	// that is under way finish its current object.
+	shutdown.DefaultStore()
+	slog.Info("Server stopped")
+	return code
+}
+
+// serve runs the REST server on the default backend until a signal or an error
+// stops it, and returns the exit code.
+func serve(cfg *serverconfig.Config) int {
+	// Before the first transport starts, so that a signal never ends the process
+	// with the storage open.
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
 	// Enable replication on the default backend
 	cfg.EnableReplication(objstore.EnableReplication)
@@ -73,7 +97,7 @@ func main() {
 	server, err := restserver.NewServer(nil, config)
 	if err != nil {
 		slog.Error("Failed to create REST server", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	slog.Info("Starting REST server", "host", config.Host, "port", config.Port)
@@ -87,9 +111,6 @@ func main() {
 	}()
 
 	// Wait for interrupt signal or error
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
 	select {
 	case err := <-errChan:
 		slog.Error("Server error", "transport", "REST", "error", err)
@@ -103,5 +124,5 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		slog.Error("REST server shutdown error", "error", err)
 	}
-	slog.Info("Server stopped")
+	return 0
 }
