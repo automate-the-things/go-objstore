@@ -20,14 +20,26 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
 )
+
+// The management API answers 404 for an account without a policy, so the shared
+// mock has to answer the same.
+func init() {
+	errTestPolicyNotFound = &azcore.ResponseError{
+		StatusCode: http.StatusNotFound,
+		ErrorCode:  "ManagementPolicyNotFound",
+	}
+}
 
 // ---------------------------------------------------------------------------
 // ReplicationManager stubs
@@ -314,9 +326,124 @@ func TestAzure_AddPolicy_CreateOrUpdateError(t *testing.T) {
 	}
 }
 
+// policyWriteCounter counts the calls that change the management policy.
+type policyWriteCounter struct {
+	*mockManagementPoliciesClient
+	writes int
+}
+
+func (c *policyWriteCounter) CreateOrUpdate(ctx context.Context, resourceGroupName string, accountName string, managementPolicyName armstorage.ManagementPolicyName, properties armstorage.ManagementPolicy, options *armstorage.ManagementPoliciesClientCreateOrUpdateOptions) (armstorage.ManagementPoliciesClientCreateOrUpdateResponse, error) {
+	c.writes++
+	return c.mockManagementPoliciesClient.CreateOrUpdate(ctx, resourceGroupName, accountName, managementPolicyName, properties, options)
+}
+
+func (c *policyWriteCounter) Delete(ctx context.Context, resourceGroupName string, accountName string, managementPolicyName armstorage.ManagementPolicyName, options *armstorage.ManagementPoliciesClientDeleteOptions) (armstorage.ManagementPoliciesClientDeleteResponse, error) {
+	c.writes++
+	return c.mockManagementPoliciesClient.Delete(ctx, resourceGroupName, accountName, managementPolicyName, options)
+}
+
+// policyReadErrors are the read errors that must stop a policy change.
+var policyReadErrors = map[string]error{
+	"forbidden":    &azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "AuthorizationFailed"},
+	"server error": &azcore.ResponseError{StatusCode: http.StatusInternalServerError, ErrorCode: "InternalServerError"},
+	"network":      &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
+}
+
+// newPolicyAzure returns a backend whose management policy has the given rules,
+// or no management policy when there are none.
+func newPolicyAzure(rules ...*armstorage.ManagementPolicyRule) (*Azure, *policyWriteCounter) {
+	client := &policyWriteCounter{mockManagementPoliciesClient: &mockManagementPoliciesClient{}}
+	if len(rules) > 0 {
+		client.policy = &armstorage.ManagementPolicy{
+			Properties: &armstorage.ManagementPolicyProperties{
+				Policy: &armstorage.ManagementPolicySchema{Rules: rules},
+			},
+		}
+	}
+	return &Azure{
+		mgmtClient:     client,
+		subscriptionID: "sub",
+		resourceGroup:  "rg",
+		accountName:    "acct",
+		containerName:  "container",
+	}, client
+}
+
+// namedRule returns a management policy rule with the given name.
+func namedRule(name string) *armstorage.ManagementPolicyRule {
+	return &armstorage.ManagementPolicyRule{Name: &name}
+}
+
+// TestAzure_AddPolicy_ReadError checks that a failed read stops the change: a
+// write would replace the rules that could not be read.
+func TestAzure_AddPolicy_ReadError(t *testing.T) {
+	for name, readErr := range policyReadErrors {
+		t.Run(name, func(t *testing.T) {
+			a, client := newPolicyAzure(namedRule("other"))
+			client.getErr = readErr
+			err := a.AddPolicy(common.LifecyclePolicy{
+				ID: "p1", Prefix: "x/", Retention: 24 * time.Hour, Action: "delete",
+			})
+			if !errors.Is(err, readErr) {
+				t.Errorf("AddPolicy error = %v, want %v", err, readErr)
+			}
+			if client.writes != 0 {
+				t.Errorf("policy writes = %d, want 0", client.writes)
+			}
+		})
+	}
+}
+
+// TestAzure_AddPolicy_FirstPolicy checks that an account without a management
+// policy gets its first one.
+func TestAzure_AddPolicy_FirstPolicy(t *testing.T) {
+	a, client := newPolicyAzure()
+	if err := a.AddPolicy(common.LifecyclePolicy{
+		ID: "p1", Prefix: "x/", Retention: 24 * time.Hour, Action: "delete",
+	}); err != nil {
+		t.Fatalf("AddPolicy: %v", err)
+	}
+	if client.writes != 1 {
+		t.Fatalf("policy writes = %d, want 1", client.writes)
+	}
+	rules := client.policy.Properties.Policy.Rules
+	if len(rules) != 1 || *rules[0].Name != "p1" {
+		t.Fatalf("rules = %v, want only p1", rules)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // RemovePolicy edge cases
 // ---------------------------------------------------------------------------
+
+// TestAzure_RemovePolicy_ReadError checks that a failed read is reported and
+// not taken for a removed policy.
+func TestAzure_RemovePolicy_ReadError(t *testing.T) {
+	for name, readErr := range policyReadErrors {
+		t.Run(name, func(t *testing.T) {
+			a, client := newPolicyAzure(namedRule("p1"), namedRule("other"))
+			client.getErr = readErr
+			if err := a.RemovePolicy("p1"); !errors.Is(err, readErr) {
+				t.Errorf("RemovePolicy error = %v, want %v", err, readErr)
+			}
+			if client.writes != 0 {
+				t.Errorf("policy writes = %d, want 0", client.writes)
+			}
+		})
+	}
+}
+
+// TestAzure_RemovePolicy_NoPolicy checks that removing from an account without
+// a management policy succeeds and writes nothing.
+func TestAzure_RemovePolicy_NoPolicy(t *testing.T) {
+	a, client := newPolicyAzure()
+	if err := a.RemovePolicy("p1"); err != nil {
+		t.Fatalf("RemovePolicy: %v", err)
+	}
+	if client.writes != 0 {
+		t.Fatalf("policy writes = %d, want 0", client.writes)
+	}
+}
 
 // TestAzure_RemovePolicy_DeleteError covers the Delete call failure when no
 // rules remain after removing a policy.
@@ -422,6 +549,45 @@ func TestAzure_RemovePolicy_NilRules(t *testing.T) {
 	}
 	if err := a.RemovePolicy("any"); err != nil {
 		t.Fatalf("expected nil for nil rules, got %v", err)
+	}
+}
+
+// TestAzure_PolicyChange_KeepsOtherRules checks that a change of one policy
+// keeps the rules of others, also a rule without a name.
+func TestAzure_PolicyChange_KeepsOtherRules(t *testing.T) {
+	changes := map[string]struct {
+		change func(a *Azure) error
+		added  int
+	}{
+		"add": {
+			change: func(a *Azure) error {
+				return a.AddPolicy(common.LifecyclePolicy{
+					ID: "p1", Prefix: "x/", Retention: 24 * time.Hour, Action: "delete",
+				})
+			},
+			added: 1,
+		},
+		"remove": {
+			change: func(a *Azure) error { return a.RemovePolicy("p1") },
+		},
+	}
+	for name, tc := range changes {
+		t.Run(name, func(t *testing.T) {
+			others := []*armstorage.ManagementPolicyRule{namedRule("other1"), {}, namedRule("other2")}
+			a, client := newPolicyAzure(others[0], namedRule("p1"), others[1], others[2])
+			if err := tc.change(a); err != nil {
+				t.Fatalf("policy change: %v", err)
+			}
+			rules := client.policy.Properties.Policy.Rules
+			if want := len(others) + tc.added; len(rules) != want {
+				t.Fatalf("rules after the change = %d, want %d", len(rules), want)
+			}
+			for i, other := range others {
+				if rules[i] != other {
+					t.Errorf("rule %d was changed or moved", i)
+				}
+			}
+		})
 	}
 }
 
