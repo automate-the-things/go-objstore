@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,6 +243,83 @@ func TestSyncHidesFactoryErrorOfLaterLookup(t *testing.T) {
 
 // encryptedPolicy returns a policy between two local stores that holds one
 // source object and enables encryption on the given side.
+// The metadata at the destination describes the bytes that are stored there: a decrypted
+// copy names no key of the source, one that the destination encrypts names its key, and a
+// copy as it is keeps the entries of the source.
+func TestSyncRecordsEncryptionOfStoredBytes(t *testing.T) {
+	key := func(id string) common.EncryptionConfig {
+		return common.EncryptionConfig{Enabled: true, DefaultKey: id}
+	}
+	for name, test := range map[string]struct {
+		mode         common.ReplicationMode
+		source, dest common.EncryptionConfig
+		want         map[string]string
+		body         io.Reader
+	}{
+		"source encrypted, destination plain": {
+			mode: common.ReplicationModeTransparent, source: key(encKeyA),
+			want: map[string]string{"owner": "ops"},
+			body: strings.NewReader(encPlaintext),
+		},
+		"both encrypted with different keys": {
+			mode: common.ReplicationModeTransparent, source: key(encKeyA), dest: key(encKeyB),
+			want: map[string]string{"owner": "ops", "encryption_algorithm": "xor", "encryption_key_id": encKeyB},
+			body: mustEncrypt(t, encKeyB, encPlaintext),
+		},
+		"opaque": {
+			mode: common.ReplicationModeOpaque,
+			want: map[string]string{"owner": "ops", "encryption_algorithm": "xor", "encryption_key_id": encKeyA},
+			body: mustEncrypt(t, encKeyA, encPlaintext),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			policy, dst := encryptedPolicy(t, encSource, test.source)
+			policy.ReplicationMode = test.mode
+			policy.Encryption.Destination = &test.dest
+			store := local.New()
+			if err := store.Configure(policy.SourceSettings, common.Credentials{}); err != nil {
+				t.Fatal(err)
+			}
+			err := common.NewEncryptedStorage(store, xorFactory{encKeyA}).PutWithMetadata(ctx, "obj",
+				strings.NewReader(encPlaintext), &common.Metadata{Custom: map[string]string{"owner": "ops"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			syncer, err := NewSyncer(policy, nil, xorFactory{encKeyA}, xorFactory{encKeyB},
+				adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := syncer.SyncObject(ctx, "obj"); err != nil {
+				t.Fatal(err)
+			}
+			copied := local.New()
+			if err := copied.Configure(map[string]string{fieldPath: dst}, common.Credentials{}); err != nil {
+				t.Fatal(err)
+			}
+			metadata, err := copied.GetMetadata(ctx, "obj")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(metadata.Custom, test.want) {
+				t.Errorf("custom metadata %v, want %v", metadata.Custom, test.want)
+			}
+			got, err := os.ReadFile(filepath.Join(dst, "obj"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := io.ReadAll(test.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("stored bytes %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func encryptedPolicy(t *testing.T, side string, config common.EncryptionConfig) (common.ReplicationPolicy, string) {
 	t.Helper()
 	src, dst := t.TempDir(), t.TempDir()

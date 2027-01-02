@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -63,6 +65,9 @@ type Syncer struct {
 
 	// openSource opens the directory of a local source. It is nil when the source has none.
 	openSource func() (*os.Root, error)
+
+	// decoded tells that the source hands out the content of its objects decrypted.
+	decoded bool
 }
 
 // NewSyncer creates a new Syncer with proper encryption wrapping based on the policy.
@@ -141,11 +146,13 @@ func NewSyncerWithProvider(
 	}
 
 	// Apply CLIENT-SIDE DEK encryption based on mode (Layers 2 & 3)
+	decoded := false
 	switch policy.ReplicationMode {
 	case common.ReplicationModeTransparent:
 		// In transparent mode, decrypt at source and re-encrypt at destination
 		if policy.Encryption != nil && policy.Encryption.Source != nil && policy.Encryption.Source.Enabled {
 			source = common.NewEncryptedStorage(source, sourceFactory)
+			decoded = true
 		}
 		if policy.Encryption != nil && policy.Encryption.Destination != nil && policy.Encryption.Destination.Enabled {
 			dest = common.NewEncryptedStorage(dest, destFactory)
@@ -168,6 +175,7 @@ func NewSyncerWithProvider(
 		metrics:  NewReplicationMetrics(),
 
 		openSource: openSource,
+		decoded:    decoded,
 	}, nil
 }
 
@@ -418,6 +426,10 @@ func (s *Syncer) SyncObject(ctx context.Context, key string) (int64, error) {
 		srcMetadata = &common.Metadata{}
 	}
 
+	if s.decoded {
+		srcMetadata = decodedMetadata(srcMetadata)
+	}
+
 	// Put to destination (automatically encrypted if enabled)
 	err = s.dest.PutWithMetadata(ctx, key, reader, srcMetadata)
 	if err != nil {
@@ -435,6 +447,18 @@ func (s *Syncer) SyncObject(ctx context.Context, key string) (int64, error) {
 		adapters.Field{Key: "size", Value: srcMetadata.Size})
 
 	return srcMetadata.Size, nil
+}
+
+// decodedMetadata returns a copy of the metadata of an encrypted object for its decrypted
+// content, without the algorithm and the key that the source has recorded. A destination
+// that encrypts records its own, and any other one must not name a key for plain content.
+func decodedMetadata(metadata *common.Metadata) *common.Metadata {
+	decoded := *metadata
+	decoded.Custom = maps.Clone(metadata.Custom)
+	maps.DeleteFunc(decoded.Custom, func(entry, _ string) bool {
+		return strings.EqualFold(entry, "encryption_algorithm") || strings.EqualFold(entry, "encryption_key_id")
+	})
+	return &decoded
 }
 
 // GetMetrics returns the current replication metrics.
@@ -476,14 +500,16 @@ func (s *Syncer) Close() error {
 // local backend refuses, such as an absolute path, names no object of the source. It
 // counts as failed and stays pending, until MarkProcessed is called for its key.
 // v0.9.2-alpha and earlier recorded the key of the caller. When such a key goes through a
-// link to a directory, the links in the store tell the object. When they do not, as when
-// a link leads out of the store, a deleted object is still there, the destination has
-// an object under the recorded name and one under the name that the link leads to, or has
-// neither and cannot be listed, the change counts as failed and stays pending in the same
-// way. This also holds when the source prefix covers only one of the two names. A delete
-// whose only copy has a name outside the source prefix removes nothing and is marked as
-// processed. No later change replaces one whose object is not told: a later change with
-// the same key is applied, and stays pending as long as the earlier one does.
+// link to a directory, a put is about the object that the link leads to now. A delete is
+// about another one when the link has moved since, and the log does not say so. So it is
+// applied only when the destination has an object under the recorded name and none under
+// the name that the link leads to, and the source has no object that a later put of the key
+// does not explain. Any other delete through a link counts as failed and stays pending in
+// the same way, and so does a change whose link leads out of the store. This also holds
+// when the source prefix covers only one of the two names. A delete of a recorded name
+// outside the source prefix removes nothing and is marked as processed. No later change
+// replaces one whose object is not told: a later change with the same key is applied, and
+// stays pending as long as the earlier one does.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -569,10 +595,8 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			}
 
 		case operationDelete:
-			// Delete from destination. An object that is not there needs no
-			// delete: an earlier sync can have deleted it without marking the
-			// change as processed.
-			if !about.absent {
+			// Delete from destination
+			if !about.outside {
 				err = s.deleteCopy(ctx, about.name)
 			}
 			if err != nil {
@@ -666,6 +690,16 @@ var errLinkedObjectStored = errors.New("the delete goes through a symbolic link,
 // errTwoCopies is the error for a delete that was recorded through a link while the
 // destination has an object under the recorded name and one under the listed name.
 var errTwoCopies = errors.New("the delete goes through a symbolic link, and the destination has an object under the recorded name and one under the listed name")
+
+// errOnlyListedCopy is the error for a delete that was recorded through a link while the
+// destination has an object only under the listed name. The link can have led to another
+// directory when the object was deleted, so that copy can be the one of another object.
+var errOnlyListedCopy = errors.New("the delete goes through a symbolic link that can have moved since, and the destination has an object only under the name that the link leads to now")
+
+// errNoCopy is the error for a delete that was recorded through a link while the
+// destination has an object under neither name. The copy can be under the name that the
+// link led to when the object was deleted.
+var errNoCopy = errors.New("the delete goes through a symbolic link that can have moved since, and the destination has an object neither under the recorded name nor under the name that the link leads to now")
 
 // maxLinks is the number of links that listedName follows in one key.
 const maxLinks = 255
@@ -763,48 +797,57 @@ func (s *Syncer) possibleNames(change pendingEvent, name string) []string {
 type changedObject struct {
 	// name is the name of the object at the destination, which the policy covers.
 	name string
-	// absent tells that the destination has no such object, so a delete has nothing to do.
-	absent bool
-	// outside tells that the policy does not cover the copy of a deleted object. Then name
-	// is the other name that the delete can be about, and nothing is there.
+	// outside tells that the policy does not cover the deleted object. Then name is the
+	// other name of the change, and the destination has nothing there.
 	outside bool
 }
 
 // objectOf returns which object a change is about. The names are those of possibleNames,
-// and the policy covers at least one of them. A delete with two names is about the one
-// object that the destination has, and the source prefix of the policy applies only after
-// both names were looked up: a copy that the policy does not cover counts as well. An
-// error means that the log and the stores do not tell the object.
+// and the policy covers at least one of them.
+//
+// A delete with two names was recorded through a link, or its directory became a link
+// later. Only a copy under the recorded name tells its object: an earlier release copied
+// the object under that name, and the source lists nothing there. A copy under the listed
+// name tells nothing, because the link can have led to another directory at the time of the
+// delete, and without any copy the object can still be at the destination under the name of
+// that directory. The source prefix applies only after both names were looked up, so a copy
+// that the policy does not cover counts as well. An error means that the log and the stores
+// do not tell the object.
 func (s *Syncer) objectOf(ctx context.Context, change pendingEvent, names []string, later []pendingEvent) (changedObject, error) {
 	if len(names) < 2 {
 		return changedObject{name: names[0]}, nil
 	}
-	if err := s.checkLinkedDelete(ctx, change, names[0], later); err != nil {
+	listed, recorded := names[0], names[1]
+	if err := s.checkLinkedDelete(ctx, change, listed, later); err != nil {
 		return changedObject{}, err
 	}
 	copies, err := s.copiesOf(ctx, names)
 	if err != nil {
 		return changedObject{}, err
 	}
-	if len(copies) > 1 {
+	switch {
+	case len(copies) > 1:
 		return changedObject{}, errTwoCopies
-	}
-	if len(copies) == 1 && s.inScope(copies[0]) {
-		return changedObject{name: copies[0]}, nil
-	}
-	covered := names[slices.IndexFunc(names, s.inScope)]
-	if len(copies) == 0 {
-		if err := s.checkDestination(ctx, covered); err != nil {
+	case len(copies) == 0:
+		if err := s.checkDestination(ctx, listed); err != nil {
 			return changedObject{}, err
 		}
+		return changedObject{}, fmt.Errorf("%w: %q", errNoCopy, listed)
+	case copies[0] == listed:
+		return changedObject{}, fmt.Errorf("%w: %q", errOnlyListedCopy, listed)
+	case s.inScope(recorded):
+		return changedObject{name: recorded}, nil
+	default:
+		return changedObject{name: listed, outside: true}, nil
 	}
-	return changedObject{name: covered, absent: true, outside: len(copies) == 1}, nil
 }
 
 // checkLinkedDelete returns an error for a delete that was recorded through a link while
 // the source has the object that the link leads to. The link can lead to another
-// directory than at the time of the delete, so the delete may be about another object. A
-// put of the same key later in the log tells that the object is a new one.
+// directory than at the time of the delete, so the delete may be about another object, and
+// the copy under the recorded name may be the only one of the object that is there. A put
+// of the same key later in the log copies that object again under the listed name. It does
+// not tell which object was deleted.
 func (s *Syncer) checkLinkedDelete(ctx context.Context, change pendingEvent, name string, later []pendingEvent) error {
 	if slices.ContainsFunc(later, func(other pendingEvent) bool {
 		return other.Key == change.Key && other.Operation == operationPut
@@ -837,8 +880,8 @@ func (s *Syncer) copiesOf(ctx context.Context, names []string) ([]string, error)
 }
 
 // checkDestination returns an error when the destination cannot be listed. Exists of some
-// backends also answers that an object is not there when its bucket is missing, so that
-// answer alone does not tell that the destination has no copy.
+// backends also answers that an object is not there when its bucket is missing, and the
+// error of the listing then tells the reason.
 func (s *Syncer) checkDestination(ctx context.Context, name string) error {
 	if _, err := s.dest.ListWithOptions(ctx, &common.ListOptions{Prefix: name, MaxResults: 1}); err != nil {
 		return fmt.Errorf("failed to list the destination of a deleted object: %w", err)
@@ -846,14 +889,17 @@ func (s *Syncer) checkDestination(ctx context.Context, name string) error {
 	return nil
 }
 
-// deleteCopy deletes an object at the destination. One that is not there needs no delete.
+// deleteCopy deletes an object at the destination. One that is not there needs no delete:
+// an earlier sync can have deleted it without marking the change as processed. A delete
+// that the destination made and could not record in its own change log is an error, also
+// when the error of that log wraps ErrKeyNotFound.
 func (s *Syncer) deleteCopy(ctx context.Context, name string) error {
 	err := s.dest.DeleteWithContext(ctx, name)
-	if errors.Is(err, common.ErrKeyNotFound) {
-		return nil
+	if lifecycle.Failed(err) {
+		return err
 	}
 	if err != nil {
-		return err
+		return nil // the object is not there
 	}
 	// Audit log
 	_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
