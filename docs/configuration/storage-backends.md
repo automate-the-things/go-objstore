@@ -1,136 +1,146 @@
 # Storage Backend Configuration
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 Configuration reference for all supported storage backends.
+
+## How a backend is configured
+
+A backend takes two values, both from Go code:
+
+- **Settings**, a `map[string]string`. Every value is a string, a boolean is `"true"`. A key that the backend does not read is ignored without an error, so a misspelled optional key has no effect.
+- **Credentials**, a `common.Credentials` whose `Key` and `Secret` are go-enclave handles (`enclave.ByteAccess`).
+
+Pass them to `factory.NewStorage`, to `factory.NewArchiver` for an archive destination, or to the facade as `objstore.BackendConfig`. The server binaries carry only `path` to the backend (see [Configuration](README.md)).
+
+A credential never goes in the settings. Each backend refuses the keys `accessKey`, `accessKeyId`, `secretKey`, `secretAccessKey`, `accountKey`, `sasToken` and `sessionToken` with `common.ErrCredentialInSettings`, in any letter case and with or without `_` and `-`.
+
+The examples below use these imports:
+
+```go
+import (
+	"github.com/jeremyhahn/go-enclave"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
+)
+```
+
+### Setting of every storage backend
+
+- `multipartExpiry` - Go duration after which an open multipart upload counts as aborted (default: `168h`). See [Buckets](../buckets/README.md). The archive-only backends do not read it.
 
 ## Local Filesystem
 
 **Backend Type**: `local`
 
-### Required Parameters
-- `path` - Directory path for object storage
+### Required Settings
+- `path` - Directory for object storage. It is created with mode 0750 when it does not exist. Without it `Configure` returns `common.ErrPathNotSet`.
 
-### Optional Parameters
-- `create_if_missing` - Create directory if it doesn't exist (default: true)
-- `permissions` - Directory permissions in octal (default: 0755)
+### Optional Settings
+- `bucketRoot` - Directory that holds the buckets; bucket operations need it
+- `lifecycleManagerType`, `lifecyclePolicyFile`, `runLifecycle` - see [Lifecycle](lifecycle.md)
 
 ### Credentials
-No credentials required. Uses filesystem permissions for access control.
+None. Filesystem permissions control access.
 
-### Example Configuration
-```yaml
-backend: local
-config:
-  path: /var/lib/objstore/data
-  create_if_missing: true
-  permissions: 0750
+### Example
+```go
+storage, err := factory.NewStorage("local", map[string]string{
+	"path": "/var/lib/objstore/data",
+}, common.Credentials{})
 ```
+
+## Memory
+
+**Backend Type**: `memory`
+
+No required settings and no credentials. The contents are lost when the process exits.
 
 ## Amazon S3
 
 **Backend Type**: `s3`
 
-### Required Parameters
-- `region` - AWS region (e.g., us-east-1)
-- `bucket` - S3 bucket name
+### Required Settings
+- `bucket` - S3 bucket name. Without it `Configure` returns `common.ErrBucketNotSet`.
+- `region` - AWS region, for example `us-east-1`. `Configure` does not check it: without it the SDK takes the region from its environment (`AWS_REGION`), and requests fail when there is none.
 
-### Optional Parameters
-- `endpoint` - Custom endpoint URL (for S3-compatible services)
-- `forcePathStyle` - Use path-style addressing when `endpoint` is set (`"true"`/`"false"`)
-- `accessKey` / `secretKey` - Static credentials (otherwise the AWS credential chain is used)
+### Optional Settings
+- `endpoint` - Custom endpoint URL, for an S3-compatible service
+- `forcePathStyle` - `"true"` selects path-style addressing. It is read only when `endpoint` is set.
 
 ### Credentials
-Uses AWS SDK credential chain in order:
-1. Environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
-2. Shared credentials file (`~/.aws/credentials`)
-3. EC2 instance profile (IAM role)
-4. ECS task role
-5. Web identity token
+- `Key` (access key) and `Secret` (secret key) give static credentials. With only one of them, `Configure` returns `common.ErrAccessKeyNotSet` or `common.ErrSecretKeyNotSet`.
+- With both nil the AWS SDK uses its default credential chain: environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), the shared credentials file (`~/.aws/credentials`), then the IAM role of the container or instance.
 
-### Example Configuration
-```yaml
-backend: s3
-config:
-  region: us-east-1
-  bucket: my-application-data
-  max_retries: 5
-  timeout: 60
+### Example
+```go
+storage, err := factory.NewStorage("s3", map[string]string{
+	"region": "us-east-1",
+	"bucket": "my-application-data",
+}, common.Credentials{})
 ```
 
 ### S3-Compatible Services
-An S3-compatible service (for example the Floci local emulator) is configured
-with the s3 provider's `endpoint` option:
-```yaml
-backend: s3
-config:
-  region: us-east-1
-  bucket: data
-  endpoint: https://s3.example.com:9000
-  forcePathStyle: "true"
+An S3-compatible service (for example the Floci local emulator) uses the `endpoint` setting. `accessKey` and `secretKey` are handles from `enclave.NewMemory`:
+
+```go
+storage, err := factory.NewStorage("s3", map[string]string{
+	"region":         "us-east-1",
+	"bucket":         "data",
+	"endpoint":       "https://s3.example.com:9000",
+	"forcePathStyle": "true",
+}, common.Credentials{Key: accessKey, Secret: secretKey})
 ```
 
 ## Google Cloud Storage
 
 **Backend Type**: `gcs`
 
-### Required Parameters
-- `bucket` - GCS bucket name
+### Required Settings
+- `bucket` - GCS bucket name. Without it `Configure` returns `common.ErrBucketNotSet`.
 
-### Optional Parameters
-- `project_id` - GCP project ID (uses default if not specified)
-- `timeout` - Request timeout in seconds (default: 30)
-- `retry_max_attempts` - Maximum retry attempts (default: 3)
+### Optional Settings
+- `project` - GCP project ID. Only creating and listing buckets need it; without it they return `common.ErrProjectNotSet`.
 
 ### Credentials
-Uses Google Application Default Credentials in order:
-1. Environment variable `GOOGLE_APPLICATION_CREDENTIALS` pointing to service account key
-2. Default service account on GCE/GKE
-3. gcloud CLI credentials
+`common.Credentials` is not read. The client uses Google Application Default Credentials: the file named by `GOOGLE_APPLICATION_CREDENTIALS`, the gcloud CLI credentials, or the attached service account on GCE and GKE.
 
-### Example Configuration
-```yaml
-backend: gcs
-config:
-  bucket: my-gcs-bucket
-  project_id: my-project-123
-  timeout: 60
+### Example
+```go
+storage, err := factory.NewStorage("gcs", map[string]string{
+	"bucket":  "my-gcs-bucket",
+	"project": "my-project-123",
+}, common.Credentials{})
 ```
 
 ## Azure Blob Storage
 
 **Backend Type**: `azure`
 
-### Required Parameters
+### Required Settings
 - `accountName` - Azure storage account name
 - `containerName` - Blob container name
 
-### Credential Parameters (one required)
-- `accountKey` - Storage account access key
-- `sasToken` - Shared access signature token
-- `connectionString` - Complete connection string
-
-### Optional Parameters
-- `endpoint` - Custom endpoint (for Azurite or custom domains)
-- `timeout` - Request timeout in seconds (default: 30)
-- `max_retries` - Maximum retry attempts (default: 3)
+### Optional Settings
+- `endpoint` - Account URL used instead of `https://<accountName>.blob.core.windows.net`, for Azurite or a custom domain. The container name is appended to it.
+- `subscriptionID` and `resourceGroup` - Needed together for lifecycle policies, which use the Azure management API. That API authenticates with the default Azure AD credential, not with the account key.
 
 ### Credentials
-Multiple authentication methods:
-1. Account key (shared key)
-2. SAS token (scoped access)
-3. Connection string (includes key)
-4. Azure AD (managed identity, requires additional setup)
+`Secret` holds the storage account key and is required; `Key` is not read. Without `accountName`, `containerName` or `Secret`, `Configure` returns `common.ErrAccountNotSet`. Object operations have no other authentication method: a SAS token, a connection string or a managed identity is not supported.
 
-### Example Configuration
-```yaml
-backend: azure
-config:
-  accountName: mystorageaccount
-  accountKey: base64_encoded_key==
-  containerName: application-data
-  max_retries: 5
+### Example
+```go
+accountKey, err := enclave.NewMemory(keyBytes) // keyBytes is the base64 account key; it is wiped
+if err != nil {
+	return err
+}
+defer func() { _ = accountKey.Destroy() }() // the backend does not keep the handle
+
+storage, err := factory.NewStorage("azure", map[string]string{
+	"accountName":   "mystorageaccount",
+	"containerName": "application-data",
+}, common.Credentials{Secret: accountKey})
 ```
 
 ## AWS Glacier
@@ -139,22 +149,19 @@ config:
 
 Archive-only backend for long-term storage.
 
-### Required Parameters
-- `region` - AWS region
-- `vaultName` - Glacier vault name
-
-### Optional Parameters
-- `timeout` - Request timeout in seconds (default: 300)
+### Required Settings
+- `vaultName` - Glacier vault name. Without it `Configure` returns `common.ErrVaultNotSet`.
+- `region` - AWS region. `Configure` does not check it: without it the SDK takes the region from its environment.
 
 ### Credentials
-Uses AWS SDK credential chain (same as S3).
+`common.Credentials` is not read. The AWS SDK uses its default credential chain.
 
-### Example Configuration
-```yaml
-backend: glacier
-config:
-  region: us-east-1
-  vaultName: long-term-archives
+### Example
+```go
+archiver, err := factory.NewArchiver("glacier", map[string]string{
+	"region":    "us-east-1",
+	"vaultName": "long-term-archives",
+}, common.Credentials{})
 ```
 
 ### Important Notes
@@ -169,21 +176,22 @@ config:
 
 Archive-only backend using Azure Archive tier.
 
-### Required Parameters
+### Required Settings
 - `accountName` - Azure storage account name
-- `accountKey` - Storage account access key
 - `containerName` - Container name
 
-### Optional Parameters
-- `timeout` - Request timeout in seconds (default: 300)
+### Optional Settings
+- `endpoint` - Account URL used instead of `https://<accountName>.blob.core.windows.net`
 
-### Example Configuration
-```yaml
-backend: azurearchive
-config:
-  accountName: archiveaccount
-  accountKey: base64_encoded_key==
-  containerName: archives
+### Credentials
+The same as [Azure Blob Storage](#azure-blob-storage): `Secret` holds the storage account key and is required.
+
+### Example
+```go
+archiver, err := factory.NewArchiver("azurearchive", map[string]string{
+	"accountName":   "archiveaccount",
+	"containerName": "archives",
+}, common.Credentials{Secret: accountKey})
 ```
 
 ### Important Notes
@@ -224,88 +232,38 @@ Use `local`, or `s3` with a custom `endpoint`, for:
 
 ## Multi-Backend Configuration
 
-Applications can use multiple backends simultaneously:
+The facade serves several backends at the same time:
 
-```yaml
-backends:
-  primary:
-    type: s3
-    config:
-      region: us-east-1
-      bucket: hot-data
-
-  archive:
-    type: glacier
-    config:
-      region: us-west-2
-      vault: cold-storage
-
-  local_cache:
-    type: local
-    config:
-      path: /var/cache/objstore
+```go
+err := objstore.Initialize(&objstore.FacadeConfig{
+	BackendConfigs: map[string]objstore.BackendConfig{
+		"primary": {
+			Type:     "s3",
+			Settings: map[string]string{"region": "us-east-1", "bucket": "hot-data"},
+		},
+		"local_cache": {
+			Type:     "local",
+			Settings: map[string]string{"path": "/var/cache/objstore"},
+		},
+	},
+	DefaultBackend: "primary",
+})
 ```
+
+`glacier` and `azurearchive` cannot be facade backends. Create them with `factory.NewArchiver`.
 
 ## Credential Management
 
-### Environment Variables
-Never hardcode credentials. Use environment variables:
+- Prefer the role of the platform where the backend supports it: the IAM role of an EC2, ECS or EKS workload for `s3` and `glacier`, the service account of a GCE or GKE workload for `gcs`. In both cases the credentials stay empty.
+- `azure` and `azurearchive` always need the account key. Read it from a secret manager, put it in a handle with `enclave.NewMemory` and destroy the handle when the backend is configured.
+- Never put a credential in the source code or in the settings.
 
-```yaml
-backend: s3
-config:
-  region: ${AWS_REGION}
-  bucket: ${S3_BUCKET}
-  # Credentials from AWS SDK credential chain
-```
+[Protected Memory](../architecture/protected-memory.md) describes the handles.
 
-### Cloud-Native IAM
-Prefer cloud provider IAM roles:
-- AWS: EC2/ECS/EKS IAM roles
-- GCP: GCE/GKE service accounts
-- Azure: Managed identities
+## Timeouts, Retries and Connections
 
-### Secrets Managers
-Use secret management services:
-- AWS Secrets Manager
-- GCP Secret Manager
-- Azure Key Vault
-- HashiCorp Vault
-
-## Connection Pooling
-
-All backends support connection pooling. Configure through:
-
-```yaml
-backend: s3
-config:
-  # ... other config ...
-  connection_pool:
-    max_idle_conns: 100
-    max_idle_conns_per_host: 10
-    idle_conn_timeout: 90
-```
-
-## Timeout Configuration
-
-Configure timeouts for reliability:
-
-```yaml
-backend: s3
-config:
-  # ... other config ...
-  timeout: 30  # Request timeout in seconds
-  max_retries: 3  # Retry attempts
-  retry_wait_min: 1  # Minimum retry backoff (seconds)
-  retry_wait_max: 30  # Maximum retry backoff (seconds)
-```
+No backend has a setting for request timeouts, retries or connection pools. The cloud backends use the defaults of their SDK. To bound an operation, pass a context with a deadline; [Context Support](../architecture/storage-layer.md#context-support) lists what each backend does with it.
 
 ## Validation
 
-Backend configuration is validated on initialization:
-- Required parameters checked
-- Credential validity tested
-- Connectivity verified (optional)
-- Bucket/container existence confirmed (optional)
-
-Failed validation returns descriptive errors with resolution steps.
+`Configure` checks the required settings and credentials named above and refuses credential settings. `local` also creates and opens its directory. The cloud backends do not contact the bucket, container or vault: a wrong name, a wrong key or a missing permission shows up at the first operation.
