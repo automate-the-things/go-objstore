@@ -228,7 +228,7 @@ func NewManager(settings map[string]string, creds common.Credentials) (*Azure, e
 }
 
 // configure applies the settings. A storage backend needs a container; a
-// manager does not.
+// manager does not. The receiver changes only when nothing is refused.
 func (a *Azure) configure(settings map[string]string, creds common.Credentials, needContainer bool) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
@@ -240,9 +240,9 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	if err != nil {
 		return err
 	}
-	a.multipartExpiry = expiry
 
 	if a.TestContainerURL.URL().Host != "" { // If TestContainerURL is set, use it
+		a.multipartExpiry = expiry
 		a.container = containerWrapper{a.TestContainerURL}
 		return nil
 	}
@@ -254,12 +254,6 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 		return common.ErrAccountNotSet
 	}
 
-	// Store for lifecycle operations
-	a.accountName = accountName
-	a.containerName = containerName
-	a.subscriptionID = settings["subscriptionID"]
-	a.resourceGroup = settings["resourceGroup"]
-
 	// Set up blob operations client
 	var credential *azblob.SharedKeyCredential
 	err = creds.Open(func(_, secret []byte) error {
@@ -270,7 +264,6 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	if err != nil {
 		return err
 	}
-	a.sharedKey = credential
 
 	p := azblob.NewPipeline(credential, azblob.PipelineOptions{})
 
@@ -282,8 +275,6 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	if err != nil {
 		return err
 	}
-	a.account = serviceWrapper{azblob.NewServiceURL(*accountURL, p)}
-
 	if containerName != "" {
 		u, parseErr := url.Parse(fmt.Sprintf("%s/%s", base, containerName))
 		if parseErr != nil {
@@ -291,6 +282,15 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 		}
 		a.container = containerWrapper{azblob.NewContainerURL(*u, p)}
 	}
+
+	a.multipartExpiry = expiry
+	a.account = serviceWrapper{azblob.NewServiceURL(*accountURL, p)}
+	a.sharedKey = credential
+	// Lifecycle operations read these.
+	a.accountName = accountName
+	a.containerName = containerName
+	a.subscriptionID = settings["subscriptionID"]
+	a.resourceGroup = settings["resourceGroup"]
 
 	// Optionally set up management client for lifecycle policies
 	// This requires Azure AD authentication and subscription/resource group info
