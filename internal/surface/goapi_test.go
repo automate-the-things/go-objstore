@@ -152,6 +152,7 @@ type Bag[T any] struct{ items []T }
 		"P.Runner struct",
 		"P.Sealed sealed-interface",
 		"P.Sealed.Do sealed-interface-method func()",
+		"P.Sealed.seal required-unexported-method func() of " + modulePath + "/p",
 		"P.Store interface",
 		"P.Store.Get interface-method func(string) error",
 		"P.Store.Put interface-method func(string, any) error",
@@ -214,6 +215,29 @@ func TestGoAPIPackageName(t *testing.T) {
 	d := CompareLines(listSource(t, modulePath+"/p", "package p"+body), listSource(t, modulePath+"/p", "package q"+body))
 	if !d.Incompatible() {
 		t.Errorf("another package name is compatible:\n%s", d)
+	}
+}
+
+// TestGoAPIUnexportedMethod changes the unexported methods of an interface. A type of
+// another package has them from a type that it embeds, such as Unsafe.
+func TestGoAPIUnexportedMethod(t *testing.T) {
+	const source = "package p\n\ntype Unsafe interface{ seal() }\ntype Sealed interface {\n\tDo()\n\tseal()\n}\n"
+	for _, tc := range []struct {
+		name, old, text string
+		incompatible    bool
+	}{
+		{"a second unexported method", "\tseal()\n", "\tseal()\n\tother()\n", true},
+		{"another signature", "\tseal()\n", "\tseal(int)\n", true},
+		{"another name", "\tseal()\n", "\tother()\n", true},
+		{"a second exported method", "\tDo()\n", "\tDo()\n\tGo()\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := strings.Replace(source, tc.old, tc.text, 1)
+			d := CompareLines(listSource(t, modulePath+"/p", source), listSource(t, modulePath+"/p", changed))
+			if d.Empty() || d.Incompatible() != tc.incompatible {
+				t.Errorf("incompatible is %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+		})
 	}
 }
 
