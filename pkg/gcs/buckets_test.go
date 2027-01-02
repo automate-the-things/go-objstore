@@ -50,6 +50,10 @@ func fakeDigest(data []byte) [16]byte {
 	return sum
 }
 
+// svcMetageneration is the metageneration of every object: the fake service
+// has no metadata update.
+const svcMetageneration = 1
+
 type svcObj struct {
 	data    []byte
 	size    int64 // reported size when set; lets a test stand in for a large part
@@ -58,6 +62,7 @@ type svcObj struct {
 	cenc    string
 	meta    map[string]string
 	created time.Time
+	gen     int64 // generation; every write gives a new one
 }
 
 type svcBucketData struct {
@@ -75,6 +80,13 @@ type svcStore struct {
 	errs     map[string]error
 	composes [][]string // the sources of each compose call
 	project  string     // the project of the last bucket call
+	gen      int64      // the last generation given out
+}
+
+// nextGen returns the generation of a new object. The caller holds st.mu.
+func (st *svcStore) nextGen() int64 {
+	st.gen++
+	return st.gen
 }
 
 func newSvcStore(buckets ...string) *svcStore {
@@ -260,6 +272,7 @@ func attrsOf(bucket, name string, o *svcObj) *storage.ObjectAttrs {
 	return &storage.ObjectAttrs{
 		Bucket: bucket, Name: name, Size: size, MD5: o.md5, Created: o.created,
 		ContentType: o.ctype, ContentEncoding: o.cenc, Metadata: o.meta,
+		Generation: o.gen, Metageneration: svcMetageneration, Etag: fmt.Sprintf("etag-%d", o.gen),
 	}
 }
 
@@ -349,7 +362,7 @@ func (b *svcBucket) Compose(ctx context.Context, dst string, sources []string, a
 		}
 		joined = append(joined, o.data...)
 	}
-	o := &svcObj{data: joined, created: time.Now()} // a composite has no MD5
+	o := &svcObj{data: joined, created: time.Now(), gen: b.st.nextGen()} // a composite has no MD5
 	if attrs != nil {
 		o.ctype, o.cenc, o.meta = attrs.ContentType, attrs.ContentEncoding, attrs.Metadata
 	}
@@ -388,7 +401,7 @@ func (w *svcWriter) Close() error {
 	}
 	body := append([]byte(nil), w.buf.Bytes()...)
 	sum := fakeDigest(body)
-	data.objects[w.o.name] = &svcObj{data: body, md5: sum[:], created: time.Now()}
+	data.objects[w.o.name] = &svcObj{data: body, md5: sum[:], created: time.Now(), gen: st.nextGen()}
 	return nil
 }
 
@@ -422,6 +435,19 @@ func (o *svcObject) NewReader(ctx context.Context) (io.ReadCloser, error) {
 		return nil, err
 	}
 	return io.NopCloser(bytes.NewReader(append([]byte(nil), obj.data...))), nil
+}
+
+func (o *svcObject) NewRangeReader(ctx context.Context, generation, metageneration, offset, length int64) (io.ReadCloser, error) {
+	o.st.mu.Lock()
+	defer o.st.mu.Unlock()
+	obj, err := o.get(ctx, "ReadRange")
+	if err != nil {
+		return nil, err
+	}
+	if generation != obj.gen || metageneration != svcMetageneration {
+		return nil, &googleapi.Error{Code: 412}
+	}
+	return io.NopCloser(bytes.NewReader(append([]byte(nil), obj.data[offset:offset+length]...))), nil
 }
 
 func (o *svcObject) Delete(ctx context.Context) error {
