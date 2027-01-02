@@ -154,13 +154,14 @@ func (b *exactBody) Read(p []byte) (int, error) {
 
 func (b *exactBody) Close() error { return b.body.Close() }
 
-// parseContentRange reads a Content-Range of the form "bytes first-last/size".
+// parseContentRange reads a Content-Range of the form "bytes first-last/size",
+// with the unit in any case.
 // ok is false for any other form, one without the size ("*") among them.
 func parseContentRange(v string) (first, last, size int64, ok bool) {
-	v, isBytes := strings.CutPrefix(v, "bytes ")
+	unit, v, _ := strings.Cut(v, " ")
 	span, total, hasSize := strings.Cut(v, "/")
 	from, to, hasLast := strings.Cut(span, "-")
-	if !isBytes || !hasSize || !hasLast {
+	if !strings.EqualFold(unit, "bytes") || !hasSize || !hasLast {
 		return 0, 0, 0, false
 	}
 	first, errFirst := strconv.ParseInt(from, 10, 64)
@@ -187,7 +188,8 @@ func noBytes(out *s3.GetObjectOutput) bool {
 // a HeadObject, and it is the size of the revision that request finds. When r
 // can be satisfied at that size, the object was replaced between the two
 // requests, and the error wraps common.ErrUnavailable. A replacement that r
-// does not fit either is not told apart from no replacement.
+// does not fit either is not told apart from no replacement. An answer without
+// a size is an error wrapping common.ErrNotSupported.
 func (s *S3) rangeNotSatisfiable(ctx context.Context, key string, r common.ByteRange) error {
 	head, err := s.svc.HeadObjectWithContext(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -196,7 +198,10 @@ func (s *S3) rangeNotSatisfiable(ctx context.Context, key string, r common.ByteR
 	if err != nil {
 		return objectError(err, key)
 	}
-	if _, _, err := r.Resolve(aws.Int64Value(head.ContentLength)); err != nil {
+	if head.ContentLength == nil || *head.ContentLength < 0 {
+		return fmt.Errorf("%w: the endpoint refuses the range and does not name the size of %s", common.ErrNotSupported, key)
+	}
+	if _, _, err := r.Resolve(*head.ContentLength); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w: %s changed during the ranged read", common.ErrUnavailable, key)

@@ -29,6 +29,9 @@ type RangeReader interface {
 	// or deleted while the body is read: the body may then fail, but it never
 	// mixes two revisions. Two calls are not tied together; a caller that
 	// reads an object in several ranges compares ETag between the results.
+	// That comparison has a limit: on the local and memory backends the ETag
+	// is built from whole seconds and the size, so two writes of the same size
+	// within one second share an ETag and are not told apart.
 	//
 	// An invalid range is ErrInvalidArgument, a range that holds no byte of
 	// the object is a *RangeNotSatisfiableError, and a missing key is

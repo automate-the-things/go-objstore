@@ -177,6 +177,27 @@ func TestGetMetadata_ObjectFileMissing(t *testing.T) {
 	}
 }
 
+// TestGetMetadata_DirectoryAtTheKey checks that a sidecar left alone does not
+// describe the directory a later put of a longer key creates at its name.
+func TestGetMetadata_DirectoryAtTheKey(t *testing.T) {
+	l, _, dir := newClockedLocal(t, nil)
+	if err := l.Put("a", strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Put("a/b", strings.NewReader("other")); err != nil {
+		t.Fatal(err)
+	}
+	if md, err := l.GetMetadata(context.Background(), "a"); !errors.Is(err, common.ErrMetadataNotFound) {
+		t.Errorf("GetMetadata = %+v, %v, want ErrMetadataNotFound", md, err)
+	}
+	if _, err := l.GetRange(context.Background(), "a", common.ByteRange{}); !errors.Is(err, common.ErrKeyNotFound) {
+		t.Errorf("GetRange: err = %v, want ErrKeyNotFound", err)
+	}
+}
+
 func TestRangeRead_DirectoryIsNotAnObject(t *testing.T) {
 	l, _, _ := newClockedLocal(t, nil)
 	if err := l.Put("dir/k", strings.NewReader("data")); err != nil {

@@ -266,7 +266,7 @@ func (b *svcBlob) NewReader(_ context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-func (b *svcBlob) NewRangeReader(_ context.Context, offset, count int64, ifMatch string) (io.ReadCloser, error) {
+func (b *svcBlob) NewRangeReader(_ context.Context, offset, count, _ int64, ifMatch string) (io.ReadCloser, error) {
 	var data []byte
 	err := b.locked("readRange", func(bk *svcBucket) error {
 		o, ok := bk.objects[b.name]

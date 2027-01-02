@@ -121,6 +121,23 @@ func TestGetRange_MapsContentRange(t *testing.T) {
 	assertNoOpenBody(t, f)
 }
 
+func TestGetRange_ContentRangeUnitInAnyCase(t *testing.T) {
+	for _, unit := range []string{"bytes", "Bytes", "BYTES"} {
+		s, f := newRangeStore(t, rangeObject)
+		f.answerRange = func(out *s3.GetObjectOutput) { out.ContentRange = aws.String(unit + " 2-4/10") }
+		res, err := s.GetRange(context.Background(), "k", common.ByteRange{Offset: 2, Length: 3})
+		if err != nil {
+			t.Errorf("%s: %v", unit, err)
+			continue
+		}
+		got, err := io.ReadAll(res.Body)
+		if err != nil || string(got) != "234" {
+			t.Errorf("%s: body = %q, %v, want 234", unit, got, err)
+		}
+		_ = res.Body.Close()
+	}
+}
+
 // TestGetRange_NoContentLength checks the body of an answer whose length only
 // the Content-Range names, as a chunked answer is.
 func TestGetRange_NoContentLength(t *testing.T) {
@@ -198,6 +215,16 @@ func TestGetRange_416(t *testing.T) {
 		_, err := s.GetRange(context.Background(), "k", past)
 		assertKeyNotFound(t, err)
 	})
+	for name, length := range map[string]*int64{"no size named": nil, "negative size": aws.Int64(-1)} {
+		t.Run(name, func(t *testing.T) {
+			s, f := newRangeStore(t, rangeObject)
+			f.answerHead = func(out *s3.HeadObjectOutput) { out.ContentLength = length }
+			_, err := s.GetRange(context.Background(), "k", past)
+			if !errors.Is(err, common.ErrNotSupported) || errors.Is(err, common.ErrRangeNotSatisfiable) {
+				t.Errorf("err = %v, want ErrNotSupported and no size", err)
+			}
+		})
+	}
 	t.Run("object replaced before the size is read", func(t *testing.T) {
 		s, f := newRangeStore(t, rangeObject)
 		f.errs["GetObject"] = sdkFailure("InvalidRange", 416)
@@ -252,6 +279,7 @@ func TestGetRange_RangeIgnoredByEndpoint(t *testing.T) {
 		{"fewer bytes", contentRange("bytes 2-3/10")},
 		{"size not named", contentRange("bytes 2-4/*")},
 		{"other unit", contentRange("items 2-4/10")},
+		{"no unit", contentRange("2-4/10")},
 		{"no last byte", contentRange("bytes 2/10")},
 		{"range past the size named", contentRange("bytes 2-4/2")},
 		{"length of other bytes", func(out *s3.GetObjectOutput) { out.ContentLength = aws.Int64(10) }},

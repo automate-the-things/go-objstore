@@ -90,6 +90,7 @@ type fakeS3 struct {
 	getInput    *s3.GetObjectInput
 	openBodies  int                       // GetObject bodies not closed yet
 	answerRange func(*s3.GetObjectOutput) // changes the answer to a ranged GetObject
+	answerHead  func(*s3.HeadObjectOutput)
 }
 
 func newFakeS3(buckets ...string) *fakeS3 {
@@ -303,14 +304,18 @@ func (f *fakeS3) HeadObjectWithContext(ctx context.Context, in *s3.HeadObjectInp
 	if !ok {
 		return nil, awsErr("NotFound")
 	}
-	return &s3.HeadObjectOutput{
+	out := &s3.HeadObjectOutput{
 		ContentLength:   aws.Int64(int64(len(o.data))),
 		LastModified:    aws.Time(o.modified),
 		ETag:            aws.String(etagOf(o.data)),
 		ContentType:     o.ctype,
 		ContentEncoding: o.cenc,
 		Metadata:        o.meta,
-	}, nil
+	}
+	if f.answerHead != nil {
+		f.answerHead(out)
+	}
+	return out, nil
 }
 
 func (f *fakeS3) deleteObject(in *s3.DeleteObjectInput) (*s3.DeleteObjectOutput, error) {
