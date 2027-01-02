@@ -5,6 +5,8 @@
 package restore
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -42,7 +44,14 @@ type Stats struct {
 // modification times, and directories theirs once their entries are in
 // place; symlinks keep the times the system gives them.
 //
-// Each pack the snapshot uses is fetched once. File content is written to
+// Each pack the snapshot uses is fetched once. When a pack is missing or
+// damaged, or a chunk in it does not open, the other packs the index gives for
+// its chunks are read, and Restore fails only when no copy of a chunk opens. A
+// pack that was already done is then fetched again. When the indexes give
+// different sizes for a chunk, Restore first opens its copies to find the right
+// one, and fetches their packs once more for that. Verify reports the damage;
+// Restore does not. Any other failure, such as an unreachable store, ends the
+// restore at once. File content is written to
 // temporary names in the target and moved to its final name only once every
 // file has passed its size and digest checks, so a failed check leaves no
 // file under a manifest name.
@@ -124,6 +133,11 @@ type writer struct {
 	stats   Stats
 	temps   []string
 	created []string
+	ix      *repo.Index
+	// byPack holds the chunks still to read, and order their packs in the
+	// order they are read.
+	byPack map[seal.ID][]placement
+	order  []seal.ID
 }
 
 func (w *writer) run() error {
@@ -146,8 +160,8 @@ func (w *writer) run() error {
 	if err != nil {
 		return fromRepo("load index", err)
 	}
-	byPack, order, err := w.place(ix)
-	if err != nil {
+	w.ix = ix
+	if err := w.place(); err != nil {
 		return err
 	}
 	if err := w.makeDirs(); err != nil {
@@ -156,10 +170,10 @@ func (w *writer) run() error {
 	if err := w.makeTemps(); err != nil {
 		return err
 	}
-	for _, id := range order {
-		if err := w.fill(id, byPack[id]); err != nil {
-			return err
-		}
+	if err := w.eachPack(func(p *repo.Pack, places []placement) error {
+		return w.writeChunks(p.Chunk, places)
+	}); err != nil {
+		return err
 	}
 	for i, n := range w.plan.files {
 		if err := w.check(n, w.temps[i]); err != nil {
@@ -190,35 +204,102 @@ func (w *writer) vacant(n *repo.Node) error {
 
 // place locates every chunk of every file and groups the chunks by pack, in
 // the order the packs are first needed.
-func (w *writer) place(ix *repo.Index) (map[seal.ID][]placement, []seal.ID, error) {
-	byPack := map[seal.ID][]placement{}
-	var order []seal.ID
+func (w *writer) place() error {
+	w.byPack = map[seal.ID][]placement{}
+	sized, err := w.settle()
+	if err != nil {
+		return err
+	}
 	for i, n := range w.plan.files {
 		var off int64
 		for _, c := range n.Chunks {
-			e, ok := ix.Lookup(c)
+			e, ok := sized[c]
+			if !ok {
+				e, ok = w.ix.Lookup(c)
+			}
 			if !ok {
 				err := newError("locate chunk", w.snap, n.Path, ErrUnindexed, nil)
 				err.Chunk = c.String()
-				return nil, nil, err
+				return err
 			}
-			if _, seen := byPack[e.Pack]; !seen {
-				order = append(order, e.Pack)
-			}
-			byPack[e.Pack] = append(byPack[e.Pack], placement{file: i, off: off, entry: e})
-			off += plainSize(e)
+			w.enqueue(placement{file: i, off: off, entry: e})
+			off += int64(e.Plain)
 		}
 		if off != n.Size {
-			return nil, nil, newError("locate chunk", w.snap, n.Path, ErrCorrupt, errSize)
+			return newError("locate chunk", w.snap, n.Path, ErrCorrupt, errSize)
 		}
 	}
-	return byPack, order, nil
+	return nil
 }
 
-// plainSize is the size of an entry's chunk once opened. Chunks are sealed
-// without compression, so it is fixed by the sealed length.
-func plainSize(e repo.Entry) int64 {
-	return int64(e.Length) - int64(seal.Overhead)
+// settle returns, for each chunk whose copies disagree on its plain size, the
+// first copy that opens. The offsets in a file depend on that size, and only a
+// chunk that opens proves it. All copies that open have the same size, because
+// the chunk ID authenticates the content. It reads no pack when the copies
+// agree.
+func (w *writer) settle() (map[seal.ID]repo.Entry, error) {
+	seen := map[seal.ID]bool{}
+	for _, n := range w.plan.files {
+		for _, c := range n.Chunks {
+			if seen[c] {
+				continue
+			}
+			seen[c] = true
+			copies := w.ix.Copies(c)
+			if slices.ContainsFunc(copies, func(e repo.Entry) bool { return e.Plain != copies[0].Plain }) {
+				w.enqueue(placement{entry: copies[0]})
+			}
+		}
+	}
+	sized := map[seal.ID]repo.Entry{}
+	err := w.eachPack(func(p *repo.Pack, places []placement) error {
+		for _, pc := range places {
+			if _, err := p.Chunk(pc.entry); err != nil {
+				if err := w.retry([]placement{pc}, chunkError(pc.entry, err)); err != nil {
+					return err
+				}
+				continue
+			}
+			sized[pc.entry.Chunk] = pc.entry
+		}
+		return nil
+	})
+	return sized, err
+}
+
+// chunkError is the failure err to read the chunk of e.
+func chunkError(e repo.Entry, err error) *Error {
+	ce := fromRepo("read chunk", err)
+	ce.Chunk = e.Chunk.String()
+	return ce
+}
+
+// enqueue adds pc to the chunks to read from its pack.
+func (w *writer) enqueue(pc placement) {
+	id := pc.entry.Pack
+	if _, queued := w.byPack[id]; !queued {
+		w.order = append(w.order, id)
+	}
+	w.byPack[id] = append(w.byPack[id], pc)
+}
+
+// retry handles cause, the failure to read the entries of places. When the data
+// is missing or damaged, it queues each place again with the next copy of its
+// chunk. It returns cause when there is none, and for any other failure.
+func (w *writer) retry(places []placement, cause *Error) error {
+	if !errors.Is(cause, repo.ErrCorrupt) {
+		return cause
+	}
+	for _, pc := range places {
+		copies := w.ix.Copies(pc.entry.Chunk)
+		next := slices.Index(copies, pc.entry) + 1
+		if next == len(copies) {
+			return cause
+		}
+		pc.entry = copies[next]
+		w.enqueue(pc)
+	}
+	return nil
 }
 
 func (w *writer) makeDirs() error {
@@ -260,65 +341,140 @@ func (w *writer) makeTemps() error {
 	return nil
 }
 
-// fill fetches one pack and writes each of its chunks where the files need
-// them.
-func (w *writer) fill(id seal.ID, places []placement) error {
+// maxOpenFiles is how many files a restore keeps open while it writes the
+// chunks of a pack.
+const maxOpenFiles = 16
+
+// eachPack empties the queue: it fetches each queued pack in turn and calls use
+// with the chunks queued for it. The chunks of a pack that cannot be read, and
+// those use queues again, are read from another pack.
+func (w *writer) eachPack(use func(*repo.Pack, []placement) error) error {
+	for len(w.order) > 0 {
+		id := w.order[0]
+		places := w.byPack[id]
+		w.order = w.order[1:]
+		delete(w.byPack, id)
+		if err := w.fill(id, places, use); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fill fetches one pack and calls use with places, the chunks to read from it.
+func (w *writer) fill(id seal.ID, places []placement, use func(*repo.Pack, []placement) error) error {
 	if err := w.ctx.Err(); err != nil {
 		return newError("read pack", "", "", ErrCanceled, err)
 	}
 	p, err := w.r.LoadPack(w.ctx, id)
 	if err != nil {
-		return fromRepo("read pack", err)
+		return w.retry(places, fromRepo("read pack", err))
 	}
-	opened := map[seal.ID][]byte{}
-	var f *os.File
-	cur := -1
-	defer func() {
-		if f != nil {
-			_ = f.Close()
+	return use(p, places)
+}
+
+// writeChunks writes the chunks of one pack at places, which it reorders. A
+// decoded chunk can be much larger than its blob, so each is decoded once,
+// written everywhere it goes, and released before the next is decoded. A chunk
+// that does not open is queued to be read from another pack.
+func (w *writer) writeChunks(decode func(repo.Entry) ([]byte, error), places []placement) error {
+	slices.SortStableFunc(places, func(a, b placement) int {
+		return cmp.Or(cmp.Compare(a.entry.Offset, b.entry.Offset),
+			bytes.Compare(a.entry.Chunk[:], b.entry.Chunk[:]))
+	})
+	files := openFiles{w: w, files: map[int]*os.File{}}
+	for len(places) > 0 {
+		n := 1
+		for n < len(places) && places[n].entry == places[0].entry {
+			n++
 		}
-	}()
+		if err := files.writeChunk(decode, places[:n]); err != nil {
+			files.abandon()
+			return err
+		}
+		places = places[n:]
+	}
+	return files.close()
+}
+
+// openFiles holds the temporary files being written, at most maxOpenFiles at
+// once.
+type openFiles struct {
+	w     *writer
+	files map[int]*os.File
+	// order lists the open files, the least recently used first.
+	order []int
+}
+
+// writeChunk decodes one chunk and writes it at places, which all name it.
+func (o *openFiles) writeChunk(decode func(repo.Entry) ([]byte, error), places []placement) error {
+	data, err := decode(places[0].entry)
+	if err != nil {
+		return o.w.retry(places, chunkError(places[0].entry, err))
+	}
 	for _, pc := range places {
-		data, ok := opened[pc.entry.Chunk]
-		if !ok {
-			if data, err = p.Chunk(pc.entry); err != nil {
-				e := fromRepo("read chunk", err)
-				e.Chunk = pc.entry.Chunk.String()
-				return e
-			}
-			if int64(len(data)) != plainSize(pc.entry) {
-				e := newError("read chunk", w.r.Layout().Name(repo.KindPack, id), "", ErrCorrupt, errLength)
-				e.Chunk = pc.entry.Chunk.String()
-				return e
-			}
-			opened[pc.entry.Chunk] = data
-		}
-		n := w.plan.files[pc.file]
-		if pc.file != cur {
-			if f != nil {
-				if err := f.Close(); err != nil {
-					f = nil
-					return newError("write file", "", n.Path, ErrFilesystem, err)
-				}
-			}
-			if f, err = w.root.OpenFile(w.temps[pc.file], os.O_WRONLY, 0); err != nil {
-				return newError("write file", "", n.Path, ErrFilesystem, err)
-			}
-			cur = pc.file
+		f, err := o.get(pc.file)
+		if err != nil {
+			return err
 		}
 		if _, err := f.WriteAt(data, pc.off); err != nil {
-			return newError("write file", "", n.Path, ErrFilesystem, err)
+			return newError("write file", "", o.w.plan.files[pc.file].Path, ErrFilesystem, err)
 		}
 	}
-	if f == nil {
-		return nil
+	return nil
+}
+
+// get returns the temporary file of plan file i, open for writing. It closes
+// the least recently used file when too many are open.
+func (o *openFiles) get(i int) (*os.File, error) {
+	if f, ok := o.files[i]; ok {
+		at := slices.Index(o.order, i)
+		o.order = append(slices.Delete(o.order, at, at+1), i)
+		return f, nil
 	}
-	err = f.Close()
-	f = nil
+	if len(o.order) == maxOpenFiles {
+		if err := o.closeOldest(); err != nil {
+			return nil, err
+		}
+	}
+	f, err := o.w.root.OpenFile(o.w.temps[i], os.O_WRONLY, 0)
 	if err != nil {
-		return newError("write file", "", w.plan.files[cur].Path, ErrFilesystem, err)
+		return nil, newError("write file", "", o.w.plan.files[i].Path, ErrFilesystem, err)
+	}
+	o.files[i] = f
+	o.order = append(o.order, i)
+	return f, nil
+}
+
+func (o *openFiles) closeOldest() error {
+	i := o.order[0]
+	f := o.files[i]
+	o.order = o.order[1:]
+	delete(o.files, i)
+	if err := f.Close(); err != nil {
+		return newError("write file", "", o.w.plan.files[i].Path, ErrFilesystem, err)
 	}
 	return nil
+}
+
+// close closes every open file and returns the first error.
+func (o *openFiles) close() error {
+	for len(o.order) > 0 {
+		if err := o.closeOldest(); err != nil {
+			o.abandon()
+			return err
+		}
+	}
+	return nil
+}
+
+// abandon closes every open file after a failure, whose error is the one to
+// report.
+func (o *openFiles) abandon() {
+	for _, f := range o.files {
+		_ = f.Close()
+	}
+	o.files, o.order = nil, nil
 }
 
 // check reads a restored file back and compares it with its manifest entry.

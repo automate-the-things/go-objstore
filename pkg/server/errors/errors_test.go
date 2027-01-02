@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -54,6 +55,7 @@ func TestTaxonomyMatrix(t *testing.T) {
 		{"bucket exists", common.ErrBucketAlreadyExists, http.StatusConflict, codes.AlreadyExists, jsonrpc.CodeAlreadyExists},
 		{"canceled", context.Canceled, 499, codes.Canceled, jsonrpc.CodeInternal},
 		{"deadline", context.DeadlineExceeded, http.StatusGatewayTimeout, codes.DeadlineExceeded, jsonrpc.CodeInternal},
+		{"stored object without metadata", metaerr.ErrObjectMetadataMissing, http.StatusInternalServerError, codes.Internal, jsonrpc.CodeInternal},
 		{"unclassified", fmt.Errorf("disk on fire"), http.StatusInternalServerError, codes.Internal, jsonrpc.CodeInternal},
 		{"raw fs not exist", fmt.Errorf("open: %w", fs.ErrNotExist), http.StatusNotFound, codes.NotFound, jsonrpc.CodeNotFound},
 		// Bare strings no longer classify: producers must wrap sentinels.

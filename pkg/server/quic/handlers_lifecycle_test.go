@@ -897,6 +897,59 @@ func TestGet_NotFound(t *testing.T) {
 	}
 }
 
+// secondReadStorage reads the metadata of an object, and fails with err when it
+// then opens the data.
+type secondReadStorage struct {
+	*mockLifecycleStorage
+	err       error
+	existsErr error
+}
+
+func (s *secondReadStorage) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+	return nil, s.err
+}
+
+func (s *secondReadStorage) Exists(ctx context.Context, key string) (bool, error) {
+	if s.existsErr != nil {
+		return false, s.existsErr
+	}
+	return s.mockLifecycleStorage.Exists(ctx, key)
+}
+
+// TestGet_SecondReadFails downloads an object whose metadata the backend read
+// once and does not find when it opens the data. Only an object that is gone is
+// answered as absent.
+func TestGet_SecondReadFails(t *testing.T) {
+	const key = "stored.txt"
+	for name, tc := range map[string]struct {
+		err       error
+		existsErr error
+		gone      bool
+		want      int
+	}{
+		"metadata missing, object stored": {err: common.ErrMetadataNotFound, want: http.StatusInternalServerError},
+		"metadata missing, no answer":     {err: common.ErrMetadataNotFound, existsErr: errors.New("backend down"), want: http.StatusInternalServerError},
+		"metadata missing, object gone":   {err: common.ErrMetadataNotFound, gone: true, want: http.StatusNotFound},
+		"object gone":                     {err: common.ErrKeyNotFound, gone: true, want: http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := &secondReadStorage{mockLifecycleStorage: newMockLifecycleStorage(), err: tc.err, existsErr: tc.existsErr}
+			if err := storage.Put(key, strings.NewReader("data")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.gone {
+				delete(storage.data, key)
+			}
+			handler := createHandlerWithStorage(t, storage, 10*1024*1024, 30*time.Second, 30*time.Second, &mockLogger{}, &mockAuthenticator{})
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/objects/"+key, nil))
+			if w.Code != tc.want {
+				t.Errorf("Status = %v, want %v", w.Code, tc.want)
+			}
+		})
+	}
+}
+
 // TestGet_WrongMethod tests get with wrong method
 func TestGet_WrongMethod(t *testing.T) {
 	storage := newMockLifecycleStorage()

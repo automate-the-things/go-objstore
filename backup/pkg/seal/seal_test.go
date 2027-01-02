@@ -3,8 +3,11 @@ package seal
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"weak"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 )
@@ -314,6 +317,84 @@ func TestDestroyedKeys(t *testing.T) {
 	assertTyped(t, err, ErrKeysDestroyed)
 }
 
+// TestCloseDropsCodec checks that the encoder and the decoder do not outlive the
+// keys, and that a late call gets an error.
+func TestCloseDropsCodec(t *testing.T) {
+	k, err := DeriveKeys(newDataKey(t, 9))
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+	plain := repeatedText(64 << 10)
+	sealed, err := k.Seal(TypePack, nil, CompressionZstd, plain)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if got, err := k.Open(TypePack, nil, sealed); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("Open = %d bytes, %v", len(got), err)
+	}
+	enc, dec := weak.Make(k.codec.enc), weak.Make(k.codec.dec)
+	if err := k.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if k.codec != nil {
+		t.Fatal("the keys hold a codec after Close")
+	}
+	runtime.GC()
+	if enc.Value() != nil || dec.Value() != nil {
+		t.Fatal("the encoder or the decoder is still referenced after Close")
+	}
+	for _, c := range []Compression{CompressionZstd, CompressionNone} {
+		_, err = k.Seal(TypePack, nil, c, plain)
+		assertTyped(t, err, ErrKeysDestroyed)
+	}
+	_, err = k.Open(TypePack, nil, sealed)
+	assertTyped(t, err, ErrKeysDestroyed)
+	runtime.KeepAlive(k)
+}
+
+// TestCloseDuringUse closes the keys while other goroutines seal and open. Each
+// call either succeeds or says that the keys are destroyed.
+func TestCloseDuringUse(t *testing.T) {
+	k, err := DeriveKeys(newDataKey(t, 10))
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+	plain := repeatedText(16 << 10)
+	const workers = 8
+	var wg, busy sync.WaitGroup
+	busy.Add(workers)
+	for range workers {
+		wg.Go(func() {
+			started := sync.OnceFunc(busy.Done)
+			defer started()
+			for n := 0; ; n++ {
+				if n == 2 {
+					started()
+				}
+				sealed, err := k.Seal(TypePack, nil, CompressionZstd, plain)
+				if err == nil {
+					var got []byte
+					if got, err = k.Open(TypePack, nil, sealed); err == nil && !bytes.Equal(got, plain) {
+						t.Errorf("Open returned %d bytes that differ from the %d sealed", len(got), len(plain))
+						return
+					}
+				}
+				if err != nil {
+					if !errors.Is(err, ErrKeysDestroyed) {
+						t.Errorf("error %v, want %v", err, ErrKeysDestroyed)
+					}
+					return
+				}
+			}
+		})
+	}
+	busy.Wait()
+	if err := k.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	wg.Wait()
+}
+
 func TestRejects(t *testing.T) {
 	_, err := DeriveKeys(nil)
 	assertTyped(t, err, ErrInvalidKey)
@@ -334,7 +415,7 @@ func TestRejects(t *testing.T) {
 	assertTyped(t, err, ErrUnknownType)
 	_, err = k.Open(Type(9), nil, nil)
 	assertTyped(t, err, ErrUnknownType)
-	_, err = k.Seal(TypePack, nil, Compression(1), nil)
+	_, err = k.Seal(TypePack, nil, Compression(2), nil)
 	assertTyped(t, err, ErrUnsupportedCompression)
 
 	sealed, _ := k.Seal(TypePack, nil, CompressionNone, []byte("x"))
@@ -346,14 +427,14 @@ func TestRejects(t *testing.T) {
 	version[len(magic)] = formatVersion + 1
 	_, err = k.Open(TypePack, nil, version)
 	assertTyped(t, err, ErrMalformed)
-	_, err = decompress("open", Compression(2), nil)
+	_, err = k.codec.decompress("open", Compression(2), nil)
 	assertTyped(t, err, ErrUnsupportedCompression)
 }
 
 func TestStrings(t *testing.T) {
 	for want, s := range map[string]interface{ String() string }{
 		"pack": TypePack, "index": TypeIndex, "snapshot": TypeSnapshot, "config": TypeConfig, "mark": TypeMark, "type(7)": Type(7),
-		"none": CompressionNone, "compression(3)": Compression(3),
+		"none": CompressionNone, "zstd": CompressionZstd, "compression(3)": Compression(3),
 	} {
 		if s.String() != want {
 			t.Errorf("String() = %q, want %q", s.String(), want)

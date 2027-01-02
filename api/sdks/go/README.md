@@ -153,6 +153,12 @@ if err != nil {
 defer client.Close()
 ```
 
+`Close` lets the request in progress finish, so a write that the server has
+done is not reported as failed. It waits for that call until the answer comes,
+the context of the call ends or `RequestTimeout` passes, which applies when the
+context has no deadline. Calls that wait for the connection fail at once with
+`ErrConnectionFailed`, and so do calls after `Close`.
+
 ## TLS Configuration
 
 ### With Certificate Files
@@ -321,7 +327,20 @@ if err != nil {
 }
 fmt.Printf("Total synced: %d objects, %d bytes\n",
     status.TotalObjectsSynced, status.TotalBytesSynced)
+if status.LastRunObjectsSynced != nil {
+    fmt.Printf("Last run: %s, %d objects, error %q\n",
+        status.State, *status.LastRunObjectsSynced, status.LastRunError)
+}
 ```
+
+Over REST and QUIC a server can answer a trigger with only a message, or with data of its
+own beside it. The counts of the result are then zero, unless the data has them.
+
+The totals cover every run, and are zero when the server does not send them. Over REST
+and QUIC a server can describe only the last run. `State`, `LastRunObjectsSynced` and
+`LastRunError` hold what it says of that run. `LastRunObjectsSynced` is `nil` when the
+server does not send the number. For a policy that has never run a server can send only
+the policy ID, and every other field then has its zero value.
 
 ### Archive Operations
 
@@ -403,6 +422,10 @@ Server-side failures map to the same sentinels on every transport:
 
 Any other failure (5xx and unmapped codes) surfaces as a plain server error
 with no sentinel attached.
+
+The Unix and MCP clients return an error answer without a request ID as
+`ErrOperationFailed`, whatever its code is. Such an answer does not say which
+request it is for, so it never reads as `ErrObjectNotFound` for an object.
 
 ## Testing
 

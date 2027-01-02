@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -474,7 +475,8 @@ func (e *ToolExecutor) executeGet(ctx context.Context, args map[string]any) (str
 	// Get object using facade
 	reader, err := objstore.GetWithContext(ctx, e.keyRef(key))
 	if err != nil {
-		return "", err
+		// A backend can read the metadata to open the data.
+		return "", metadataError(ctx, e.keyRef(key), err)
 	}
 	defer func() { _ = reader.Close() }()
 
@@ -581,6 +583,14 @@ func (e *ToolExecutor) executeExists(ctx context.Context, args map[string]any) (
 	return string(jsonResult), nil
 }
 
+// metadataError returns the error to report when reading the metadata of
+// keyRef failed with err. An object that exists is never reported as absent.
+func metadataError(ctx context.Context, keyRef string, err error) error {
+	return metaerr.MetadataError(err, func() (bool, error) {
+		return objstore.Exists(ctx, keyRef)
+	})
+}
+
 // executeGetMetadata executes the objstore_get_metadata tool
 func (e *ToolExecutor) executeGetMetadata(ctx context.Context, args map[string]any) (string, error) {
 	key, ok := args[fieldKey].(string)
@@ -589,9 +599,9 @@ func (e *ToolExecutor) executeGetMetadata(ctx context.Context, args map[string]a
 	}
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, e.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, e.keyRef(key)))
 	if err != nil {
-		return "", err
+		return "", metadataError(ctx, e.keyRef(key), err)
 	}
 
 	result := map[string]any{

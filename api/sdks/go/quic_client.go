@@ -103,9 +103,8 @@ func (c *QUICClient) Put(ctx context.Context, key string, data []byte, metadata 
 			req.Header.Set("X-Meta-"+k, v)
 		}
 	}
-	c.applyAuthHeaders(req)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -140,9 +139,8 @@ func (c *QUICClient) Get(ctx context.Context, key string) (*GetResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.applyAuthHeaders(req)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +170,7 @@ func (c *QUICClient) Delete(ctx context.Context, key string) error {
 		return err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return err
 	}
@@ -214,7 +212,7 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -225,28 +223,44 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	}
 
 	var result struct {
-		Objects []struct {
-			Key      string `json:"key"`
-			Metadata *struct {
-				ContentType     string            `json:"content_type"`
-				ContentEncoding string            `json:"content_encoding"`
-				Size            int64             `json:"size"`
-				LastModified    time.Time         `json:"last_modified"`
-				ETag            string            `json:"etag"`
-				Custom          map[string]string `json:"custom"`
-			} `json:"metadata,omitempty"`
-		} `json:"objects"`
-		Prefixes  []string `json:"prefixes,omitempty"`
-		NextToken string   `json:"next_token,omitempty"`
-		Truncated bool     `json:"truncated"`
+		Objects   json.RawMessage `json:"objects"`
+		Prefixes  []string        `json:"prefixes,omitempty"`
+		NextToken string          `json:"next_token,omitempty"`
+		Truncated *bool           `json:"truncated"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
+	// The server can send null as the list of an empty page, so only an answer
+	// without the field has no list.
+	if result.Objects == nil {
+		return nil, errNoObjectList
+	}
+	if result.Truncated == nil {
+		return nil, errNoCompletionFlag
+	}
 
-	objects := make([]*ObjectInfo, len(result.Objects))
-	for i, obj := range result.Objects {
+	var listed []struct {
+		Key      string `json:"key"`
+		Metadata *struct {
+			ContentType     string            `json:"content_type"`
+			ContentEncoding string            `json:"content_encoding"`
+			Size            int64             `json:"size"`
+			LastModified    time.Time         `json:"last_modified"`
+			ETag            string            `json:"etag"`
+			Custom          map[string]string `json:"custom"`
+		} `json:"metadata,omitempty"`
+	}
+	if err := json.Unmarshal(result.Objects, &listed); err != nil {
+		return nil, err
+	}
+
+	objects := make([]*ObjectInfo, len(listed))
+	for i, obj := range listed {
+		if err := checkListKey(i, obj.Key); err != nil {
+			return nil, err
+		}
 		info := &ObjectInfo{Key: obj.Key}
 		if obj.Metadata != nil {
 			info.Metadata = &Metadata{
@@ -265,7 +279,7 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 		Objects:        objects,
 		CommonPrefixes: result.Prefixes,
 		NextToken:      result.NextToken,
-		Truncated:      result.Truncated,
+		Truncated:      *result.Truncated,
 	}, nil
 }
 
@@ -278,7 +292,7 @@ func (c *QUICClient) Exists(ctx context.Context, key string) (bool, error) {
 		return false, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return false, err
 	}
@@ -288,17 +302,16 @@ func (c *QUICClient) Exists(ctx context.Context, key string) (bool, error) {
 		return false, httpStatusError("EXISTS", resp.StatusCode)
 	}
 
-	var result struct {
-		Exists bool `json:"exists"`
-	}
+	var result existsAnswer
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return false, err
 	}
 
-	return result.Exists, nil
+	return result.exists()
 }
 
-// GetMetadata retrieves object metadata via HEAD /objects/{key}, reading headers.
+// GetMetadata retrieves object metadata via HEAD /objects/{key}, reading headers. An
+// answer that does not say the size of the object is an error.
 func (c *QUICClient) GetMetadata(ctx context.Context, key string) (*Metadata, error) {
 	reqURL := fmt.Sprintf("%s/objects/%s", c.baseURL, url.PathEscape(key))
 
@@ -307,7 +320,7 @@ func (c *QUICClient) GetMetadata(ctx context.Context, key string) (*Metadata, er
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -315,6 +328,9 @@ func (c *QUICClient) GetMetadata(ctx context.Context, key string) (*Metadata, er
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, httpStatusError("GET metadata", resp.StatusCode)
+	}
+	if _, err := strconv.ParseUint(resp.Header.Get("Content-Length"), 10, 63); err != nil {
+		return nil, fmt.Errorf("%w: metadata answer without a valid Content-Length: %w", ErrOperationFailed, err)
 	}
 
 	return metadataFromHeaders(resp.Header), nil
@@ -335,7 +351,7 @@ func (c *QUICClient) UpdateMetadata(ctx context.Context, key string, metadata *M
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return err
 	}
@@ -355,7 +371,7 @@ func (c *QUICClient) Health(ctx context.Context) (*HealthStatus, error) {
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +385,7 @@ func (c *QUICClient) Health(ctx context.Context) (*HealthStatus, error) {
 		Status   string `json:"status"`
 		Protocol string `json:"protocol"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeBodyFields(resp.Body, &result, "health answer", "status", "protocol"); err != nil {
 		return nil, err
 	}
 
@@ -468,34 +484,16 @@ func (c *QUICClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 		return nil, httpStatusError("GET policies", resp.StatusCode)
 	}
 
-	var result struct {
-		Policies []struct {
-			ID               string `json:"id"`
-			Prefix           string `json:"prefix"`
-			RetentionSeconds int64  `json:"retention_seconds"`
-			Action           string `json:"action"`
-		} `json:"policies"`
-		Count int `json:"count"`
-	}
-
+	var result policyAnswer
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
 
-	policies := make([]*LifecyclePolicy, len(result.Policies))
-	for i, p := range result.Policies {
-		policies[i] = &LifecyclePolicy{
-			ID:               p.ID,
-			Prefix:           p.Prefix,
-			RetentionSeconds: p.RetentionSeconds,
-			Action:           p.Action,
-		}
-	}
-
-	return policies, nil
+	return result.policies()
 }
 
 // ApplyPolicies executes all lifecycle policies via POST /policies/apply.
+// A count of the result is zero when the server does not send it.
 func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, error) {
 	resp, err := c.doJSON(ctx, "POST", c.baseURL+"/policies/apply", nil)
 	if err != nil {
@@ -507,22 +505,7 @@ func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		return nil, httpStatusError("APPLY policies", resp.StatusCode)
 	}
 
-	var result struct {
-		Message          string `json:"message"`
-		PoliciesCount    int32  `json:"policies_count"`
-		ObjectsProcessed int32  `json:"objects_processed"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	return &ApplyPoliciesResult{
-		Success:          true,
-		PoliciesCount:    result.PoliciesCount,
-		ObjectsProcessed: result.ObjectsProcessed,
-		Message:          result.Message,
-	}, nil
+	return decodeApplyAnswer(resp.Body)
 }
 
 // AddReplicationPolicy adds a replication policy via POST /replication/policies.
@@ -599,11 +582,19 @@ func (c *QUICClient) GetReplicationPolicies(ctx context.Context) ([]*Replication
 	var result struct {
 		Success  bool                    `json:"success"`
 		Policies []quicReplicationPolicy `json:"policies"`
-		Count    int                     `json:"count"`
+		Count    *int                    `json:"count"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
+	}
+
+	// The server sends an empty list when it has no policies.
+	if result.Policies == nil {
+		return nil, errNoPolicyList
+	}
+	if result.Count != nil && *result.Count != len(result.Policies) {
+		return nil, fmt.Errorf("%w: policy answer with %d policies and a count of %d", ErrOperationFailed, len(result.Policies), *result.Count)
 	}
 
 	policies := make([]*ReplicationPolicy, len(result.Policies))
@@ -637,6 +628,7 @@ func (c *QUICClient) GetReplicationPolicy(ctx context.Context, policyID string) 
 }
 
 // TriggerReplication triggers replication via POST /replication/trigger?policy_id=.
+// The counts of the result are zero when the server answers with only a success message.
 func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplicationOptions) (*SyncResult, error) {
 	if opts == nil {
 		opts = &TriggerReplicationOptions{}
@@ -659,41 +651,12 @@ func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 		return nil, httpStatusError("TRIGGER replication", resp.StatusCode)
 	}
 
-	var result struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Result  *struct {
-			PolicyID   string   `json:"policy_id"`
-			Synced     int32    `json:"synced"`
-			Deleted    int32    `json:"deleted"`
-			Failed     int32    `json:"failed"`
-			BytesTotal int64    `json:"bytes_total"`
-			Duration   string   `json:"duration"`
-			Errors     []string `json:"errors,omitempty"`
-		} `json:"result,omitempty"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	syncResult := &SyncResult{}
-	if result.Result != nil {
-		syncResult.PolicyID = result.Result.PolicyID
-		syncResult.Synced = result.Result.Synced
-		syncResult.Deleted = result.Result.Deleted
-		syncResult.Failed = result.Result.Failed
-		syncResult.BytesTotal = result.Result.BytesTotal
-		syncResult.Errors = result.Result.Errors
-		if d, err := time.ParseDuration(result.Result.Duration); err == nil {
-			syncResult.DurationMs = d.Milliseconds()
-		}
-	}
-
-	return syncResult, nil
+	return decodeTriggerAnswer(resp.Body, opts.PolicyID)
 }
 
 // GetReplicationStatus retrieves replication status via GET /replication/status/{id}.
+// An answer in the form of the API document tells only of the last run: its state, number
+// of objects and error are in fields of their own, and the totals are zero.
 func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) (*ReplicationStatus, error) {
 	reqURL := fmt.Sprintf("%s/replication/status/%s", c.baseURL, url.PathEscape(policyID))
 
@@ -707,46 +670,7 @@ func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) 
 		return nil, httpStatusError("GET replication status", resp.StatusCode)
 	}
 
-	var result struct {
-		Success             bool   `json:"success"`
-		PolicyID            string `json:"policy_id"`
-		SourceBackend       string `json:"source_backend"`
-		DestinationBackend  string `json:"destination_backend"`
-		Enabled             bool   `json:"enabled"`
-		TotalObjectsSynced  int64  `json:"total_objects_synced"`
-		TotalObjectsDeleted int64  `json:"total_objects_deleted"`
-		TotalBytesSynced    int64  `json:"total_bytes_synced"`
-		TotalErrors         int64  `json:"total_errors"`
-		LastSyncTime        string `json:"last_sync_time,omitempty"`
-		AverageSyncDuration string `json:"average_sync_duration"`
-		SyncCount           int64  `json:"sync_count"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	status := &ReplicationStatus{
-		PolicyID:            result.PolicyID,
-		SourceBackend:       result.SourceBackend,
-		DestinationBackend:  result.DestinationBackend,
-		Enabled:             result.Enabled,
-		TotalObjectsSynced:  result.TotalObjectsSynced,
-		TotalObjectsDeleted: result.TotalObjectsDeleted,
-		TotalBytesSynced:    result.TotalBytesSynced,
-		TotalErrors:         result.TotalErrors,
-		SyncCount:           result.SyncCount,
-	}
-	if d, err := time.ParseDuration(result.AverageSyncDuration); err == nil {
-		status.AverageSyncDurationMs = d.Milliseconds()
-	}
-	if result.LastSyncTime != "" {
-		if t, err := time.Parse(time.RFC3339, result.LastSyncTime); err == nil {
-			status.LastSyncTime = t
-		}
-	}
-
-	return status, nil
+	return decodeStatusAnswer(resp.Body, policyID)
 }
 
 // Close closes the QUIC connection.
@@ -757,10 +681,11 @@ func (c *QUICClient) Close() error {
 	return nil
 }
 
-// applyAuthHeaders adds Authorization, custom headers, and X-Tenant-ID to req
-// when they are configured.
-func (c *QUICClient) applyAuthHeaders(req *http.Request) {
+// do adds the configured Authorization, custom and X-Tenant-ID headers to req
+// and sends it.
+func (c *QUICClient) do(req *http.Request) (*http.Response, error) {
 	applyAuthHeaders(req, c.config)
+	return c.httpClient.Do(req)
 }
 
 // doJSON performs an HTTP/3 request with an optional JSON body and returns the response.
@@ -782,9 +707,8 @@ func (c *QUICClient) doJSON(ctx context.Context, method, reqURL string, body int
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	c.applyAuthHeaders(req)
 
-	return c.httpClient.Do(req)
+	return c.do(req)
 }
 
 // GetStream retrieves an object as a streaming io.ReadCloser.
@@ -852,6 +776,17 @@ type quicReplicationPolicy struct {
 	LastSyncTime        string            `json:"last_sync_time,omitempty"`
 	Enabled             bool              `json:"enabled"`
 	ReplicationMode     string            `json:"replication_mode"`
+}
+
+// UnmarshalJSON decodes a replication policy. The API document requires no field of it,
+// so one that the server leaves out keeps its zero value. A null policy, as an entry of
+// a list can be, and a null ID or backend are errors.
+func (p *quicReplicationPolicy) UnmarshalJSON(raw []byte) error {
+	type plain quicReplicationPolicy
+	if err := checkOptionalFields(raw, "replication policy", "id", "source_backend", "destination_backend"); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, (*plain)(p))
 }
 
 // toModel converts the QUIC wire representation into the SDK ReplicationPolicy type.

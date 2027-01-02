@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 )
 
 // MockStorage implements common.Storage for testing
@@ -1095,5 +1097,115 @@ func TestToolExecutor_ExecuteHealth(t *testing.T) {
 
 	if version, ok := resultMap["version"]; !ok || version == "" {
 		t.Error("expected version to be present")
+	}
+}
+
+// TestDirectoryIsNotFound checks that the metadata tool answers a key that
+// names only the directory of nested keys as absent.
+func TestDirectoryIsNotFound(t *testing.T) {
+	storage := storageWithoutMetadata(t)
+	if err := storage.Put("photos/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	executor := createTestToolExecutor(t, storage)
+
+	_, err := executor.executeGetMetadata(context.Background(), map[string]any{"key": "photos"})
+	if !errors.Is(err, common.ErrMetadataNotFound) {
+		t.Errorf("metadata of a directory: error %v, want %v", err, common.ErrMetadataNotFound)
+	}
+}
+
+// nilMetadata is a storage that answers every metadata read with nil and no
+// error.
+type nilMetadata struct {
+	common.Storage
+}
+
+func (nilMetadata) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, nil
+}
+
+// TestNilMetadataIsNotAbsent checks that nil metadata of a stored object is an
+// internal error, and that an object that is not stored is still absent.
+func TestNilMetadataIsNotAbsent(t *testing.T) {
+	executor := createTestToolExecutor(t, nilMetadata{storageWithoutMetadata(t)})
+
+	for key, want := range map[string]error{
+		"obj.bin": metaerr.ErrObjectMetadataMissing,
+		"absent":  common.ErrMetadataNotFound,
+	} {
+		t.Run(key, func(t *testing.T) {
+			_, err := executor.executeGetMetadata(context.Background(), map[string]any{"key": key})
+			if !errors.Is(err, want) {
+				t.Errorf("error %v, want %v", err, want)
+			}
+		})
+	}
+}
+
+// unreadableData is a storage that reads the metadata of an object and fails
+// with err when it opens the data.
+type unreadableData struct {
+	common.Storage
+	err error
+}
+
+func (s unreadableData) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+	return nil, s.err
+}
+
+// dataReadCases are data reads that fail. A stored object is reported as absent
+// only when it is gone, also when the backend does not find the metadata as it
+// opens the data.
+var dataReadCases = map[string]struct {
+	gone      bool
+	existsErr bool
+	err       error
+	want      error
+}{
+	"object stored": {err: common.ErrMetadataNotFound, want: metaerr.ErrObjectMetadataMissing},
+	"no answer":     {existsErr: true, err: common.ErrMetadataNotFound, want: errExistsQuestion},
+	"object gone":   {gone: true, err: common.ErrMetadataNotFound, want: common.ErrMetadataNotFound},
+	"key not found": {gone: true, err: common.ErrKeyNotFound, want: common.ErrKeyNotFound},
+}
+
+// objectGone is a storage that no longer holds an object whose metadata it
+// still reads.
+type objectGone struct {
+	common.Storage
+}
+
+func (objectGone) Exists(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+// dataReadStorage returns a storage that holds obj.bin and fails to open its
+// data as the case says.
+func dataReadStorage(t *testing.T, gone, existsErr bool, err error) common.Storage {
+	t.Helper()
+	var storage common.Storage = NewMockStorage()
+	if putErr := storage.PutWithContext(context.Background(), "obj.bin", strings.NewReader("data")); putErr != nil {
+		t.Fatalf("put: %v", putErr)
+	}
+	if gone {
+		storage = objectGone{storage}
+	}
+	if existsErr {
+		storage = existsFails{storage}
+	}
+	return unreadableData{storage, err}
+}
+
+// TestExecuteGet_DataReadWithoutMetadata checks the get tool on the cases of
+// dataReadCases.
+func TestExecuteGet_DataReadWithoutMetadata(t *testing.T) {
+	for name, tc := range dataReadCases {
+		t.Run(name, func(t *testing.T) {
+			executor := createTestToolExecutor(t, dataReadStorage(t, tc.gone, tc.existsErr, tc.err))
+			_, err := executor.executeGet(context.Background(), map[string]any{"key": "obj.bin"})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("error %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -12,13 +13,17 @@ import (
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
-// chunks returns n distinct chunks of size bytes and their IDs.
+// chunks returns n distinct chunks of size bytes, which do not compress, and
+// their IDs.
 func chunks(t *testing.T, r *Repository, n, size int) ([][]byte, []seal.ID) {
 	t.Helper()
 	var data [][]byte
 	var ids []seal.ID
 	for i := range n {
-		c := bytes.Repeat([]byte{byte(i), byte(i >> 8)}, size/2)
+		c := make([]byte, size)
+		var seed [32]byte
+		binary.BigEndian.PutUint64(seed[:], uint64(i))
+		_, _ = rand.NewChaCha8(seed).Read(c)
 		id, err := r.ChunkID(c)
 		if err != nil {
 			t.Fatalf("ChunkID: %v", err)
@@ -92,6 +97,73 @@ func TestPacker(t *testing.T) {
 	}
 }
 
+// TestFlushReusesUncompressedPack flushes chunks whose pack an older agent
+// already stored, uncompressed and with a version 1 trailer.
+func TestFlushReusesUncompressedPack(t *testing.T) {
+	ctx := context.Background()
+	r, st := newRepo(t)
+	data := [][]byte{bytes.Repeat([]byte("a"), 500), bytes.Repeat([]byte("b"), 700)}
+	ids, err := r.WriteVersion1(ctx, data...)
+	if err != nil {
+		t.Fatalf("WriteVersion1: %v", err)
+	}
+	ix, err := r.LoadIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	var stored []Entry
+	for _, id := range ids {
+		e, _ := ix.Lookup(id)
+		stored = append(stored, e)
+	}
+
+	p, entries := pack(t, r, data, ids)
+	if written, reused := p.Written(); written != 0 || reused != 1 {
+		t.Fatalf("written %d reused %d, want 0 and 1", written, reused)
+	}
+	if !slices.Equal(entries, stored) {
+		t.Fatalf("Entries = %+v, want the stored %+v", entries, stored)
+	}
+	for i, e := range entries {
+		if got, err := r.ReadChunk(ctx, e); err != nil || !bytes.Equal(got, data[i]) {
+			t.Fatalf("ReadChunk(%d) = %d bytes, %v", i, len(got), err)
+		}
+	}
+	if packs, _ := st.List(ctx, r.Layout().Dir(KindPack)); len(packs) != 1 {
+		t.Fatalf("%d packs stored, want 1", len(packs))
+	}
+
+	// An entry with another plain size than the chunk's is refused.
+	wrong := entries[0]
+	wrong.Plain++
+	_, err = r.ReadChunk(ctx, wrong)
+	assertRepoError(t, err, ErrCorrupt)
+
+	// A stored pack that lists the same chunks with another plain size is not
+	// reused.
+	other := [][]byte{bytes.Repeat([]byte("c"), 500), bytes.Repeat([]byte("d"), 700)}
+	otherIDs := make([]seal.ID, len(other))
+	forger, honest := r.NewPacker(), r.NewPacker()
+	for i, c := range other {
+		if otherIDs[i], err = r.ChunkID(c); err != nil {
+			t.Fatalf("ChunkID: %v", err)
+		}
+		for _, p := range []*Packer{forger, honest} {
+			if err := p.Add(ctx, otherIDs[i], c); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+		}
+	}
+	forger.pending[1].Plain++
+	if err := forger.Flush(ctx); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	assertRepoError(t, honest.Flush(ctx), ErrCorrupt)
+	if _, reused := honest.Written(); reused != 0 || len(honest.Entries()) != 0 {
+		t.Fatalf("reused %d packs and took over %d entries, want none", reused, len(honest.Entries()))
+	}
+}
+
 func TestPackTampering(t *testing.T) {
 	ctx := context.Background()
 	r, st := newRepo(t)
@@ -148,7 +220,7 @@ func TestPackTampering(t *testing.T) {
 	// A blob that opens under one chunk ID but holds another chunk.
 	blob, _ := r.keys.Seal(seal.TypePack, blobAD(ids[0]), seal.CompressionNone, data[1])
 	forged := &Pack{ID: a[0].Pack, r: r, data: blob}
-	_, err = forged.Chunk(Entry{Chunk: ids[0], Pack: a[0].Pack, Length: uint32(len(blob))})
+	_, err = forged.Chunk(Entry{Chunk: ids[0], Pack: a[0].Pack, Length: uint32(len(blob)), Plain: uint32(len(data[1]))})
 	assertRepoError(t, err, ErrCorrupt)
 
 	// A trailer that authenticates but lists other chunks than the packer's
@@ -183,7 +255,7 @@ func TestDecodeTrailer(t *testing.T) {
 		end uint64
 	}{
 		"empty":   {nil, 0},
-		"version": {append([]byte{2}, good[1:]...), 100},
+		"version": {append([]byte{3}, good[1:]...), 100},
 		"count":   {good[:len(good)-1], 100},
 		"none":    {mustEncodeTrailer(t, nil), 0},
 		"gap":     {mustEncodeTrailer(t, []Entry{gap}), 105},
@@ -218,7 +290,7 @@ func TestPackerFailures(t *testing.T) {
 	_ = r.Close()
 	assertRepoError(t, p.Flush(ctx), ErrKeys)
 	assertRepoError(t, p.Add(ctx, seal.ID{9}, data[0]), ErrKeys)
-	_, err := r.WriteIndex(ctx, []Entry{{}})
+	_, err := r.WriteIndex(ctx, []Entry{{Length: uint32(seal.Overhead)}})
 	assertRepoError(t, err, ErrKeys)
 }
 
@@ -247,6 +319,16 @@ func TestIndex(t *testing.T) {
 	}
 	_, err = r.WriteIndex(ctx, nil)
 	assertRepoError(t, err, ErrInvalidOptions)
+	// An entry too short for a sealed chunk is refused, and nothing is written.
+	for _, length := range []uint32{0, uint32(seal.Overhead - 1)} {
+		short := slices.Clone(first)
+		short[1].Length = length
+		_, err = r.WriteIndex(ctx, short)
+		assertRepoError(t, err, ErrInvalidOptions)
+	}
+	if list, err := r.ListIndexes(ctx); err != nil || len(list) != 2 {
+		t.Fatalf("ListIndexes = %v, %v; want two", list, err)
+	}
 
 	ix, err = r.LoadIndex(ctx)
 	if err != nil || ix.Len() != 6 {
@@ -304,22 +386,55 @@ func TestIndex(t *testing.T) {
 }
 
 func TestDecodeIndex(t *testing.T) {
-	a, b := Entry{Chunk: seal.ID{1}}, Entry{Chunk: seal.ID{2}}
+	const least = uint32(seal.Overhead)
+	a, b := Entry{Chunk: seal.ID{1}, Length: least}, Entry{Chunk: seal.ID{2}, Length: least}
+	zero, short := b, b
+	zero.Length, short.Length = 0, least-1
 	good := mustEncodeIndex(t, []Entry{a, b})
 	if got, ok := decodeIndex(good); !ok || len(got) != 2 {
 		t.Fatalf("decodeIndex(good) = %v, %v", got, ok)
 	}
 	for name, in := range map[string][]byte{
 		"empty":    nil,
-		"version":  append([]byte{2}, good[1:]...),
+		"version":  append([]byte{3}, good[1:]...),
 		"length":   good[:len(good)-1],
 		"none":     mustEncodeIndex(t, nil),
 		"unsorted": mustEncodeIndex(t, []Entry{b, a}),
 		"twice":    mustEncodeIndex(t, []Entry{a, a}),
+		"zero":     mustEncodeIndex(t, []Entry{a, zero}),
+		"short":    mustEncodeIndex(t, []Entry{a, short}),
 	} {
 		if _, ok := decodeIndex(in); ok {
 			t.Fatalf("%s: decodeIndex accepted %x", name, in)
 		}
+	}
+}
+
+// TestDecodeVersion1 decodes the trailer and the index of an agent that wrote
+// every chunk uncompressed and recorded no plain size.
+func TestDecodeVersion1(t *testing.T) {
+	const length = 100
+	chunk, pack := seal.ID{1}, seal.ID{2}
+	header := []byte{1, 0, 0, 0, 1} // version 1, one entry
+	location := func(length uint32) []byte {
+		b := binary.BigEndian.AppendUint64(nil, 0)
+		return binary.BigEndian.AppendUint32(b, length)
+	}
+	want := Entry{Chunk: chunk, Pack: pack, Length: length, Plain: uint32(length - seal.Overhead)}
+
+	trailer := slices.Concat(header, chunk[:], location(length))
+	if got, ok := decodeTrailer(trailer, pack, length); !ok || !slices.Equal(got, []Entry{want}) {
+		t.Fatalf("decodeTrailer = %+v, %v, want %+v", got, ok, want)
+	}
+	index := slices.Concat(header, chunk[:], pack[:], location(length))
+	if got, ok := decodeIndex(index); !ok || !slices.Equal(got, []Entry{want}) {
+		t.Fatalf("decodeIndex = %+v, %v, want %+v", got, ok, want)
+	}
+
+	// A sealed chunk is never shorter than the overhead.
+	short := slices.Concat(header, chunk[:], pack[:], location(uint32(seal.Overhead-1)))
+	if got, ok := decodeIndex(short); ok {
+		t.Fatalf("decodeIndex accepted a short entry: %+v", got)
 	}
 }
 

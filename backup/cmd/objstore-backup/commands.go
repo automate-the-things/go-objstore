@@ -58,7 +58,13 @@ Existing files are refused unless --overwrite is given.
 const verifyHelp = `Usage: objstore-backup verify [flags] [<snapshot>...]
 
 Check every index, pack and chunk, and the files of the named snapshots (all
-snapshots by default), without writing files. Exits 3 if problems are found.
+snapshots by default), without writing files. A lifecycle policy of the server
+that deletes or archives objects of the repository is a problem too. The data
+is checked first, so an identity without the right to read those policies gets
+the result of the data check, with the refused policy check as a problem next
+to it. Exits 3 if the data is damaged or a policy covers the repository, and 1
+if the only problem is that the policies cannot be read. If the repository does
+not open, it prints that error with the policy that covers it, and exits 1.
 ` + connHelp
 
 const pruneHelp = `Usage: objstore-backup prune [flags]
@@ -70,10 +76,18 @@ snapshot of one. A pack no kept snapshot uses is first marked, and removed by
 a later run once the grace period has passed; the grace period must exceed
 the longest backup.
 
+Prune also reports each pack that an index names and the store does not have.
+It marks the pack, so that a backup stores the chunks again, and drops its
+index entries once the grace period has passed and no kept snapshot uses them.
+
+Prune stops and changes nothing when a lifecycle policy of the server deletes
+or archives objects of the repository, or when it cannot read the policies.
+
 Prune deletes objects, so it needs a delete-capable identity, which the
-backup identity must not be. It connects with its own settings, the
---prune-* flags (--prune-address, --prune-token-file, ...), and does not
-take the backup identity's. --repo and the passphrase are the repository's.
+backup identity must not be. It also needs the right to read the lifecycle
+policies. It connects with its own settings, the --prune-* flags
+(--prune-address, --prune-token-file, ...), and does not take the backup
+identity's. --repo and the passphrase are the repository's.
 `
 
 // repoOpts are the flags of a command that runs as the backup identity.
@@ -110,30 +124,46 @@ func (e *env) connect(ctx context.Context, conn *connFlags, rf *repoFlags, itera
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg, err := conn.config()
-	if err != nil {
-		return nil, nil, errors.Join(err, p.Close())
-	}
-	st, closer, err := e.open(ctx, cfg)
+	st, closer, err := e.openStore(ctx, conn)
 	if err != nil {
 		return nil, nil, errors.Join(err, p.Close())
 	}
 	return &session{provider: p, closer: closer}, st, nil
 }
 
+// openStore connects to the server conn names. The caller calls the returned
+// function to close the connection.
+func (e *env) openStore(ctx context.Context, conn *connFlags) (store.PruneStore, func() error, error) {
+	cfg, err := conn.config()
+	if err != nil {
+		return nil, nil, err
+	}
+	return e.open(ctx, cfg)
+}
+
 // withRepo opens the repository as the backup identity, calls fn and
-// closes everything. fn returns the exit code and an error to print.
-func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r *repo.Repository, w io.Writer) (int, error)) int {
+// closes everything. Of the store, fn gets only the policies of its server. fn returns the exit code and an error to print.
+func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn repoFunc) int {
+	return e.withRepoOr(ctx, name, o, func(prune.PolicyLister) error { return nil }, fn)
+}
+
+// repoFunc is the part of a command that runs on an open repository.
+type repoFunc func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error)
+
+// withRepoOr is withRepo for a command that has more to say when the repository
+// does not open: it then calls unopened, and prints the error of that call next to
+// the one of the open.
+func (e *env) withRepoOr(ctx context.Context, name string, o *repoOpts, unopened func(l prune.PolicyLister) error, fn repoFunc) int {
 	s, st, err := e.connect(ctx, &o.conn, &o.repo, 0)
 	if err != nil {
 		return e.fail(name, err)
 	}
 	r, err := repo.Open(ctx, st, o.repo.repo, s.provider)
 	if err != nil {
-		return e.fail(name, errors.Join(err, s.close()))
+		return e.fail(name, errors.Join(err, unopened(st), s.close()))
 	}
 	out := &reportWriter{w: e.stdout}
-	code, err := fn(r, out)
+	code, err := fn(r, st, out)
 	if cerr := errors.Join(r.Close(), s.close()); cerr != nil && err == nil {
 		err = cerr
 	}
@@ -225,7 +255,7 @@ func cmdBackup(ctx context.Context, e *env, args []string) int {
 	if err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (code int, err error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ prune.PolicyLister, w io.Writer) (code int, err error) {
 		log := slog.New(slog.NewTextHandler(e.stderr, nil))
 		snap, err := e.snapshotter(scfg, log)
 		if err != nil {
@@ -281,7 +311,7 @@ func cmdSnapshots(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ prune.PolicyLister, w io.Writer) (int, error) {
 		ids, err := r.ListSnapshots(ctx)
 		if err != nil {
 			return exitFailure, err
@@ -368,7 +398,7 @@ func cmdRestore(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ prune.PolicyLister, w io.Writer) (int, error) {
 		id, err := resolve(ctx, r, pos[0])
 		if err != nil {
 			return exitFailure, err
@@ -416,36 +446,57 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (int, error) {
+	// A policy can have removed the config or the keys, so verify names it also when
+	// the repository does not open.
+	policies := func(l prune.PolicyLister) error { return prune.CheckServerPolicies(ctx, l, o.repo.repo) }
+	return e.withRepoOr(ctx, name, &o, policies, func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error) {
 		var ids []seal.ID
 		for _, s := range pos {
 			id, err := resolve(ctx, r, s)
 			if err != nil {
-				return exitFailure, err
+				// A policy can have removed the snapshot too.
+				return exitFailure, errors.Join(err, policies(l))
 			}
 			ids = append(ids, id)
 		}
+		// The data comes first: an identity that may read the repository and not
+		// the policies still learns what is damaged.
 		rep, err := restore.Verify(ctx, r, restore.VerifyOptions{Snapshots: ids})
+		perr := policies(l)
 		if err != nil && (rep == nil || len(rep.Problems) == 0 ||
 			errors.Is(err, restore.ErrRepository) || errors.Is(err, restore.ErrCanceled)) {
-			return exitFailure, err
+			return exitFailure, errors.Join(err, perr)
 		}
 		out := verifyReport{
 			Snapshots: rep.Snapshots, Indexes: rep.Indexes, Packs: rep.Packs,
 			Chunks: rep.Chunks, Files: rep.Files, Bytes: rep.Bytes,
-			Problems: make([]problem, 0, len(rep.Problems)),
+			Problems: make([]problem, 0, len(rep.Problems)+1),
+		}
+		// A policy that covers the repository is a problem like the others, and
+		// so are policies that cannot be read.
+		var policy *prune.Error
+		if errors.As(perr, &policy) {
+			out.Problems = append(out.Problems, problem{
+				Op: policy.Op, Object: policy.Object, Kind: policy.Err.Error(), Error: policy.Error(),
+			})
 		}
 		for _, p := range rep.Problems {
 			out.Problems = append(out.Problems, problem{
 				Op: p.Op, Object: p.Object, Chunk: p.Chunk, Kind: p.Err.Error(), Error: p.Error(),
 			})
 		}
+		// Policies that cannot be read are a check not made, so on their own
+		// they fail the command instead of counting as a fault found.
 		code := exitOK
-		if len(out.Problems) > 0 {
+		var failure error
+		switch {
+		case len(rep.Problems) > 0 || errors.Is(perr, prune.ErrServerPolicy):
 			code = exitProblems
+		case perr != nil:
+			code, failure = exitFailure, perr
 		}
 		if *asJSON {
-			return code, writeJSON(w, out)
+			return code, errors.Join(writeJSON(w, out), failure)
 		}
 		fmt.Fprintf(w, "checked %d snapshots, %d indexes, %d packs, %d chunks, %d files (%d bytes)\n",
 			out.Snapshots, out.Indexes, out.Packs, out.Chunks, out.Files, out.Bytes)
@@ -457,7 +508,7 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 		} else {
 			fmt.Fprintf(w, "%d problems found\n", len(out.Problems))
 		}
-		return code, nil
+		return code, failure
 	})
 }
 
@@ -474,6 +525,8 @@ type pruneReport struct {
 	RemovedBytes int64        `json:"removed_bytes"`
 	Partial      int          `json:"partial"`
 	UnusedBytes  int64        `json:"unused_bytes"`
+	Missing      []seal.ID    `json:"missing"`
+	Dropped      int          `json:"dropped"`
 }
 
 // pruneGroup is one host's snapshots of one directory, which the policy
@@ -523,7 +576,7 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 	if err != nil {
 		return e.fail(name, err)
 	}
-	pr, err := prune.Open(ctx, st, rf.repo, s.provider)
+	pr, err := openPruner(ctx, st, rf.repo, s.provider)
 	if err != nil {
 		return e.fail(name, errors.Join(err, s.close()))
 	}
@@ -538,6 +591,7 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 		DryRun: rep.DryRun, Kept: nonNil(rep.Kept), Forgotten: nonNil(rep.Forgotten), Groups: pruneGroups(rep.Groups),
 		Superseded: nonNil(rep.Superseded), Marked: rep.Marked, Removed: nonNil(rep.Removed),
 		RemovedBytes: rep.RemovedBytes, Partial: rep.Partial, UnusedBytes: rep.UnusedBytes,
+		Missing: nonNil(rep.Missing), Dropped: rep.Dropped,
 	}
 	if rep.Index != (seal.ID{}) {
 		out.Index = rep.Index.String()
@@ -557,6 +611,23 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 	return exitOK
 }
 
+// openPruner opens the repository under prefix to prune it. It first reads the
+// lifecycle policies of the server, and when one covers the repository, or they
+// cannot be read, it fails with that error and does not open the repository: ctx can
+// have no deadline, and the reads of the open could wait for ever. A policy that
+// covers the repository can have removed the config or the keys, which only the open
+// would show, so the error says that it can.
+func openPruner(ctx context.Context, st store.PruneStore, prefix string, p *keyseam.PassphraseProvider) (*prune.Pruner, error) {
+	err := prune.CheckServerPolicies(ctx, st, prefix)
+	if errors.Is(err, prune.ErrServerPolicy) {
+		return nil, fmt.Errorf("%w; such a policy can already have removed the config or the keys of the repository", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return prune.Open(ctx, st, prefix, p)
+}
+
 func checkPolicy(pol prune.Policy, grace time.Duration) error {
 	switch {
 	case pol.Last < 0 || pol.Within < 0 || pol.Daily < 0 || pol.Weekly < 0 || pol.Monthly < 0 || pol.Yearly < 0:
@@ -570,9 +641,9 @@ func checkPolicy(pol prune.Policy, grace time.Duration) error {
 }
 
 func printPrune(w io.Writer, r pruneReport) {
-	verb := "removed"
+	verb, drop := "removed", "dropped"
 	if r.DryRun {
-		verb = "would remove"
+		verb, drop = "would remove", "would drop"
 		fmt.Fprintln(w, "dry run: nothing was written or removed")
 	}
 	fmt.Fprintf(w, "kept %d snapshots, forgot %d\n", len(r.Kept), len(r.Forgotten))
@@ -592,6 +663,15 @@ func printPrune(w io.Writer, r pruneReport) {
 		verb, len(r.Removed), r.RemovedBytes, r.Marked)
 	if r.Partial > 0 {
 		fmt.Fprintf(w, "%d partly used packs hold %d unused bytes\n", r.Partial, r.UnusedBytes)
+	}
+	if len(r.Missing) > 0 {
+		fmt.Fprintf(w, "%d packs that an index names are not in the store\n", len(r.Missing))
+	}
+	for _, id := range r.Missing {
+		fmt.Fprintf(w, "  missing %s\n", id)
+	}
+	if r.Dropped > 0 {
+		fmt.Fprintf(w, "%s %d index entries of missing packs\n", drop, r.Dropped)
 	}
 }
 

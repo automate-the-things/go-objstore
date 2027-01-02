@@ -25,10 +25,25 @@ type fakeClient struct {
 	stream  bool  // Get returns a Reader instead of Data
 	nilRes  bool  // Get and List return a nil result
 	puts    int
+
+	policies []*objstore.LifecyclePolicy
 }
 
 func newFakeClient() *fakeClient {
 	return &fakeClient{objects: map[string][]byte{}}
+}
+
+func (f *fakeClient) GetPolicies(_ context.Context, prefix string) ([]*objstore.LifecyclePolicy, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []*objstore.LifecyclePolicy
+	for _, p := range f.policies {
+		if prefix == "" || p.Prefix == prefix {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeClient) Put(_ context.Context, key string, data []byte, _ *objstore.Metadata) (*objstore.PutResult, error) {
@@ -278,6 +293,86 @@ func TestSDK(t *testing.T) {
 
 	if _, err := NewSDK(nil); !errors.Is(err, ErrBackend) {
 		t.Fatalf("NewSDK(nil) = %v", err)
+	}
+}
+
+// TestMemoryGetPolicies has a store without a server answer that it has no policies.
+func TestMemoryGetPolicies(t *testing.T) {
+	if got, err := NewMemory().GetPolicies(context.Background(), ""); err != nil || len(got) != 0 {
+		t.Fatalf("GetPolicies = %v, %v, want no policies", got, err)
+	}
+}
+
+func TestSDKGetPolicies(t *testing.T) {
+	f := newFakeClient()
+	f.policies = []*objstore.LifecyclePolicy{{ID: "a", Prefix: "p/"}, {ID: "b", Prefix: "q/"}}
+	s, err := NewSDK(f)
+	if err != nil {
+		t.Fatalf("NewSDK: %v", err)
+	}
+	ctx := context.Background()
+	if got, err := s.GetPolicies(ctx, ""); err != nil || len(got) != 2 {
+		t.Fatalf("GetPolicies = %v, %v, want both policies", got, err)
+	}
+	if got, err := s.GetPolicies(ctx, "q/"); err != nil || len(got) != 1 || got[0].ID != "b" {
+		t.Fatalf("GetPolicies(q/) = %v, %v, want policy b", got, err)
+	}
+	f.err = errors.New("permission denied")
+	_, err = s.GetPolicies(ctx, "")
+	assertStoreError(t, err, ErrBackend)
+	assertStoreError(t, err, f.err)
+}
+
+// pagedClient answers each List with the page of the token it is given. It
+// fails the test when it is asked for far more pages than it has.
+type pagedClient struct {
+	*fakeClient
+	t     *testing.T
+	pages map[string]*objstore.ListResult
+	calls int
+}
+
+func (c *pagedClient) List(_ context.Context, opts *objstore.ListOptions) (*objstore.ListResult, error) {
+	if c.calls++; c.calls > 2*len(c.pages)+2 {
+		c.t.Fatalf("List does not end: %d calls for %d pages", c.calls, len(c.pages))
+	}
+	return c.pages[opts.ContinueFrom], nil
+}
+
+// TestSDKListTruncated lists from a server that says more names follow and gives
+// no token that leads to them. The names read so far are not the whole answer.
+func TestSDKListTruncated(t *testing.T) {
+	page := func(key, next string, truncated bool) *objstore.ListResult {
+		return &objstore.ListResult{Objects: []*objstore.ObjectInfo{{Key: key}}, NextToken: next, Truncated: truncated}
+	}
+	for name, tc := range map[string]struct {
+		pages map[string]*objstore.ListResult
+		want  []string
+	}{
+		"no token":            {pages: map[string]*objstore.ListResult{"": page("a", "", true)}},
+		"no token, page two":  {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "", true)}},
+		"same token":          {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "1", true)}},
+		"tokens in a circle":  {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "2", true), "2": page("c", "1", true)}},
+		"complete":            {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "", false)}, want: []string{"a", "b"}},
+		"token after the end": {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "1", false)}, want: []string{"a", "b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := NewSDK(&pagedClient{fakeClient: newFakeClient(), t: t, pages: tc.pages})
+			if err != nil {
+				t.Fatalf("NewSDK: %v", err)
+			}
+			names, err := s.List(context.Background(), "")
+			if tc.want != nil {
+				if err != nil || !slices.Equal(names, tc.want) {
+					t.Fatalf("List = %v, %v; want %v", names, err, tc.want)
+				}
+				return
+			}
+			assertStoreError(t, err, ErrBackend)
+			if names != nil {
+				t.Fatalf("List = %v with an error", names)
+			}
+		})
 	}
 }
 

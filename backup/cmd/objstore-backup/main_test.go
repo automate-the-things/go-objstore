@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -345,12 +346,7 @@ func TestVerifyProblems(t *testing.T) {
 	h := newHarness(t)
 	h.must(exitOK, h.repo("init")...)
 	h.must(exitOK, h.repo("backup", h.source(map[string]string{"a.txt": "hello"}))...)
-	var packs []string
-	h.st.Each(func(name string, _ []byte) {
-		if strings.Contains(name, "/packs/") {
-			packs = append(packs, name)
-		}
-	})
+	packs := h.packs()
 	if len(packs) == 0 {
 		t.Fatal("no pack written")
 	}
@@ -372,6 +368,79 @@ func TestVerifyProblems(t *testing.T) {
 
 	h.st.Delete(packs[0])
 	h.must(exitProblems, h.repo("verify")...)
+}
+
+// packs returns the names of the stored packs.
+func (h *harness) packs() []string {
+	var names []string
+	h.st.Each(func(name string, _ []byte) {
+		if strings.Contains(name, "/packs/") {
+			names = append(names, name)
+		}
+	})
+	return names
+}
+
+// TestPruneMissingPack prunes after the pack of a forgotten snapshot is lost,
+// before and after the grace period, and checks that each report names the pack
+// and counts the index entries it dropped.
+func TestPruneMissingPack(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "hello"})
+	h.must(exitOK, h.repo("backup", src)...)
+	lost := h.packs()
+	if len(lost) != 1 {
+		t.Fatalf("%d packs written, want 1", len(lost))
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("other data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.must(exitOK, h.repo("backup", src)...)
+	h.st.Delete(lost[0])
+	id := lost[0][strings.LastIndex(lost[0], "/")+1:]
+
+	prune := func(args ...string) string {
+		t.Helper()
+		return h.must(exitOK, h.pruner(append([]string{"prune", "--keep-last", "1"}, args...)...)...)
+	}
+	text := func(out string, missing bool, dropped string) {
+		t.Helper()
+		if got := strings.Contains(out, "1 packs that an index names are not in the store\n  missing "+id+"\n"); got != missing {
+			t.Errorf("prune names the missing pack: %v, want %v\n%s", got, missing, out)
+		}
+		if dropped == "" && strings.Contains(out, "index entries of missing packs") ||
+			!strings.Contains(out, dropped) {
+			t.Errorf("prune does not report %q dropped\n%s", dropped, out)
+		}
+	}
+	report := func(out string, missing []string, dropped int) {
+		t.Helper()
+		var got struct {
+			Missing []string `json:"missing"`
+			Dropped *int     `json:"dropped"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Missing == nil || !slices.Equal(got.Missing, missing) || got.Dropped == nil || *got.Dropped != dropped {
+			t.Errorf("prune --json, want missing %q and %d dropped\n%s", missing, dropped, out)
+		}
+	}
+	const would, did = "\nwould drop 1 index entries of missing packs\n", "\ndropped 1 index entries of missing packs\n"
+
+	text(prune("--dry-run"), true, "")
+	report(prune("--dry-run", "--json"), []string{id}, 0)
+	report(prune("--json"), []string{id}, 0)
+	text(prune(), true, "")
+
+	time.Sleep(10 * time.Millisecond)
+	text(prune("--grace", "1ms", "--dry-run"), true, would)
+	report(prune("--grace", "1ms", "--dry-run", "--json"), []string{id}, 1)
+	text(prune("--grace", "1ms"), true, did)
+	report(prune("--json"), nil, 0)
+	text(prune(), false, "")
 }
 
 func TestOutputFailures(t *testing.T) {

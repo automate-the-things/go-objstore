@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -281,6 +282,69 @@ func TestStoreFailures(t *testing.T) {
 	// A provider that fails for another reason than a wrong key stops Open.
 	_, err := Open(ctx, good, testPrefix, brokenProvider{})
 	assertRepoError(t, err, errHSM)
+}
+
+// canceling is a store that calls cancel after each read that succeeds.
+type canceling struct {
+	store.Store
+	cancel context.CancelFunc
+}
+
+func (c *canceling) Get(ctx context.Context, name string) ([]byte, error) {
+	data, err := c.Store.Get(ctx, name)
+	if err == nil {
+		c.cancel()
+	}
+	return data, err
+}
+
+// TestReuseCanceled cancels a run while it checks a stored pack that it wants to
+// reuse. The check stops at the next chunk, and the pack is not recorded.
+func TestReuseCanceled(t *testing.T) {
+	r, st := newRepo(t)
+	chunks := [][]byte{[]byte("first"), []byte("second"), []byte("third")}
+	add := func(p *Packer) {
+		t.Helper()
+		for _, c := range chunks {
+			id, err := r.ChunkID(c)
+			if err != nil {
+				t.Fatalf("ChunkID: %v", err)
+			}
+			if err := p.Add(context.Background(), id, c); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+		}
+	}
+	stopped := r.NewPacker()
+	add(stopped)
+	if err := stopped.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	last := stopped.Entries()[2]
+	name := r.Layout().Name(KindPack, last.Pack)
+	intact, err := st.Get(context.Background(), name)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	damaged := bytes.Clone(intact)
+	damaged[last.Offset+uint64(last.Length)-1] ^= 1
+
+	for what, pack := range map[string][]byte{"intact": intact, "last chunk damaged": damaged} {
+		t.Run(what, func(t *testing.T) {
+			st.Replace(name, pack)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			under := r.st
+			defer func() { r.st = under }()
+			r.st = &canceling{Store: under, cancel: cancel}
+			p := r.NewPacker()
+			add(p)
+			assertRepoError(t, p.Flush(ctx), context.Canceled)
+			if written, reused := p.Written(); written != 0 || reused != 0 || len(p.Entries()) != 0 {
+				t.Fatalf("%d packs written, %d reused, %d entries; want none", written, reused, len(p.Entries()))
+			}
+		})
+	}
 }
 
 func TestLayout(t *testing.T) {

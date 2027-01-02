@@ -815,6 +815,102 @@ func TestLocal_Exists_InvalidKey(t *testing.T) {
 	}
 }
 
+// TestLocal_Exists_DirectoryIsNotAnObject checks that a key that names only the
+// directory of nested keys does not exist, and that an object whose metadata
+// file is missing still does.
+func TestLocal_Exists_DirectoryIsNotAnObject(t *testing.T) {
+	dir := t.TempDir()
+	storage := local.New()
+	if err := storage.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatalf("configure storage: %v", err)
+	}
+	if err := storage.Put("photos/2026/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "photos", "2026", "a.jpg"+common.MetadataSuffix)); err != nil {
+		t.Fatalf("remove the metadata file: %v", err)
+	}
+
+	for key, want := range map[string]bool{
+		"photos":            false,
+		"photos/2026":       false,
+		"photos/2026/a.jpg": true,
+	} {
+		got, err := storage.Exists(context.Background(), key)
+		if err != nil {
+			t.Errorf("Exists(%q): %v", key, err)
+		}
+		if got != want {
+			t.Errorf("Exists(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
+// readAllEncrypter is an at-rest encrypter, and the factory of itself, that
+// reads its whole input and keeps the bytes as they are.
+type readAllEncrypter struct{}
+
+func (e readAllEncrypter) GetEncrypter(string) (common.Encrypter, error) { return e, nil }
+func (readAllEncrypter) DefaultKeyID() string                            { return "key" }
+func (readAllEncrypter) Close() error                                    { return nil }
+func (readAllEncrypter) Algorithm() string                               { return "none" }
+func (readAllEncrypter) KeyID() string                                   { return "key" }
+
+func (e readAllEncrypter) Encrypt(ctx context.Context, plaintext io.Reader) (io.ReadCloser, error) {
+	return e.Decrypt(ctx, plaintext)
+}
+
+func (readAllEncrypter) Decrypt(_ context.Context, ciphertext io.Reader) (io.ReadCloser, error) {
+	data, err := io.ReadAll(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// TestLocal_Get_DirectoryIsNotFound checks that a read of a key that names only
+// the directory of nested keys is not found, with and without at-rest
+// encryption, and that the nested object is still read.
+func TestLocal_Get_DirectoryIsNotFound(t *testing.T) {
+	for name, factory := range map[string]common.EncrypterFactory{
+		"plain":     nil,
+		"encrypted": readAllEncrypter{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := local.New()
+			if err := storage.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
+				t.Fatalf("configure storage: %v", err)
+			}
+			if factory != nil {
+				storage.(*local.Local).SetAtRestEncrypterFactory(factory)
+			}
+			if err := storage.Put("photos/2026/a.jpg", strings.NewReader("data")); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+
+			for _, key := range []string{"photos", "photos/2026"} {
+				reader, err := storage.GetWithContext(context.Background(), key)
+				if err == nil {
+					_ = reader.Close()
+				}
+				if !errors.Is(err, common.ErrKeyNotFound) {
+					t.Errorf("GetWithContext(%q): error %v, want %v", key, err, common.ErrKeyNotFound)
+				}
+			}
+
+			reader, err := storage.GetWithContext(context.Background(), "photos/2026/a.jpg")
+			if err != nil {
+				t.Fatalf("get the nested object: %v", err)
+			}
+			defer func() { _ = reader.Close() }()
+			data, err := io.ReadAll(reader)
+			if err != nil || string(data) != "data" {
+				t.Errorf("nested object: %q, %v, want %q", data, err, "data")
+			}
+		})
+	}
+}
+
 // Test metadata operations
 func TestLocal_PutWithMetadata_Success(t *testing.T) {
 	tempDir := createTempDir(t)

@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -38,6 +39,9 @@ import (
 const (
 	fieldStatus = "status"
 	fieldError  = "error"
+
+	actionDelete  = "delete"
+	actionArchive = "archive"
 )
 
 // ErrCodeForbidden is the JSON-RPC error code returned when authorization is
@@ -148,6 +152,14 @@ func (h *Handler) keyRef(key string) string {
 	return h.backend + ":" + key
 }
 
+// metadataError returns the error to report when reading the metadata of key
+// failed with err. An object that exists is never reported as absent.
+func (h *Handler) metadataError(ctx context.Context, key string, err error) error {
+	return metaerr.MetadataError(err, func() (bool, error) {
+		return objstore.Exists(ctx, h.keyRef(key))
+	})
+}
+
 // Handle processes a JSON-RPC request and returns a response
 func (h *Handler) Handle(ctx context.Context, req *Request) *Response {
 	// Enforce authentication + authorization before dispatch. Health/ping are
@@ -251,7 +263,8 @@ func (h *Handler) handleGet(ctx context.Context, req *Request) *Response {
 	// Get object using facade
 	reader, err := objstore.GetWithContext(ctx, h.keyRef(params.Key))
 	if err != nil {
-		return h.backendErrorResponse(req.ID, err)
+		// A backend can read the metadata to open the data.
+		return h.backendErrorResponse(req.ID, h.metadataError(ctx, params.Key, err))
 	}
 	defer reader.Close()
 
@@ -367,9 +380,9 @@ func (h *Handler) handleGetMetadata(ctx context.Context, req *Request) *Response
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
-	metadata, err := objstore.GetMetadata(ctx, h.keyRef(params.Key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, h.keyRef(params.Key)))
 	if err != nil {
-		return h.backendErrorResponse(req.ID, err)
+		return h.backendErrorResponse(req.ID, h.metadataError(ctx, params.Key, err))
 	}
 
 	result := &MetadataParams{
@@ -442,6 +455,16 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 	var params PolicyParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
+	}
+
+	if params.ID == "" {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, "id is required")
+	}
+	if params.Action == "" {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, "action is required")
+	}
+	if params.Action != actionDelete && params.Action != actionArchive {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, "action must be 'delete' or 'archive'")
 	}
 
 	// retention_seconds takes precedence over after_days when positive,

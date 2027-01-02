@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -25,12 +24,25 @@ import (
 type UnixClient struct {
 	socketPath string
 	config     *ClientConfig
-	conn       net.Conn
-	reader     *bufio.Reader // wraps conn; recreated together with it in dial
-	closed     bool
-	mu         sync.Mutex // serialises request/response pairs on the single conn
-	nextID     atomic.Int64
+	connect    func(ctx context.Context, network, address string) (net.Conn, error)
+
+	// turn holds one token while a call or Close owns conn and reader, so that
+	// requests and responses stay paired. Unlike a mutex, a call can stop
+	// waiting for it.
+	turn   chan struct{}
+	conn   net.Conn
+	reader *bufio.Reader // wraps conn; recreated together with it in dial
+
+	// life ends when Close calls shut. A call that waits for its turn or dials
+	// ends with it; an exchange in progress does not.
+	life context.Context
+	shut context.CancelFunc
+
+	nextID atomic.Int64
 }
+
+// errUnixClientClosed is what a call returns once Close has been called.
+var errUnixClientClosed = fmt.Errorf("%w: client is closed", ErrConnectionFailed)
 
 // newUnixClient creates a new Unix-socket client.
 func newUnixClient(config *ClientConfig) (*UnixClient, error) {
@@ -41,26 +53,35 @@ func newUnixClient(config *ClientConfig) (*UnixClient, error) {
 		return nil, fmt.Errorf("%w: socket path (Address) is required for unix protocol", ErrInvalidConfig)
 	}
 
+	life, shut := context.WithCancel(context.Background())
 	c := &UnixClient{
 		socketPath: config.Address,
 		config:     config,
+		connect:    (&net.Dialer{}).DialContext,
+		turn:       make(chan struct{}, 1),
+		life:       life,
+		shut:       shut,
 	}
 
-	if err := c.dial(); err != nil {
+	if err := c.dial(life); err != nil {
+		shut()
 		return nil, err
 	}
 
 	return c, nil
 }
 
-// dial establishes (or re-establishes) the connection.
-func (c *UnixClient) dial() error {
+// dial establishes (or re-establishes) the connection. It stops at the
+// connection timeout or when ctx ends, whichever comes first.
+func (c *UnixClient) dial(ctx context.Context) error {
 	timeout := 10 * time.Second
 	if c.config.ConnectionTimeout > 0 {
 		timeout = c.config.ConnectionTimeout
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
-	conn, err := net.DialTimeout("unix", c.socketPath, timeout)
+	conn, err := c.connect(ctx, "unix", c.socketPath)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrConnectionFailed, err)
 	}
@@ -70,10 +91,66 @@ func (c *UnixClient) dial() error {
 	return nil
 }
 
+// acquire waits until no other call uses the connection, until ctx ends or until
+// the client is closed.
+func (c *UnixClient) acquire(ctx context.Context) error {
+	const step = "wait for the connection"
+	select {
+	case c.turn <- struct{}{}:
+	case <-c.life.Done():
+		return errUnixClientClosed
+	case <-ctx.Done():
+		return c.failure(ctx, step, ctx.Err())
+	}
+	// The turn can come free at the moment the context or the client ends.
+	if c.life.Err() != nil {
+		c.release()
+		return errUnixClientClosed
+	}
+	if err := ctx.Err(); err != nil {
+		c.release()
+		return c.failure(ctx, step, err)
+	}
+	return nil
+}
+
+// release hands the connection to the next call.
+func (c *UnixClient) release() {
+	<-c.turn
+}
+
+// redial replaces a connection that an earlier failure dropped. It fails when
+// the client is closed before the new connection is there. Callers must hold the
+// turn.
+func (c *UnixClient) redial(ctx context.Context) error {
+	dialCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(c.life, cancel)()
+
+	err := c.dial(dialCtx)
+	if c.life.Err() != nil {
+		// Close has yet to get the turn, and then it closes a new connection.
+		return errUnixClientClosed
+	}
+	if err != nil {
+		return c.failure(ctx, "dial", err)
+	}
+	return nil
+}
+
+// failure returns the error of a step that failed with err. When ctx ended, that
+// is the reason, and not what the step made of it.
+func (c *UnixClient) failure(ctx context.Context, step string, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
+	return fmt.Errorf("%s: %w", step, err)
+}
+
 // dropConn closes the current connection and marks it nil so the next call
 // re-dials lazily.  The server closes idle connections (30s read deadline),
 // so any write/read failure or protocol violation must not poison the client
-// permanently.  Callers must hold c.mu.
+// permanently.  Callers must hold the turn.
 func (c *UnixClient) dropConn() {
 	if c.conn != nil {
 		// The connection is being dropped because it already failed; a
@@ -85,23 +162,57 @@ func (c *UnixClient) dropConn() {
 }
 
 // call sends a single JSON-RPC request and decodes the result into dest.
-// The connection is locked for the duration of each call so multiple
-// goroutines can share one UnixClient safely.
+// Calls take turns on the connection, so multiple goroutines can share one
+// UnixClient safely. The whole call, with the wait for its turn and a new dial,
+// ends with ctx, or after the configured request timeout when ctx has no
+// deadline. Close ends the wait and the dial, but not an exchange that has begun:
+// the server can have done what the request asks for, and the caller gets its answer.
 func (c *UnixClient) call(ctx context.Context, method string, params any, dest any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.closed {
-		return fmt.Errorf("%w: client is closed", ErrConnectionFailed)
+	if _, ok := ctx.Deadline(); !ok && c.config.RequestTimeout > 0 {
+		var cancelTimeout context.CancelFunc
+		ctx, cancelTimeout = context.WithTimeout(ctx, c.config.RequestTimeout)
+		defer cancelTimeout()
 	}
+
+	if err := c.acquire(ctx); err != nil {
+		return err
+	}
+	defer c.release()
 
 	// Re-dial lazily after a previous failure dropped the connection.
 	if c.conn == nil {
-		if err := c.dial(); err != nil {
+		if err := c.redial(ctx); err != nil {
 			return err
 		}
 	}
 
+	// A blocked read or write does not see ctx: closing the connection ends it.
+	conn := c.conn
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer func() {
+		if !stop() {
+			c.dropConn()
+		}
+	}()
+
+	return c.exchange(ctx, method, params, dest)
+}
+
+// callFields is call for a result that must have the fields of names, which the
+// server sends for every success.
+func (c *UnixClient) callFields(ctx context.Context, method string, params, dest any, names ...string) error {
+	var raw json.RawMessage
+	if err := c.call(ctx, method, params, &raw); err != nil {
+		return err
+	}
+	return decodeFields(raw, dest, method+" answer", names...)
+}
+
+// exchange writes one request to the connection and reads its response. A
+// response without a result is an error, also when dest is nil: nothing in it says
+// that the server did what the request asks for. A null result is an error unless
+// dest is nil. Callers must hold the turn.
+func (c *UnixClient) exchange(ctx context.Context, method string, params any, dest any) error {
 	id := c.nextID.Add(1)
 
 	req := rpcRequest{
@@ -117,31 +228,16 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 	}
 	data = append(data, '\n')
 
-	// Apply the ctx deadline or configured request timeout; clear any stale
-	// deadline from a previous call otherwise. A failed SetDeadline would
-	// leave the request able to hang indefinitely, so surface it instead of
-	// ignoring it.
-	deadline := time.Time{}
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else if c.config.RequestTimeout > 0 {
-		deadline = time.Now().Add(c.config.RequestTimeout)
-	}
-	if err := c.conn.SetDeadline(deadline); err != nil {
-		c.dropConn()
-		return fmt.Errorf("set deadline: %w", err)
-	}
-
 	if _, err = c.conn.Write(data); err != nil {
 		c.dropConn()
-		return fmt.Errorf("write request: %w", err)
+		return c.failure(ctx, "write request", err)
 	}
 
 	// Read exactly one newline-delimited response.
 	line, err := c.reader.ReadBytes('\n')
 	if err != nil {
 		c.dropConn()
-		return fmt.Errorf("read response: %w", err)
+		return c.failure(ctx, "read response", err)
 	}
 
 	var resp rpcResponse
@@ -152,9 +248,15 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 
 	// A response carrying a different ID means the connection is desynced
 	// (e.g. a stale response from a timed-out call); it is poisoned and must
-	// not be reused.
+	// not be reused. Only an error may come without an ID: the server sends it so
+	// when it cannot read the request. Such an error names no request, so its code
+	// never becomes the outcome for the object of this call.
 	if respID, ok := resp.ID.(float64); !ok || int64(respID) != id {
 		c.dropConn()
+		if resp.ID == nil && resp.Error != nil {
+			return fmt.Errorf("%w: %s answer without a request ID: rpc error %d: %s",
+				ErrOperationFailed, method, resp.Error.Code, resp.Error.Message)
+		}
 		return fmt.Errorf("response id %v does not match request id %d", resp.ID, id)
 	}
 
@@ -162,12 +264,17 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 		return resp.Error.asSDKError("rpc")
 	}
 
-	if dest != nil && len(resp.Result) > 0 {
-		if err = json.Unmarshal(resp.Result, dest); err != nil {
-			return fmt.Errorf("unmarshal result: %w", err)
-		}
+	// Without a result, dest would keep its zero value, which reads like an
+	// answer: an empty and complete list, for example.
+	if len(resp.Result) == 0 || (dest != nil && string(resp.Result) == "null") {
+		return fmt.Errorf("%w: %s answer without a result", ErrOperationFailed, method)
 	}
-
+	if dest == nil {
+		return nil
+	}
+	if err = json.Unmarshal(resp.Result, dest); err != nil {
+		return fmt.Errorf("unmarshal result: %w", err)
+	}
 	return nil
 }
 
@@ -216,7 +323,7 @@ func (c *UnixClient) Get(ctx context.Context, key string) (*GetResult, error) {
 		} `json:"metadata"`
 	}
 
-	if err := c.call(ctx, "get", params, &result); err != nil {
+	if err := c.callFields(ctx, "get", params, &result, "data"); err != nil {
 		return nil, err
 	}
 
@@ -264,18 +371,20 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	}
 
 	var result struct {
-		Objects []struct {
-			Key          string `json:"key"`
-			Size         int64  `json:"size"`
-			LastModified string `json:"last_modified"`
-			ETag         string `json:"etag"`
-		} `json:"objects"`
-		NextCursor  string `json:"next_cursor"`
-		IsTruncated bool   `json:"is_truncated"`
+		Objects     []unixListEntry `json:"objects"`
+		NextCursor  string          `json:"next_cursor"`
+		IsTruncated *bool           `json:"is_truncated"`
 	}
 
 	if err := c.call(ctx, "list", params, &result); err != nil {
 		return nil, err
+	}
+	// An empty page has an empty list of objects.
+	if result.Objects == nil {
+		return nil, errNoObjectList
+	}
+	if result.IsTruncated == nil {
+		return nil, errNoCompletionFlag
 	}
 
 	objects := make([]*ObjectInfo, len(result.Objects))
@@ -298,7 +407,7 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	return &ListResult{
 		Objects:   objects,
 		NextToken: result.NextCursor,
-		Truncated: result.IsTruncated,
+		Truncated: *result.IsTruncated,
 	}, nil
 }
 
@@ -310,15 +419,13 @@ func (c *UnixClient) Exists(ctx context.Context, key string) (bool, error) {
 
 	params := map[string]string{"key": key}
 
-	var result struct {
-		Exists bool `json:"exists"`
-	}
+	var result existsAnswer
 
 	if err := c.call(ctx, "exists", params, &result); err != nil {
 		return false, err
 	}
 
-	return result.Exists, nil
+	return result.exists()
 }
 
 // GetMetadata retrieves object metadata.
@@ -370,7 +477,7 @@ func (c *UnixClient) Health(ctx context.Context) (*HealthStatus, error) {
 		Version string `json:"version"`
 	}
 
-	if err := c.call(ctx, "health", map[string]any{}, &result); err != nil {
+	if err := c.callFields(ctx, "health", map[string]any{}, &result, "status", "version"); err != nil {
 		return nil, err
 	}
 
@@ -423,7 +530,7 @@ func (c *UnixClient) RemovePolicy(ctx context.Context, policyID string) error {
 // GetPolicies retrieves lifecycle policies.
 func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*LifecyclePolicy, error) {
 	// The unix server returns policies as a BARE JSON array, and does not
-	// filter by prefix server-side; filter client-side.
+	// filter by prefix server-side; filter client-side. The array has no count.
 	var result []unixLifecyclePolicy
 	if err := c.call(ctx, "get_policies", map[string]any{}, &result); err != nil {
 		return nil, err
@@ -431,6 +538,13 @@ func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 
 	policies := make([]*LifecyclePolicy, 0, len(result))
 	for i := range result {
+		// Before the filter: a null entry has no prefix to compare.
+		if err := checkPolicyAction(i, result[i].ID, result[i].Action); err != nil {
+			return nil, err
+		}
+		if result[i].AfterDays == nil {
+			return nil, fmt.Errorf("%w: lifecycle policy %q without the field after_days", ErrOperationFailed, result[i].ID)
+		}
 		if prefix != "" && result[i].Prefix != prefix {
 			continue
 		}
@@ -447,7 +561,7 @@ func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		ObjectsProcessed int `json:"objects_processed"`
 	}
 
-	if err := c.call(ctx, "apply_policies", map[string]any{}, &result); err != nil {
+	if err := c.callFields(ctx, "apply_policies", map[string]any{}, &result, "policies_count", "objects_processed"); err != nil {
 		return nil, err
 	}
 
@@ -543,7 +657,7 @@ func (c *UnixClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 		Errors           []string `json:"errors"`
 	}
 
-	if err := c.call(ctx, "trigger_replication", params, &result); err != nil {
+	if err := c.callFields(ctx, "trigger_replication", params, &result, "objects_synced", "objects_failed", "bytes_transferred"); err != nil {
 		return nil, err
 	}
 
@@ -573,7 +687,7 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 		ObjectsFailed  int    `json:"objects_failed"`
 	}
 
-	if err := c.call(ctx, "get_replication_status", params, &result); err != nil {
+	if err := c.callFields(ctx, "get_replication_status", params, &result, "policy_id", "objects_synced", "objects_failed"); err != nil {
 		return nil, err
 	}
 
@@ -591,25 +705,40 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 	return status, nil
 }
 
-// Close closes the underlying connection and marks the client closed;
-// subsequent calls fail instead of re-dialling.  Idempotent.
+// Close marks the client closed and closes the connection. Calls that wait for
+// their turn or dial fail at once, and later calls fail instead of re-dialling. A
+// request that has been sent, or is being sent, still gets its answer: Close waits
+// for that call, until it ends or its context or request timeout ends it. A call
+// with neither can hold Close for as long as the server does not answer. Idempotent.
 func (c *UnixClient) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.shut()
 
-	if c.closed {
+	// Only the call whose exchange is in progress can still hold the turn for long.
+	c.turn <- struct{}{}
+	defer c.release()
+
+	if c.conn == nil {
 		return nil
 	}
-	c.closed = true
+	err := c.conn.Close()
+	c.conn = nil
+	c.reader = nil
+	return err
+}
 
-	if c.conn != nil {
-		err := c.conn.Close()
-		c.conn = nil
-		c.reader = nil
-		return err
-	}
+// unixListEntry matches the unix protocol ObjectInfo shape returned by list.
+type unixListEntry struct {
+	Key          string `json:"key"`
+	Size         int64  `json:"size"`
+	LastModified string `json:"last_modified"`
+	ETag         string `json:"etag"`
+}
 
-	return nil
+// UnmarshalJSON decodes a list entry and fails when a field is missing. The server
+// leaves out an empty ETag.
+func (e *unixListEntry) UnmarshalJSON(raw []byte) error {
+	type plain unixListEntry
+	return decodeFields(raw, (*plain)(e), "list entry", "key", "size", "last_modified")
 }
 
 // unixLifecyclePolicy matches the unix protocol PolicyParams shape returned
@@ -618,16 +747,17 @@ type unixLifecyclePolicy struct {
 	ID               string `json:"id"`
 	Prefix           string `json:"prefix"`
 	Action           string `json:"action"`
-	AfterDays        int64  `json:"after_days"`
+	AfterDays        *int64 `json:"after_days"`
 	RetentionSeconds int64  `json:"retention_seconds"`
 }
 
 // toModel converts the unix wire representation into the SDK LifecyclePolicy
-// type, preferring the exact retention_seconds over the rounded after_days.
+// type, preferring the exact retention_seconds over the rounded after_days, which
+// must not be nil.
 func (p *unixLifecyclePolicy) toModel() *LifecyclePolicy {
 	retention := p.RetentionSeconds
 	if retention == 0 {
-		retention = p.AfterDays * 86400
+		retention = *p.AfterDays * 86400
 	}
 	return &LifecyclePolicy{
 		ID:               p.ID,
@@ -646,6 +776,13 @@ type unixReplicationPolicy struct {
 	Destination     map[string]string `json:"destination"`
 	Enabled         bool              `json:"enabled"`
 	ReplicationMode string            `json:"replication_mode"`
+}
+
+// UnmarshalJSON decodes a replication policy and fails when a field is missing. The
+// server sends null for a destination without settings, and no replication mode.
+func (p *unixReplicationPolicy) UnmarshalJSON(raw []byte) error {
+	type plain unixReplicationPolicy
+	return decodeFields(raw, (*plain)(p), "replication policy", "id", "source_prefix", "destination_type", "enabled")
 }
 
 // toModel converts the unix wire representation into the SDK ReplicationPolicy type.

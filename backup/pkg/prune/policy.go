@@ -3,13 +3,98 @@ package prune
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+
+	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
+
+// PolicyLister lists the lifecycle policies of the server that a store is on. Every
+// store.PruneStore is one, so each run can check first that no such policy deletes
+// or archives objects of the repository.
+type PolicyLister interface {
+	// GetPolicies returns the policies whose prefix is prefix, or every policy
+	// when prefix is empty, as objstore.Client does.
+	GetPolicies(ctx context.Context, prefix string) ([]*objstore.LifecyclePolicy, error)
+}
+
+var _ PolicyLister = (store.PruneStore)(nil)
+
+// CheckServerPolicies fails with ErrServerPolicy, and names the policies, when a
+// policy of l that deletes or archives applies to a name of the repository
+// under prefix: its config or a name in one of the directories of its
+// layout. A policy applies to every name that begins with its prefix, so one with
+// a shorter prefix counts, and so does one for a part of a directory. A policy for
+// other names under prefix does not count, nor does one in a directory of the
+// layout with a prefix that begins no name there, such as packs/zz/. It fails with
+// ErrRepository when the policies cannot be read.
+func CheckServerPolicies(ctx context.Context, l PolicyLister, prefix string) error {
+	const op = "check server policies"
+	layout := repo.NewLayout(prefix)
+	policies, err := l.GetPolicies(ctx, "")
+	if err != nil {
+		return fromRepo(op, err)
+	}
+	var found []string
+	for _, p := range policies {
+		if p == nil || !covers(p.Prefix, layout) {
+			continue
+		}
+		switch action := strings.ToLower(p.Action); action {
+		case "delete", "archive":
+			found = append(found, fmt.Sprintf("%q (%s, prefix %q)", p.ID, action, p.Prefix))
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	slices.Sort(found)
+	return newError(op, strings.Join(found, ", "), ErrServerPolicy, nil)
+}
+
+// covers reports whether a policy for the names that begin with prefix applies to
+// a name that a repository with layout l can write.
+func covers(prefix string, l repo.Layout) bool {
+	if strings.HasPrefix(l.Config(), prefix) {
+		return true
+	}
+	for _, k := range []repo.Kind{repo.KindKey, repo.KindPack, repo.KindIndex, repo.KindSnapshot, repo.KindMark} {
+		if strings.HasPrefix(l.Dir(k), prefix) || beginsName(prefix, l, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// beginsName reports whether prefix, which goes on below the directory of kind k,
+// begins the name of an object of that kind. The layout is the only judge: a part
+// of the path in prefix is the start of the ID, or all of it, so beginsName fills
+// up each part to an ID and compares prefix with the name that l gives it.
+func beginsName(prefix string, l repo.Layout, k repo.Kind) bool {
+	rest, ok := strings.CutPrefix(prefix, l.Dir(k))
+	if !ok {
+		return false
+	}
+	fill := seal.ID{}.String()
+	for part := range strings.SplitSeq(rest, "/") {
+		if len(part) > len(fill) {
+			continue
+		}
+		id, err := seal.ParseID(part + fill[len(part):])
+		if err == nil && strings.HasPrefix(l.Name(k, id), prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 // Policy says which snapshots to keep. It applies to each group of snapshots
 // with the same host and root on its own: within a group, a snapshot is kept

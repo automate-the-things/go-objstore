@@ -85,11 +85,12 @@ func fromStore(op, name string, err error) *Error {
 	return newError(op, name, ErrStorage, err)
 }
 
-// fromSeal wraps a seal failure. An object that fails to authenticate or is
-// malformed is corrupt; anything else is a key failure.
+// fromSeal wraps a seal failure. An object that fails to authenticate, is
+// malformed or decompresses past the limit is corrupt; anything else is a key
+// failure.
 func fromSeal(op, name string, err error) *Error {
 	if errors.Is(err, seal.ErrOpen) || errors.Is(err, seal.ErrMalformed) ||
-		errors.Is(err, seal.ErrUnsupportedCompression) {
+		errors.Is(err, seal.ErrUnsupportedCompression) || errors.Is(err, seal.ErrTooLarge) {
 		return newError(op, name, ErrCorrupt, err)
 	}
 	return newError(op, name, ErrKeys, err)

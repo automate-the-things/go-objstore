@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 )
 
 // Resource represents an MCP resource
@@ -94,9 +95,9 @@ func (m *ResourceManager) ReadResource(ctx context.Context, uri string) (string,
 	key := m.uriToObjectKey(uri)
 
 	// Get metadata first to determine MIME type
-	metadata, err := objstore.GetMetadata(ctx, m.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, m.keyRef(key)))
 	if err != nil {
-		return "", "", err
+		return "", "", metadataError(ctx, m.keyRef(key), err)
 	}
 
 	mimeType := metadata.ContentType
@@ -107,7 +108,8 @@ func (m *ResourceManager) ReadResource(ctx context.Context, uri string) (string,
 	// Get the actual content
 	reader, err := objstore.GetWithContext(ctx, m.keyRef(key))
 	if err != nil {
-		return "", "", err
+		// A backend can read the metadata again to open the data.
+		return "", "", metadataError(ctx, m.keyRef(key), err)
 	}
 	defer func() { _ = reader.Close() }()
 

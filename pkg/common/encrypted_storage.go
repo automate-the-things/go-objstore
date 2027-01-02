@@ -15,6 +15,7 @@ package common
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -122,17 +123,73 @@ func (e *encryptedStorage) Get(key string) (io.ReadCloser, error) {
 	return e.GetWithContext(context.Background(), key)
 }
 
+// storedMetadata reads the metadata record of an object. A backend that returns
+// neither a record nor an error is reported as ErrMetadataNotFound, because
+// without the record the key of the object is unknown.
+func (e *encryptedStorage) storedMetadata(ctx context.Context, key string) (*Metadata, error) {
+	metadata, err := e.underlying.GetMetadata(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if metadata == nil {
+		return nil, fmt.Errorf("%w: %s", ErrMetadataNotFound, key)
+	}
+	return metadata, nil
+}
+
+// errRecordMissing is the error of a read or an update of an object that is stored
+// without its metadata record. It is a fault of the store, not an absent object.
+var errRecordMissing = fmt.Errorf("%w: the metadata of a stored object is missing", ErrInternal)
+
+// metadataReadError returns the error of a read whose metadata lookup failed
+// with err. When the lookup found nothing, it opens the data too: the missing
+// record of a stored object is an internal error, and an object whose data cannot
+// be read is reported with the error of the data read, as the underlying storage
+// reports it. A backend can need the record to open the data, so notFoundError
+// checks a data read that found nothing.
+func (e *encryptedStorage) metadataReadError(ctx context.Context, key string, err error) error {
+	if Classify(err) != CodeNotFound {
+		return err
+	}
+	data, dataErr := e.underlying.GetWithContext(ctx, key)
+	if dataErr != nil {
+		return e.notFoundError(ctx, key, dataErr)
+	}
+	_ = data.Close()
+	return errRecordMissing
+}
+
+// notFoundError returns the error of a read or an update that failed with err.
+// When err says that something was not found, it asks whether the object exists: the
+// missing record of a stored object is an internal error, and only an object that is
+// absent is reported as not found.
+func (e *encryptedStorage) notFoundError(ctx context.Context, key string, err error) error {
+	if Classify(err) != CodeNotFound {
+		return err
+	}
+	exists, existsErr := e.underlying.Exists(ctx, key)
+	if existsErr != nil {
+		return existsErr
+	}
+	if exists {
+		return errRecordMissing
+	}
+	return err
+}
+
 // GetWithContext retrieves and decrypts data from the underlying storage with context support.
+// It fails when the metadata that names the key cannot be read, with ErrInternal when
+// the object is stored and its record is not.
 // The returned ReadCloser's Close method closes both the decrypted stream and the underlying
 // encrypted reader, so the caller must not close encryptedData independently.
 func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	// Get metadata to determine which key was used for encryption
-	metadata, err := e.underlying.GetMetadata(ctx, key)
-	var keyID string
-	if err == nil && metadata != nil && metadata.Custom != nil {
-		keyID = metadata.Custom["encryption_key_id"]
+	metadata, err := e.storedMetadata(ctx, key)
+	if err != nil {
+		return nil, e.metadataReadError(ctx, key, err)
 	}
-	// If no key ID found in metadata, use default
+	// An object stored without a key ID uses the default key.
+	keyID := metadata.Custom["encryption_key_id"]
 	if keyID == "" {
 		keyID = e.defaultKeyID
 	}
@@ -140,7 +197,8 @@ func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.R
 	// Get the encrypted data
 	encryptedData, err := e.underlying.GetWithContext(ctx, key)
 	if err != nil {
-		return nil, err
+		// The record can be gone since the lookup.
+		return nil, e.notFoundError(ctx, key, err)
 	}
 
 	// Get encrypter for decryption — close encryptedData on any error path.
@@ -169,20 +227,20 @@ func (e *encryptedStorage) GetMetadata(ctx context.Context, key string) (*Metada
 	return e.underlying.GetMetadata(ctx, key)
 }
 
-// UpdateMetadata updates metadata for an object (metadata is not encrypted)
 // UpdateMetadata replaces the object's metadata but keeps every
 // "encryption_*" entry of the stored metadata: backends replace the whole
 // record, so without this an update would drop encryption_key_id and the
 // object would no longer decrypt after the default key changes. Caller
 // supplied "encryption_*" entries are ignored. The caller's metadata is not
-// modified.
+// modified, and nil counts as empty metadata. It fails with ErrInternal when the object is stored and its record
+// is not, because the key ID would be lost.
 func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metadata *Metadata) error {
 	if metadata == nil {
-		return e.underlying.UpdateMetadata(ctx, key, metadata)
+		metadata = &Metadata{}
 	}
-	existing, err := e.underlying.GetMetadata(ctx, key)
+	existing, err := e.storedMetadata(ctx, key)
 	if err != nil {
-		return err
+		return e.notFoundError(ctx, key, err)
 	}
 
 	updated := *metadata
@@ -192,11 +250,9 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 			updated.Custom[k] = v
 		}
 	}
-	if existing != nil {
-		for k, v := range existing.Custom {
-			if isEncryptionField(k) {
-				updated.Custom[k] = v
-			}
+	for k, v := range existing.Custom {
+		if isEncryptionField(k) {
+			updated.Custom[k] = v
 		}
 	}
 	if len(updated.Custom) == 0 {

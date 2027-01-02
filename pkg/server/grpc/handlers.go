@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -38,6 +39,9 @@ import (
 // Constants
 const (
 	principalUnknown = "unknown"
+
+	actionDelete  = "delete"
+	actionArchive = "archive"
 )
 
 // Error variables
@@ -58,6 +62,14 @@ func (s *Server) keyRef(key string) string {
 		return key
 	}
 	return s.backend + ":" + key
+}
+
+// metadataError returns the error to report when reading the metadata of key
+// failed with err. An object that exists is never reported as absent.
+func (s *Server) metadataError(ctx context.Context, key string, err error) error {
+	return metaerr.MetadataError(err, func() (bool, error) {
+		return objstore.Exists(ctx, s.keyRef(key))
+	})
 }
 
 // Put stores an object in the backend.
@@ -125,14 +137,15 @@ func (s *Server) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_G
 	// Get the object using facade
 	reader, err := objstore.GetWithContext(ctx, s.keyRef(req.Key))
 	if err != nil {
-		return mapError(err)
+		// A backend can read the metadata to open the data.
+		return mapError(s.metadataError(ctx, req.Key, err))
 	}
 	defer func() { _ = reader.Close() }()
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, s.keyRef(req.Key)))
 	if err != nil {
-		return mapError(err)
+		return mapError(s.metadataError(ctx, req.Key, err))
 	}
 
 	// Send metadata in the first response.  For zero-byte objects, reader.Read
@@ -278,13 +291,9 @@ func (s *Server) GetMetadata(ctx context.Context, req *objstorepb.GetMetadataReq
 	}
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, s.keyRef(req.Key)))
 	if err != nil {
-		return nil, mapError(err)
-	}
-
-	if metadata == nil {
-		return nil, status.Error(codes.NotFound, "object not found")
+		return nil, mapError(s.metadataError(ctx, req.Key, err))
 	}
 
 	return &objstorepb.MetadataResponse{
@@ -375,6 +384,13 @@ func (s *Server) AddPolicy(ctx context.Context, req *objstorepb.AddPolicyRequest
 
 	if req.Policy.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy ID is required")
+	}
+
+	if req.Policy.Action == "" {
+		return nil, status.Error(codes.InvalidArgument, "action is required")
+	}
+	if req.Policy.Action != actionDelete && req.Policy.Action != actionArchive {
+		return nil, status.Error(codes.InvalidArgument, "action must be 'delete' or 'archive'")
 	}
 
 	// Convert proto policy to common.LifecyclePolicy

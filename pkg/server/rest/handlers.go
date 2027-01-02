@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 	"github.com/jeremyhahn/go-objstore/pkg/validation"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -68,6 +70,14 @@ func (h *Handler) keyRef(key string) string {
 		return key
 	}
 	return h.backend + ":" + key
+}
+
+// metadataError returns the error to report when reading the metadata of key
+// failed with err. An object that exists is never reported as absent.
+func (h *Handler) metadataError(ctx context.Context, key string, err error) error {
+	return metaerr.MetadataError(err, func() (bool, error) {
+		return objstore.Exists(ctx, h.keyRef(key))
+	})
 }
 
 // PutObject handles object upload
@@ -188,16 +198,18 @@ func (h *Handler) GetObject(c *gin.Context) {
 	}
 
 	// Get metadata first to set headers
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(c.Request.Context(), h.keyRef(key)))
 	if err != nil {
-		RespondWithError(c, http.StatusNotFound, common.SanitizeErrorMessage(err))
+		RespondWithBackendError(c, h.metadataError(c.Request.Context(), key, err))
 		return
 	}
 
 	// Get the object using facade
 	reader, err := objstore.GetWithContext(c.Request.Context(), h.keyRef(key))
 	if err != nil {
-		RespondWithError(c, http.StatusNotFound, common.SanitizeErrorMessage(err))
+		// A backend reads the metadata for the data too, so its failure here is
+		// told apart from an absent object in the same way.
+		RespondWithBackendError(c, h.metadataError(c.Request.Context(), key, err))
 		return
 	}
 	defer func() { _ = reader.Close() }()
@@ -315,7 +327,7 @@ func (h *Handler) HeadObject(c *gin.Context) {
 	}
 
 	// Get metadata to set headers
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(c.Request.Context(), h.keyRef(key)))
 	if err == nil {
 		if metadata.ContentType != "" {
 			c.Header("Content-Type", metadata.ContentType)
@@ -392,14 +404,9 @@ func (h *Handler) GetObjectMetadata(c *gin.Context) {
 		key = key[1:]
 	}
 
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(c.Request.Context(), h.keyRef(key)))
 	if err != nil {
-		RespondWithBackendError(c, err)
-		return
-	}
-
-	if metadata == nil {
-		RespondWithError(c, http.StatusNotFound, "object not found")
+		RespondWithBackendError(c, h.metadataError(c.Request.Context(), key, err))
 		return
 	}
 

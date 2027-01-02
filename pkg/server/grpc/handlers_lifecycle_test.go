@@ -22,6 +22,9 @@ import (
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	_ "github.com/jeremyhahn/go-objstore/pkg/factory" // Import factory to register archivers
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // mockLifecycleStorage extends mockStorage with lifecycle policy management
@@ -353,6 +356,44 @@ func TestAddPolicy(t *testing.T) {
 				if resp.Message == "" {
 					t.Error("AddPolicy() message is empty")
 				}
+			}
+		})
+	}
+}
+
+// TestAddPolicyRefusesUnknownAction checks that a policy without a known action
+// is refused as an invalid argument and never reaches the store.
+func TestAddPolicyRefusesUnknownAction(t *testing.T) {
+	tests := []struct {
+		name    string
+		action  string
+		wantMsg string
+	}{
+		{name: "no action", action: "", wantMsg: "action is required"},
+		{name: "unknown action", action: "transition", wantMsg: "action must be 'delete' or 'archive'"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storage := newMockLifecycleStorage()
+			server, err := newTestServer(t, storage)
+			if err != nil {
+				t.Fatalf("Failed to create server: %v", err)
+			}
+
+			_, err = server.AddPolicy(context.Background(), &objstorepb.AddPolicyRequest{
+				Policy: &objstorepb.LifecyclePolicy{
+					Id:               "p1",
+					Prefix:           "logs/",
+					RetentionSeconds: 86400,
+					Action:           tt.action,
+				},
+			})
+			if got := status.Convert(err); got.Code() != codes.InvalidArgument || got.Message() != tt.wantMsg {
+				t.Errorf("AddPolicy() = %v %q, want %v %q", got.Code(), got.Message(), codes.InvalidArgument, tt.wantMsg)
+			}
+			if len(storage.policies) != 0 {
+				t.Errorf("the refused policy was stored: %+v", storage.policies)
 			}
 		})
 	}

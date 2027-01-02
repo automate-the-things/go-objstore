@@ -241,6 +241,13 @@ type faulty struct {
 	fail func(op, name string) error
 }
 
+func (f *faulty) Get(ctx context.Context, name string) ([]byte, error) {
+	if err := f.fail("get", name); err != nil {
+		return nil, err
+	}
+	return f.Store.Get(ctx, name)
+}
+
 func (f *faulty) Put(ctx context.Context, name string, data []byte) error {
 	if err := f.fail("put", name); err != nil {
 		return err
@@ -534,5 +541,47 @@ func TestMarkedPacks(t *testing.T) {
 		if marked[e.Pack] {
 			t.Fatalf("chunk %s was stored in a marked pack", e.Chunk)
 		}
+	}
+}
+
+// TestMarksReadOnce checks that a run lists and reads the marks once, before the
+// indexes, so that it ranks the copies and avoids the packs by the same marks. A
+// prune removes a mark only after it has replaced the indexes.
+func TestMarksReadOnce(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+	root, _, _ := tree(t)
+	r := newRepo(t, st)
+	if _, err := Run(ctx, r, root, at(0)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	packs, err := r.ListPacks(ctx)
+	if err != nil {
+		t.Fatalf("ListPacks: %v", err)
+	}
+	since := time.Date(2026, 10, 26, 9, 0, 30, 0, time.UTC)
+	if _, err := r.WriteMark(ctx, &repo.Mark{Time: since, Packs: []repo.Marked{{Pack: packs[0], Since: since}}}); err != nil {
+		t.Fatalf("WriteMark: %v", err)
+	}
+
+	var calls []string
+	f := &faulty{Store: st, fail: func(op, name string) error {
+		for _, dir := range []string{"/marks/", "/index/"} {
+			if op != "put" && strings.Contains(name, dir) {
+				calls = append(calls, op+" "+dir)
+			}
+		}
+		return nil
+	}}
+	fr, err := repo.Open(ctx, f, prefix, passphrase(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer fr.Close()
+	if _, err := Run(ctx, fr, root, at(1)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"list /marks/", "get /marks/", "list /index/", "get /index/"}; !slices.Equal(calls, want) {
+		t.Fatalf("calls %v, want %v", calls, want)
 	}
 }

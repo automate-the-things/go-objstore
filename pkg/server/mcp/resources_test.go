@@ -15,12 +15,14 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 )
 
 func TestResourceManager_ListResources(t *testing.T) {
@@ -266,6 +268,39 @@ func TestResourceManager_ReadResourceWithReadError(t *testing.T) {
 	_, _, err := manager.ReadResource(context.Background(), "objstore://test.txt")
 	if err == nil {
 		t.Error("expected error when read fails")
+	}
+}
+
+// TestResourceManager_ReadResourceNilMetadata checks that nil metadata of a
+// stored object is an internal error, and that an object that is not stored is
+// still absent.
+func TestResourceManager_ReadResourceNilMetadata(t *testing.T) {
+	manager := createTestResourceManager(t, nilMetadata{storageWithoutMetadata(t)}, "")
+
+	for key, want := range map[string]error{
+		"obj.bin": metaerr.ErrObjectMetadataMissing,
+		"absent":  common.ErrMetadataNotFound,
+	} {
+		t.Run(key, func(t *testing.T) {
+			_, _, err := manager.ReadResource(context.Background(), "objstore://"+key)
+			if !errors.Is(err, want) {
+				t.Errorf("error %v, want %v", err, want)
+			}
+		})
+	}
+}
+
+// TestResourceManager_ReadResourceDataReadWithoutMetadata checks a resource on
+// the cases of dataReadCases, after a first metadata read that succeeds.
+func TestResourceManager_ReadResourceDataReadWithoutMetadata(t *testing.T) {
+	for name, tc := range dataReadCases {
+		t.Run(name, func(t *testing.T) {
+			manager := createTestResourceManager(t, dataReadStorage(t, tc.gone, tc.existsErr, tc.err), "")
+			_, _, err := manager.ReadResource(context.Background(), "objstore://obj.bin")
+			if !errors.Is(err, tc.want) {
+				t.Errorf("error %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 

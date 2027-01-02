@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -731,6 +732,72 @@ func TestHandleAddPolicy(t *testing.T) {
 			t.Error("expected invalid params error")
 		}
 	})
+}
+
+// TestHandleAddPolicyRefusesIncompletePolicy checks that a policy without an
+// id or without a known action is refused and never reaches the store.
+func TestHandleAddPolicyRefusesIncompletePolicy(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  string
+		wantMsg string
+	}{
+		{
+			name:    "missing action",
+			params:  `{"id":"p1","prefix":"logs/","after_days":1}`,
+			wantMsg: "action is required",
+		},
+		{
+			name:    "empty action",
+			params:  `{"id":"p1","prefix":"logs/","action":"","after_days":1}`,
+			wantMsg: "action is required",
+		},
+		{
+			name:    "unknown action",
+			params:  `{"id":"p1","prefix":"logs/","action":"transition","after_days":1}`,
+			wantMsg: "action must be 'delete' or 'archive'",
+		},
+		{
+			name:    "missing id",
+			params:  `{"prefix":"logs/","action":"delete","after_days":1}`,
+			wantMsg: "id is required",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := createTestHandler(t, NewMockStorage())
+
+			resp := handler.Handle(context.Background(), &Request{
+				JSONRPC: jsonRPCVersion,
+				Method:  MethodAddPolicy,
+				Params:  json.RawMessage(tt.params),
+				ID:      1,
+			})
+			if resp.Error == nil {
+				t.Error("add_policy: got success, want an error")
+			} else if resp.Error.Code != ErrCodeInvalidParams || resp.Error.Message != tt.wantMsg {
+				t.Errorf("add_policy: got %d %q, want %d %q",
+					resp.Error.Code, resp.Error.Message, ErrCodeInvalidParams, tt.wantMsg)
+			}
+
+			list := handler.Handle(context.Background(), &Request{
+				JSONRPC: jsonRPCVersion,
+				Method:  MethodGetPolicies,
+				ID:      2,
+			})
+			if list.Error != nil {
+				t.Fatalf("get_policies: %s", list.Error.Message)
+			}
+			policies, ok := list.Result.([]PolicyParams)
+			if !ok {
+				t.Fatalf("get_policies: result is %T, want []PolicyParams", list.Result)
+			}
+			if len(policies) != 0 {
+				t.Errorf("the refused policy was stored: %+v", policies)
+			}
+		})
+	}
 }
 
 func TestHandleRemovePolicy(t *testing.T) {
@@ -1875,5 +1942,75 @@ func TestHandleGetReplicationPolicyNotFound(t *testing.T) {
 
 	if resp.Error == nil {
 		t.Error("expected error for non-existent policy")
+	}
+}
+
+// getMetadata asks handler for the metadata of key.
+func getMetadata(t *testing.T, handler *Handler, key string) *Response {
+	t.Helper()
+	params, err := json.Marshal(GetMetadataParams{Key: key})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	return handler.Handle(context.Background(), &Request{
+		JSONRPC: jsonRPCVersion,
+		Method:  MethodGetMetadata,
+		Params:  params,
+		ID:      1,
+	})
+}
+
+// TestDirectoryIsNotFound checks that a key that names only the directory of
+// nested keys is absent for a metadata request and for a read.
+func TestDirectoryIsNotFound(t *testing.T) {
+	storage := storageWithoutMetadata(t)
+	if err := storage.Put("photos/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+
+	handler := createTestHandler(t, storage)
+
+	resp := getMetadata(t, handler, "photos")
+	if resp.Error == nil || resp.Error.Code != jsonrpc.CodeNotFound {
+		t.Errorf("get_metadata of a directory: error %+v, want code %d", resp.Error, jsonrpc.CodeNotFound)
+	}
+
+	params, err := json.Marshal(GetParams{Key: "photos"})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	resp = handler.Handle(context.Background(), &Request{
+		JSONRPC: jsonRPCVersion,
+		Method:  MethodGet,
+		Params:  params,
+		ID:      1,
+	})
+	if resp.Error == nil || resp.Error.Code != jsonrpc.CodeNotFound {
+		t.Errorf("get of a directory: error %+v, want code %d", resp.Error, jsonrpc.CodeNotFound)
+	}
+}
+
+// nilMetadata is a storage that answers every metadata read with nil and no
+// error.
+type nilMetadata struct {
+	common.Storage
+}
+
+func (nilMetadata) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, nil
+}
+
+// TestNilMetadataIsNotAbsent checks that nil metadata of a stored object is an
+// internal error, and that an object that is not stored is still absent.
+func TestNilMetadataIsNotAbsent(t *testing.T) {
+	handler := createTestHandler(t, nilMetadata{storageWithoutMetadata(t)})
+
+	for key, want := range map[string]int{"obj.bin": ErrCodeInternalError, "absent": jsonrpc.CodeNotFound} {
+		t.Run(key, func(t *testing.T) {
+			resp := getMetadata(t, handler, key)
+			if resp.Error == nil || resp.Error.Code != want {
+				t.Errorf("get_metadata: error %+v, want code %d", resp.Error, want)
+			}
+		})
 	}
 }

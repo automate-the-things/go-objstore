@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 )
 
 // Memory is a Store held in memory, for tests.
@@ -86,6 +88,11 @@ func (m *Memory) Remove(ctx context.Context, name string) error {
 	}
 	delete(m.objects, name)
 	return nil
+}
+
+// GetPolicies returns no policies: a Memory has no server.
+func (m *Memory) GetPolicies(context.Context, string) ([]*objstore.LifecyclePolicy, error) {
+	return nil, nil
 }
 
 var _ PruneStore = (*Memory)(nil)

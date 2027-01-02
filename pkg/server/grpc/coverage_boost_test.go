@@ -121,7 +121,7 @@ func TestList_Error(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// handlers.go: GetMetadata nil metadata → NotFound (87.5%)
+// handlers.go: GetMetadata nil metadata of a stored object → Internal
 // ---------------------------------------------------------------------------
 
 // nilMetadataStorage returns nil metadata for any key without an error.
@@ -148,8 +148,8 @@ func TestGetMetadata_NilMetadata(t *testing.T) {
 		t.Fatal("expected error for nil metadata")
 	}
 	st, ok := status.FromError(err)
-	if !ok || st.Code() != codes.NotFound {
-		t.Errorf("GetMetadata nil metadata = %v, want NotFound", err)
+	if !ok || st.Code() != codes.Internal {
+		t.Errorf("GetMetadata nil metadata = %v, want Internal", err)
 	}
 }
 
@@ -1223,9 +1223,10 @@ func TestGet_MetadataFetchError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when GetMetadata fails")
 	}
+	// The object is stored, so the answer must not be NotFound.
 	st, ok := status.FromError(err)
-	if !ok || st.Code() != codes.NotFound {
-		t.Errorf("expected NotFound, got %v", err)
+	if !ok || st.Code() != codes.Internal {
+		t.Errorf("expected Internal, got %v", err)
 	}
 }
 

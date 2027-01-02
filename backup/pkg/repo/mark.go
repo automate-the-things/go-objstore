@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
@@ -10,17 +11,21 @@ import (
 
 const markVersion = 1
 
-// Marked is a pack a prune run found unreferenced, with the time a run first
-// found it so.
+// Marked is a pack that no backup may reuse, with the time it was first marked.
 type Marked struct {
 	Pack  seal.ID   `json:"pack"`
 	Since time.Time `json:"since"`
 }
 
-// Mark is the record a prune run leaves of the packs it found unreferenced.
+// Mark is a record of packs no backup may reuse. A prune run writes one that
+// names the packs it found unreferenced, and those a mark named before that are
+// in use and damaged. A mark does not say which of the two a pack is. A backup
+// writes none.
+//
 // A backup reads every mark before it loads the index and neither reuses a
 // marked pack nor writes a pack under a marked name, so a pack that stays
 // unreferenced for a full grace period can be removed while backups run.
+// LoadIndex prefers a copy of a chunk in a pack that no mark names.
 type Mark struct {
 	Version int       `json:"version"`
 	Time    time.Time `json:"time"`
@@ -55,9 +60,28 @@ func (r *Repository) ReadMark(ctx context.Context, id seal.ID) (*Mark, error) {
 	return &m, nil
 }
 
-// ListMarks returns the IDs of every mark, in name order.
+// ListMarks returns the IDs of every mark, in name order. When objects under
+// marks/ do not have a mark's name, it returns the IDs of the others and an error
+// that joins one ErrMalformedName *Error for each such object. Code that writes
+// or removes objects must stop at that error. Code that only reads can go on with
+// the IDs.
 func (r *Repository) ListMarks(ctx context.Context) ([]seal.ID, error) {
-	return r.listIDs(ctx, "list marks", KindMark)
+	dir := r.layout.Dir(KindMark)
+	names, err := r.st.List(ctx, dir)
+	if err != nil {
+		return nil, fromStore("list marks", dir, err)
+	}
+	ids := make([]seal.ID, 0, len(names))
+	var malformed []error
+	for _, name := range names {
+		id, err := r.layout.Parse(KindMark, name)
+		if err != nil {
+			malformed = append(malformed, err)
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids, errors.Join(malformed...)
 }
 
 // Condemned returns every pack that any mark names.

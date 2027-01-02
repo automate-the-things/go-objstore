@@ -197,6 +197,41 @@ func TestServiceRuns(t *testing.T) {
 	}
 }
 
+// TestServicePruneMissingPack loses the pack of a forgotten snapshot after the
+// first run. The record of each prune counts the missing packs, and the index
+// entries dropped once the grace period has passed.
+func TestServicePruneMissingPack(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "hello"})
+	removes := 0
+	cfg := h.serviceConfig(src, `, "prune": {"connection": {"address": "prune.example:9000"}, "keep_last": 1, "grace": "1ms"}`)
+	code, logs := h.serviceRun(cfg, func(run int) bool {
+		if run == 1 {
+			lost := h.packs()
+			if len(lost) != 1 {
+				t.Fatalf("%d packs written, want 1", len(lost))
+			}
+			h.st.Delete(lost[0])
+			if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("other data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(10 * time.Millisecond) // the grace period, on the prune's own clock
+		return run == 3
+	}, &removes)
+	pruned := pick(logs, "prune finished")
+	if code != exitOK || len(pruned) != 3 {
+		t.Fatalf("service = %d, logs %v", code, logs)
+	}
+	for i, want := range []struct{ missing, dropped float64 }{{0, 0}, {1, 0}, {1, 1}} {
+		if pruned[i]["missing_packs"] != want.missing || pruned[i]["dropped_entries"] != want.dropped {
+			t.Errorf("prune %d = %v, want %v missing packs and %v dropped entries", i+1, pruned[i], want.missing, want.dropped)
+		}
+	}
+}
+
 func TestServiceFailures(t *testing.T) {
 	h := newHarness(t)
 	h.must(exitOK, h.repo("init")...)

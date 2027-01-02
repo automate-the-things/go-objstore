@@ -11,8 +11,8 @@ var (
 	// type or ID, or any altered byte.
 	ErrOpen = errors.New("seal: the object does not authenticate")
 
-	// ErrMalformed reports input too short to be a sealed object, or in an
-	// unknown format or version.
+	// ErrMalformed reports input too short to be a sealed object, in an unknown
+	// format or version, or whose payload does not decompress.
 	ErrMalformed = errors.New("seal: the sealed object is malformed")
 
 	// ErrUnknownType reports an object type this version does not know.
@@ -24,6 +24,10 @@ var (
 	// ErrUnsupportedCompression reports a compression algorithm this version
 	// does not implement.
 	ErrUnsupportedCompression = errors.New("seal: unsupported compression")
+
+	// ErrTooLarge reports a plaintext, or a payload that would decompress to
+	// one, longer than chunker.MaxMax.
+	ErrTooLarge = errors.New("seal: the plaintext is larger than the limit")
 
 	// ErrKeysDestroyed reports use of a key after it was destroyed.
 	ErrKeysDestroyed = errors.New("seal: the keys have been destroyed")

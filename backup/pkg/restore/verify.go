@@ -8,8 +8,10 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/jeremyhahn/go-objstore/backup/pkg/internal/index"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
 // packCacheSize is how many opened packs Verify keeps while it checks files.
@@ -31,26 +33,29 @@ type Report struct {
 	Files int
 	Bytes int64
 	// Problems lists every fault found, in the order found: a corrupt
-	// object, a missing pack, a chunk no index maps, a pack no index names.
+	// object, such as a mark that does not open, an object under marks/ that is
+	// not named as a mark, a missing pack, a chunk no index maps, a pack no index
+	// names.
 	Problems []*Error
 }
 
-// Verify checks a repository without writing files. It opens every index,
-// every pack the indexes name and every chunk in them, checking each chunk's
-// ID; then it opens the selected manifests and checks every file's chunks
-// and digest. Faults in the data are collected in the report, and Verify
+// Verify checks a repository without writing files. It opens every mark, every
+// index, every pack the indexes name and every chunk in them, checking each
+// chunk's ID; then it opens the selected manifests and checks every file's chunks
+// and digest. When packs hold copies of a chunk, a file is checked with the copy
+// a restore reads: the first that opens. A copy that does not open is reported
+// also when another one does. Faults in the data are collected in the report, and Verify
 // then returns an error joining them; a failure to reach the repository, or
 // a canceled context, stops it at once.
 func Verify(ctx context.Context, r *repo.Repository, opts VerifyOptions) (*Report, error) {
 	v := &verifier{
-		ctx:    ctx,
-		r:      r,
-		rep:    &Report{},
-		chunks: map[seal.ID]repo.Entry{},
-		cache:  map[seal.ID]*repo.Pack{},
+		ctx:   ctx,
+		r:     r,
+		rep:   &Report{},
+		cache: map[seal.ID]*repo.Pack{},
 
 		badPack:  map[seal.ID]bool{},
-		badChunk: map[seal.ID]bool{},
+		badChunk: map[repo.Entry]bool{},
 	}
 	if err := v.run(opts); err != nil {
 		return v.rep, err
@@ -72,15 +77,18 @@ type indexed struct {
 }
 
 type verifier struct {
-	ctx    context.Context
-	r      *repo.Repository
-	rep    *Report
-	chunks map[seal.ID]repo.Entry
-	cache  map[seal.ID]*repo.Pack
-	order  []seal.ID
-	// badPack and badChunk hold what has already been reported.
+	ctx context.Context
+	r   *repo.Repository
+	rep *Report
+	// index is what LoadIndex returns, without the indexes that do not open.
+	index *index.Index
+	cache map[seal.ID]*repo.Pack
+	order []seal.ID
+	// badPack and badChunk hold what has already been reported. badChunk has the
+	// whole entry: the trailer and an index can place or size a chunk
+	// differently, and then one of the entries can open and the other not.
 	badPack  map[seal.ID]bool
-	badChunk map[seal.ID]bool
+	badChunk map[repo.Entry]bool
 	// unread is set when an index could not be read, so a pack it names
 	// cannot be told from an orphan.
 	unread bool
@@ -157,7 +165,49 @@ func (v *verifier) stop(e *Error) error {
 	return e
 }
 
+// marks returns every pack named by a mark that opens, as LoadIndex does, and
+// reports each mark that does not, and each object under marks/ that has no
+// mark's name: a restore passes over them, but they stop the next backup and
+// prune. A mark that is gone since the listing is no fault,
+// because a prune run removes the marks it has replaced.
+func (v *verifier) marks() (map[seal.ID]bool, error) {
+	ids, err := v.r.ListMarks(v.ctx)
+	var malformed interface{ Unwrap() []error }
+	switch {
+	case errors.Is(err, repo.ErrMalformedName) && errors.As(err, &malformed):
+		for _, err := range malformed.Unwrap() {
+			if err := v.note(fromRepo("verify mark", err)); err != nil {
+				return nil, err
+			}
+		}
+	case err != nil:
+		return nil, v.stop(fromRepo("list marks", err))
+	}
+	marked := map[seal.ID]bool{}
+	for _, id := range ids {
+		m, err := v.r.ReadMark(v.ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			if err := v.note(fromRepo("verify mark", err)); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		for _, k := range m.Packs {
+			marked[k.Pack] = true
+		}
+	}
+	return marked, nil
+}
+
 func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
+	marked, err := v.marks()
+	if err != nil {
+		return nil, err
+	}
+	v.index = index.New(marked)
 	ids, err := v.r.ListIndexes(v.ctx)
 	if err != nil {
 		return nil, v.stop(fromRepo("list indexes", err))
@@ -173,10 +223,8 @@ func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
 			continue
 		}
 		v.rep.Indexes++
+		v.index.Merge(entries)
 		for _, e := range entries {
-			if _, dup := v.chunks[e.Chunk]; !dup {
-				v.chunks[e.Chunk] = e
-			}
 			byPack[e.Pack] = append(byPack[e.Pack], indexed{entry: e, index: id})
 		}
 	}
@@ -195,12 +243,12 @@ func (v *verifier) pack(id seal.ID, refs []indexed) error {
 		return v.note(fromRepo("verify pack", err))
 	}
 	v.rep.Packs++
-	held := make(map[seal.ID]repo.Entry, len(p.Entries))
+	trailer := make(map[seal.ID]repo.Entry, len(p.Entries))
 	for _, e := range p.Entries {
-		held[e.Chunk] = e
+		trailer[e.Chunk] = e
 	}
 	for _, ref := range refs {
-		if held[ref.entry.Chunk] != ref.entry {
+		if trailer[ref.entry.Chunk] != ref.entry {
 			e := newError("verify index", v.r.Layout().Name(repo.KindIndex, ref.index), "", ErrCorrupt, errMismatch)
 			e.Chunk = ref.entry.Chunk.String()
 			if err := v.note(e); err != nil {
@@ -211,7 +259,7 @@ func (v *verifier) pack(id seal.ID, refs []indexed) error {
 	for _, e := range p.Entries {
 		v.rep.Chunks++
 		if _, err := p.Chunk(e); err != nil {
-			v.badChunk[e.Chunk] = true
+			v.badChunk[e] = true
 			fe := fromRepo("verify chunk", err)
 			fe.Chunk = e.Chunk.String()
 			if err := v.note(fe); err != nil {
@@ -259,8 +307,8 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 	var size int64
 	complete := true
 	for _, c := range n.Chunks {
-		e, ok := v.chunks[c]
-		if !ok {
+		copies := v.index.Copies(c)
+		if len(copies) == 0 {
 			ue := newError(op, snap, "", ErrUnindexed, nil)
 			ue.Chunk = c.String()
 			if err := v.note(ue); err != nil {
@@ -269,18 +317,11 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 			complete = false
 			continue
 		}
-		if v.badPack[e.Pack] || v.badChunk[c] {
-			// Already reported against the pack or the chunk.
-			complete = false
-			continue
-		}
-		data, err := v.chunk(e)
+		data, ok, err := v.read(op, copies)
 		if err != nil {
-			fe := fromRepo(op, err)
-			fe.Chunk = c.String()
-			if err := v.note(fe); err != nil {
-				return err
-			}
+			return err
+		}
+		if !ok {
 			complete = false
 			continue
 		}
@@ -298,6 +339,28 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 		return v.note(newError(op, snap, "", ErrCorrupt, errDigest))
 	}
 	return nil
+}
+
+// read returns the content of a chunk from the first of its copies that opens,
+// and false when none does. It reports each copy that does not open, unless pack
+// has reported it already; pack also checks the copies read does not reach.
+func (v *verifier) read(op string, copies []repo.Entry) ([]byte, bool, error) {
+	for _, e := range copies {
+		if v.badPack[e.Pack] || v.badChunk[e] {
+			continue
+		}
+		data, err := v.chunk(e)
+		if err == nil {
+			return data, true, nil
+		}
+		v.badChunk[e] = true
+		fe := fromRepo(op, err)
+		fe.Chunk = e.Chunk.String()
+		if err := v.note(fe); err != nil {
+			return nil, false, err
+		}
+	}
+	return nil, false, nil
 }
 
 // chunk opens one chunk, keeping the last few packs it opened.
