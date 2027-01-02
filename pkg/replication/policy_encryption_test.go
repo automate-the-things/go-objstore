@@ -241,8 +241,6 @@ func TestSyncHidesFactoryErrorOfLaterLookup(t *testing.T) {
 	}
 }
 
-// encryptedPolicy returns a policy between two local stores that holds one
-// source object and enables encryption on the given side.
 // The metadata at the destination describes the bytes that are stored there: a decrypted
 // copy names no key of the source, one that the destination encrypts names its key, and a
 // copy as it is keeps the entries of the source.
@@ -320,6 +318,72 @@ func TestSyncRecordsEncryptionOfStoredBytes(t *testing.T) {
 	}
 }
 
+// A destination that does not encrypt at rest, such as a cloud store, keeps the entries it
+// is given. They name the layers that are still on the bytes, and no layer that the source
+// has taken off.
+func TestSyncRecordsOnlyRemainingLayers(t *testing.T) {
+	enabled := &common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA}
+	sourceLayer := map[string]string{"encryption_algorithm": "xor", "encryption_key_id": encKeyA}
+	atRest := map[string]string{"at_rest_encryption_algorithm": "xor", "at_rest_encryption_key_id": encKeyB}
+	for name, test := range map[string]struct {
+		mode            common.ReplicationMode
+		backend, source *common.EncryptionConfig
+		want            []map[string]string
+	}{
+		"both layers removed":    {common.ReplicationModeTransparent, enabled, enabled, nil},
+		"at-rest layer removed":  {common.ReplicationModeTransparent, enabled, nil, []map[string]string{sourceLayer}},
+		"opaque":                 {common.ReplicationModeOpaque, enabled, nil, []map[string]string{sourceLayer}},
+		"no layer removed":       {common.ReplicationModeTransparent, nil, nil, []map[string]string{sourceLayer, atRest}},
+		"opaque without at-rest": {common.ReplicationModeOpaque, nil, nil, []map[string]string{sourceLayer, atRest}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy, dst := encryptedPolicy(t, encBackend, common.EncryptionConfig{})
+			policy.ReplicationMode = test.mode
+			policy.Encryption.Backend, policy.Encryption.Source = test.backend, test.source
+			if test.backend != nil {
+				policy.Encryption.Backend = &common.EncryptionConfig{Enabled: true, DefaultKey: encKeyB}
+			}
+			store := local.New()
+			if err := store.Configure(policy.SourceSettings, common.Credentials{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := setAtRestFactory(store, xorFactory{encKeyB}, policy.ID, SourceSide); err != nil {
+				t.Fatal(err)
+			}
+			if err := common.NewEncryptedStorage(store, xorFactory{encKeyA}).PutWithMetadata(t.Context(), "obj",
+				strings.NewReader(encPlaintext), &common.Metadata{Custom: map[string]string{"owner": "ops"}}); err != nil {
+				t.Fatal(err)
+			}
+			syncer, err := NewSyncer(policy, xorFactory{encKeyB}, xorFactory{encKeyA}, nil,
+				adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain := local.New()
+			if err := plain.Configure(map[string]string{fieldPath: dst}, common.Credentials{}); err != nil {
+				t.Fatal(err)
+			}
+			syncer.dest = plain
+			if _, err := syncer.SyncObject(t.Context(), "obj"); err != nil {
+				t.Fatal(err)
+			}
+			metadata, err := plain.GetMetadata(t.Context(), "obj")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"owner": "ops"}
+			for _, layer := range test.want {
+				maps.Copy(want, layer)
+			}
+			if !maps.Equal(metadata.Custom, want) {
+				t.Errorf("custom metadata %v, want %v", metadata.Custom, want)
+			}
+		})
+	}
+}
+
+// encryptedPolicy returns a policy between two local stores that holds one
+// source object and enables encryption on the given side.
 func encryptedPolicy(t *testing.T, side string, config common.EncryptionConfig) (common.ReplicationPolicy, string) {
 	t.Helper()
 	src, dst := t.TempDir(), t.TempDir()
