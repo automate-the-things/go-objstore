@@ -92,6 +92,8 @@ type testCase struct {
 const (
 	testKey  = "dir/object"
 	otherKey = "dir/other"
+	// neverKey is a key no case stores.
+	neverKey = "dir/never"
 
 	firstContent  = "first content"
 	secondContent = "second"
@@ -150,7 +152,7 @@ func replacedObject(s *suite) {
 	s.expectVersion(testKey, current.VersionID, secondContent, secondType)
 	s.expectVersion(testKey, earlier.VersionID, firstContent, firstType)
 
-	restored := s.restore(testKey, earlier.VersionID)
+	restored := s.restore(testKey, earlier.VersionID, firstContent, firstType)
 	s.expectCurrent(testKey, firstContent, firstType)
 	got = s.expectHistory(testKey, 3)
 	s.expectIDs(got, restored, current.VersionID, earlier.VersionID)
@@ -183,7 +185,7 @@ func deletedObject(s *suite) {
 	s.expectEarlier(&got[len(got)-1])
 	s.expectVersion(testKey, stored.VersionID, firstContent, firstType)
 
-	restored := s.restore(testKey, stored.VersionID)
+	restored := s.restore(testKey, stored.VersionID, firstContent, firstType)
 	s.expectCurrent(testKey, firstContent, firstType)
 	want = append([]string{restored}, want...)
 	s.expectIDs(s.expectHistory(testKey, len(want)), want...)
@@ -205,7 +207,7 @@ func storedBeforeSwitch(s *suite) {
 		s.Errorf("ID of the version stored before the switch = %q, want %q", got[1].VersionID, common.NullVersionID)
 	}
 	s.expectVersion(testKey, common.NullVersionID, firstContent, firstType)
-	s.restore(testKey, common.NullVersionID)
+	s.restore(testKey, common.NullVersionID, firstContent, firstType)
 	s.expectCurrent(testKey, firstContent, firstType)
 }
 
@@ -245,9 +247,23 @@ func unknownVersion(s *suite) {
 	s.Helper()
 	s.switchTo(common.VersioningEnabled)
 	s.put(testKey, firstContent, firstType)
+	s.put(testKey, secondContent, secondType)
 	s.put(otherKey, secondContent, secondType)
-	// The ID is well formed on every provider, and the key does not have it.
-	s.expectRefused(otherKey, s.expectHistory(testKey, 1)[0].VersionID, common.ErrVersionNotFound)
+	// An ID the store issued is well formed on every provider. Two keys may
+	// have the same ID, so a key that was never stored is the one that surely
+	// has none of them.
+	issued := ids(s.expectHistory(testKey, 2))
+	s.expectRefused(neverKey, issued[0], common.ErrVersionNotFound)
+	s.expectNoObject(neverKey)
+
+	// The other key has one version, so at least one of the two IDs is not
+	// its own.
+	own := ids(s.expectHistory(otherKey, 1))
+	for _, id := range issued {
+		if !slices.Contains(own, id) {
+			s.expectRefused(otherKey, id, common.ErrVersionNotFound)
+		}
+	}
 	s.expectRefused(testKey, "", common.ErrInvalidArgument)
 	s.expectCurrent(otherKey, secondContent, secondType)
 }
@@ -287,12 +303,21 @@ func (s *suite) remove(key string) {
 	}
 }
 
-func (s *suite) restore(key, versionID string) string {
+// restore restores a version, checks that the copy has an ID the key never had
+// and that both the copy and its source read back by ID, and returns the ID of
+// the copy.
+func (s *suite) restore(key, versionID, content, contentType string) string {
 	s.Helper()
+	before := ids(s.history(key))
 	id, err := s.store.RestoreVersion(context.Background(), key, versionID)
 	if err != nil {
 		s.Fatalf("RestoreVersion %q %q: %v", key, versionID, err)
 	}
+	if slices.Contains(before, id) {
+		s.Errorf("RestoreVersion %q %q gives the copy the ID %q, which the key had before", key, versionID, id)
+	}
+	s.expectVersion(key, id, content, contentType)
+	s.expectVersion(key, versionID, content, contentType)
 	return id
 }
 
