@@ -38,6 +38,7 @@ func TestAzure_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 		return out
 	}
 	days := func(d float32) *float32 { return &d }
+	partOfSecond := days(1.00001) // 24 hours and about 0.87 seconds
 	off := false
 	block := list("blockBlob")
 	week := armstorage.DateAfterModification{DaysAfterModificationGreaterThan: days(7)}
@@ -60,6 +61,16 @@ func TestAzure_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/")}},
 		{name: "one day", listed: true, enforceable: true, retention: 24 * time.Hour,
 			after:   armstorage.DateAfterModification{DaysAfterModificationGreaterThan: days(1)},
+			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/")}},
+		// 1.1 is a little more as a float32, and 1.3 a little less.
+		{name: "whole seconds above the days", listed: true, enforceable: true, retention: 95040 * time.Second,
+			after:   armstorage.DateAfterModification{DaysAfterModificationGreaterThan: days(1.1)},
+			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/")}},
+		{name: "whole seconds below the days", listed: true, enforceable: true, retention: 112320 * time.Second,
+			after:   armstorage.DateAfterModification{DaysAfterModificationGreaterThan: days(1.3)},
+			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/")}},
+		{name: "part of a second", listed: true, retention: time.Duration(float64(*partOfSecond) * float64(24*time.Hour)),
+			after:   armstorage.DateAfterModification{DaysAfterModificationGreaterThan: partOfSecond},
 			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/")}},
 		{name: "less than a day", listed: true, retention: 12 * time.Hour,
 			after:   armstorage.DateAfterModification{DaysAfterModificationGreaterThan: days(0.5)},
