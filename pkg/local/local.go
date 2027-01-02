@@ -133,7 +133,8 @@ func (l *Local) Configure(settings map[string]string, _ common.Credentials) erro
 // configure is Configure with an optional root already opened on the path,
 // which a bucket store gets from its bucket root so that a symlinked bucket
 // directory cannot lead it outside. With a nil root the path is created and
-// opened here.
+// opened here. The receiver changes only when nothing is refused, and a
+// refused setting creates no directory.
 func (l *Local) configure(settings map[string]string, root *os.Root) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
@@ -141,60 +142,54 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 	if err := common.RejectRetentionFloor(settings); err != nil {
 		return err
 	}
-	l.path = settings["path"]
-	if l.path == "" {
+	path := settings["path"]
+	if path == "" {
 		return common.ErrPathNotSet
 	}
-
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
 	}
-	l.multipartExpiry = expiry
+	managerType := settings["lifecycleManagerType"]
+	switch managerType {
+	case "", "memory", "persistent":
+	default:
+		return common.ErrInvalidLifecycleManagerType
+	}
 
+	opened := false
 	if root == nil {
 		// Ensure directory exists
-		if err := os.MkdirAll(l.path, 0750); err != nil {
+		if err := os.MkdirAll(path, 0750); err != nil {
 			return err
 		}
-		root, err = os.OpenRoot(l.path)
+		root, err = os.OpenRoot(path)
 		if err != nil {
 			return err
 		}
+		opened = true
 	}
-	l.setRoot(root)
+	refuse := func(err error) error {
+		if opened {
+			_ = root.Close()
+		}
+		return err
+	}
 
-	l.buckets = nil
+	var buckets *Buckets
 	if settings[settingBucketRoot] != "" {
-		buckets, err := NewBuckets(settings)
+		buckets, err = NewBuckets(settings)
 		if err != nil {
-			return err
+			return refuse(err)
 		}
 		buckets.SetAtRestEncrypterFactory(l.atRestEncrypterFactory)
-		l.buckets = buckets
 	}
 
-	// Initialize logger and audit log with no-op defaults if not set
-	if l.logger == nil {
-		l.logger = adapters.NewNoOpLogger()
-	}
-	if l.auditLog == nil {
-		l.auditLog = auditlog.NewNoOpAuditLogger()
-	}
-
-	// Configure lifecycle manager type
-	managerType := settings["lifecycleManagerType"]
-	if managerType == "" {
-		managerType = "memory" // Default to in-memory for backwards compatibility
-	}
-
-	l.policyFile = ""
-	switch managerType {
-	case "memory":
-		// Use in-memory lifecycle manager (default)
-		l.lifecycleManager = NewLifecycleManager()
-	case "persistent":
-		// Use persistent lifecycle manager with storagefs
+	// The in-memory lifecycle manager is the default; the persistent one
+	// keeps its policies in a file of the store.
+	var manager common.LifecycleManager = NewLifecycleManager()
+	ownPolicyFile := ""
+	if managerType == "persistent" {
 		policyFile := settings["lifecyclePolicyFile"]
 		if policyFile == "" {
 			policyFile = common.LifecyclePolicyFile
@@ -202,17 +197,28 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		if !common.SameKey(policyFile, common.LifecyclePolicyFile) {
 			// The default name is refused by ValidateKey; a custom one
 			// is refused by this store's validateKey.
-			l.policyFile = policyFile
+			ownPolicyFile = policyFile
 		}
-
 		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
-		persistentManager, err := common.NewPersistentLifecycleManager(fs, policyFile)
+		manager, err = common.NewPersistentLifecycleManager(fs, policyFile)
 		if err != nil {
-			return err
+			return refuse(err)
 		}
-		l.lifecycleManager = persistentManager
-	default:
-		return common.ErrInvalidLifecycleManagerType
+	}
+
+	l.path = path
+	l.multipartExpiry = expiry
+	l.setRoot(root)
+	l.buckets = buckets
+	l.lifecycleManager = manager
+	l.policyFile = ownPolicyFile
+
+	// Initialize logger and audit log with no-op defaults if not set
+	if l.logger == nil {
+		l.logger = adapters.NewNoOpLogger()
+	}
+	if l.auditLog == nil {
+		l.auditLog = auditlog.NewNoOpAuditLogger()
 	}
 
 	// Start background lifecycle processing if requested

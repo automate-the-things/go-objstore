@@ -16,6 +16,7 @@ package factory
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -64,6 +65,25 @@ func TestNewBucketManager(t *testing.T) {
 				t.Errorf("ListBuckets = %+v, %v", infos, err)
 			}
 		})
+	}
+}
+
+// No bucket of the local backend can hold a retention floor, so its manager
+// does not open with one and creates no bucket root.
+func TestNewBucketManagerRefusesRetentionFloor(t *testing.T) {
+	for value, want := range map[string]error{
+		"30":   common.ErrRetentionFloorNotSupported,
+		"soon": common.ErrInvalidArgument,
+	} {
+		root := filepath.Join(t.TempDir(), "buckets")
+		settings := map[string]string{"bucketRoot": root, common.SettingRetentionFloorDays: value}
+		bm, err := NewBucketManager("local", settings, noCreds)
+		if !errors.Is(err, want) || bm != nil {
+			t.Errorf("NewBucketManager with the floor %q = %v, %v, want %v", value, bm, err, want)
+		}
+		if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the refused manager left its bucket root: %v", err)
+		}
 	}
 }
 
