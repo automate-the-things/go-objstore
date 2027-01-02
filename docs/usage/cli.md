@@ -1,6 +1,6 @@
 # Usage: CLI
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 The `objstore` command stores, reads and manages objects, either in a backend it opens itself (local mode) or through a running server (`--server`). The configuration file and precedence are in [../configuration/cli.md](../configuration/cli.md).
@@ -115,7 +115,11 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 ### policy
 
-`action` is `delete` or `archive`. Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` without a server fails if the backend has a policy.
+`id` must not be empty, `retention-days` must be above zero, and `action` is `delete` or `archive`. `policy add` refuses any other policy and stores nothing. If the policy file holds such a policy all the same, `policy list` shows it, and `policy apply` leaves it out, logs an error with its ID and applies the others.
+
+Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` without a server fails if the backend has a policy.
+
+While a server runs on the same directory, change the policies with `--server`. A change made in local mode is not refused yet; it takes effect in a server that keeps its policies in the file.
 
 Without a server, `policy add` with the action `archive` needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The destination is always AWS Glacier. The policy file of the `local` backend does not keep the destination, so `policy apply` without a server archives nothing for such a policy: its objects stay, and the command applies the other policies and then fails with an error that names it.
 
