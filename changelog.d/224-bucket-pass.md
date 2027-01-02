@@ -8,3 +8,7 @@
   The new method `Buckets.Close` stops the pass and closes the stores, and
   `DeleteBucket` closes the store of the bucket it removes. A call on a closed
   store returns an error that wraps `os.ErrClosed`. (#224)
+- `Local.Close` of a store configured with `bucketRoot` stops the scheduled pass
+  over its buckets and closes their stores. A second `Configure` does the same
+  for the buckets it replaces, and a refused `Configure` leaves no pass behind.
+  (#224)
