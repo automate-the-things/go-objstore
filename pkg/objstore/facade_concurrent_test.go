@@ -126,6 +126,72 @@ func TestConcurrentInitialize(t *testing.T) {
 	}
 }
 
+// TestLookupsDuringFirstInitialize reads the facade while the first
+// Initialize publishes it: a lookup finds no facade or a complete one.
+func TestLookupsDuringFirstInitialize(t *testing.T) {
+	resetFacade(t)
+	ctx, cancel := context.WithTimeout(context.Background(), concurrentTestTimeout)
+	defer cancel()
+
+	const readers = 16
+	errCh := make(chan error, readers)
+	var reading, wg sync.WaitGroup
+	reading.Add(readers)
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for r := 0; ctx.Err() == nil; r++ {
+				// Asked before the lookups, so they must succeed when it is true.
+				initialized := IsInitialized()
+				if err := lookupAll(initialized); err != nil {
+					errCh <- fmt.Errorf("reader %d: %w", i, err)
+					initialized = true // the first failure ends the reader
+				}
+				if r == 0 {
+					reading.Done()
+				}
+				if initialized {
+					return
+				}
+			}
+		}(i)
+	}
+
+	// Every reader has done a round without a facade and goes on reading.
+	waitOrTimeout(ctx, t, &reading)
+	if err := Initialize(twoMemoryBackends()); err != nil {
+		t.Fatalf("Initialize(): %v", err)
+	}
+	waitOrTimeout(ctx, t, &wg)
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+}
+
+// errLookup reports a lookup whose result is neither that of a missing facade
+// nor that of the complete one.
+var errLookup = errors.New("unexpected lookup result")
+
+// lookupAll does each lookup once. A missing facade is an accepted result
+// unless initialized is set.
+func lookupAll(initialized bool) error {
+	accepted := func(err error) bool {
+		return err == nil || (!initialized && errors.Is(err, ErrNotInitialized))
+	}
+	if _, err := Backend("b"); !accepted(err) {
+		return fmt.Errorf("%w: Backend(b): %w", errLookup, err)
+	}
+	if _, err := DefaultBackend(); !accepted(err) {
+		return fmt.Errorf("%w: DefaultBackend(): %w", errLookup, err)
+	}
+	if n := len(Backends()); n != 2 && (initialized || n != 0) {
+		return fmt.Errorf("%w: %d names from Backends()", errLookup, n)
+	}
+	return nil
+}
+
 func TestConcurrentInitializeFailure(t *testing.T) {
 	resetFacade(t)
 	ctx, cancel := context.WithTimeout(context.Background(), concurrentTestTimeout)
