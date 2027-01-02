@@ -151,6 +151,20 @@ environment variables, or with the `-lifecycle-run`, `-lifecycle-manager`,
 `-lifecycle-policy-file` and `-lifecycle-interval` flags. Other backends
 ignore the section and log that they do.
 
+#### One scheduled pass for all buckets
+
+An application that opens a `local` bucket set with `local.NewBuckets` can set `runLifecycle` to `"true"` and `lifecycleInterval` for it. Every interval, which is one hour by default, one pass goes over all buckets in the order of their names:
+
+- Each bucket has its own policies. Get its store with `Bucket` and call `AddPolicy` on it. A bucket without policies keeps its objects.
+- With the persistent manager each bucket keeps its policies in its own directory, under the policy file name, which no object key can have. They are there after a restart. With the in-memory manager they are lost at `Close`, and also when `SetAtRestEncrypterFactory` is called, because each bucket then gets a new store.
+- A bucket that is created later is part of the next pass.
+- A bucket that does not open, for example because its policy file is damaged, is logged as an error and skipped. The pass goes on with the others.
+- Passes never overlap. A pass that takes longer than the interval delays the next one.
+
+`Bucket` returns the same store on every call, so a pass and a writer use the same key locks. Do not close that store yourself. `Close` of the bucket set stops the pass, waits for the one under way and closes the stores. `DeleteBucket` closes the store of the bucket it removes. A call on a closed store returns an error that wraps `os.ErrClosed`. Every bucket opened so far keeps one directory open, and a pass opens all buckets, so the limit of open files of the process must be higher than the number of buckets.
+
+The servers of this project do not open a bucket set yet, so no setting of theirs starts this pass.
+
 #### In-Memory Manager
 
 The in-memory manager is available for programmatic use when you don't need persistence:
@@ -400,6 +414,8 @@ An application that embeds the `local` backend and serves it to others sets `hol
 ### Backup repositories
 
 No `delete` or `archive` rule may cover a backup repository. A rule covers one when its prefix is the start of the repository's prefix, is empty, or lies inside the repository. Such a rule removes data that kept snapshots still need, because it knows only the age of an object. The retention of a repository is the `prune` of the [backup agent](../backup-agent/README.md) and nothing else.
+
+A bucket that holds a backup repository gets no policy at all.
 
 Nothing checks this yet: neither the server nor the backup agent refuses such a rule. The check in the agent is pending (#384). Until then, compare `objstore policy list` with the prefix of each repository before you add a rule or start a server on a store with backups.
 
