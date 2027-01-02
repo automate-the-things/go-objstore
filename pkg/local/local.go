@@ -341,10 +341,20 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	return l.put(ctx, key, data, metadata, false)
 }
 
-// PutIfAbsent implements common.ConditionalPutter. A hard link decides, so the
-// storage directory must be on a file system that has them; on one that does
-// not, the error wraps common.ErrNotSupported.
+// createOnlyOn reports whether the create-only put is promised on system, a name
+// as in runtime.GOOS. Only Linux is: no other system is tested.
+func createOnlyOn(system string) bool {
+	return system == "linux"
+}
+
+// PutIfAbsent implements common.ConditionalPutter. It is served on Linux only,
+// see createOnlyOn. A hard link decides, so the storage directory must be on a
+// file system that has them. On another system, and on a file system without
+// hard links, the error wraps common.ErrNotSupported and nothing is stored.
 func (l *Local) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if !createOnlyOn(hostSystem) {
+		return fmt.Errorf("%w: the local backend has no create-only put on %s", common.ErrNotSupported, hostSystem)
+	}
 	return l.put(ctx, key, data, metadata, true)
 }
 
