@@ -20,6 +20,7 @@ go-objstore provides a unified interface for multiple storage backends, letting 
 - **Configuration**: `{"region": "us-east-1", "bucket": "my-bucket"}`
 - **Credentials**: Uses AWS SDK credential chain (env vars, ~/.aws/credentials, IAM roles)
 - **Features**: Full S3 API support, lifecycle policies
+- **Atomic create**: `PutIfAbsent` is one `PutObject` with `If-None-Match: *`, and the service decides. With a custom `endpoint` it returns `common.ErrNotSupported` and stores nothing, unless the setting [`endpointConditionalPut`](../configuration/storage-backends.md#conditional-puts-on-a-custom-endpoint) is `"true"`. A conflict with another request for the key returns `common.ErrUnavailable`; try again then.
 
 ### Google Cloud Storage (GCS)
 - **Backend ID**: `gcs`
@@ -52,7 +53,7 @@ These backends can only be used as archive destinations, not as primary storage:
 
 ## Atomic Create
 
-`common.ConditionalPutter` is an optional capability: `PutIfAbsent` stores an object and its metadata only when the key has no object, and returns `common.ErrAlreadyExists` otherwise. `local` and `memory` have it. The encrypted wrapper of the facade has it when the backend it wraps does. `objstore.PutIfAbsent` returns `common.ErrNotSupported` for a backend without it, before it reads the data.
+`common.ConditionalPutter` is an optional capability: `PutIfAbsent` stores an object and its metadata only when the key has no object, and returns `common.ErrAlreadyExists` otherwise. `local`, `memory` and `s3` have it. The encrypted wrapper of the facade has it when the backend it wraps does. `objstore.PutIfAbsent` returns `common.ErrNotSupported` for a backend without it, before it reads the data.
 
 The servers use it for callers that may write but not overwrite: [auth](../configuration/auth.md#actions).
 

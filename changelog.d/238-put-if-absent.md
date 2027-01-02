@@ -3,9 +3,13 @@
 - `common.ConditionalPutter`, an optional backend capability, and
   `objstore.PutIfAbsent`: store an object only when its key is free, decided in
   one step by the backend. The `local` backend has it, on a file system with
-  hard links, and so has `memory`. The encrypted wrapper passes the call to the
-  storage it wraps. Any other backend, also below the wrapper, returns
-  `ErrNotSupported` (#238).
+  hard links, and so have `memory` and `s3`. The encrypted wrapper passes the
+  call to the storage it wraps. Any other backend, also below the wrapper,
+  returns `ErrNotSupported` (#238).
+- `s3`: the setting `endpointConditionalPut`. With a custom `endpoint` an atomic
+  create is refused with `ErrNotSupported` unless the setting is `"true"`, which
+  states that the endpoint honours `If-None-Match: *` on `PutObject`. A value
+  other than `"true"` and `"false"` is a configuration error (#238).
 
 ### Changed
 
