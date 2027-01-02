@@ -205,3 +205,32 @@ func TestReadRulesContext_ReaderNarrows(t *testing.T) {
 		})
 	}
 }
+
+// TestReadRulesContext_LeavesChangedRules: a rule whose prefix, action or
+// retention changed under the same ID between the two reads is not given, in
+// neither form, and a rule that stayed the same is.
+func TestReadRulesContext_LeavesChangedRules(t *testing.T) {
+	for name, change := range map[string]func(*common.LifecyclePolicy){
+		"prefix":    func(p *common.LifecyclePolicy) { p.Prefix = "other/" },
+		"action":    func(p *common.LifecyclePolicy) { p.Action = "archive" },
+		"retention": func(p *common.LifecyclePolicy) { p.Retention = 2 * time.Hour },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := deletes("changed")
+			change(&changed)
+			rules, err := ReadRulesContext(t.Context(), &cloudStore{
+				gives:   []common.LifecyclePolicy{deletes("changed"), deletes("same")},
+				inForce: []common.LifecyclePolicy{changed, deletes("same")},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := ids(rules.Policies), []string{"same"}; !slices.Equal(got, want) {
+				t.Errorf("policies %q, want %q", got, want)
+			}
+			if len(rules.ProviderOnly) != 0 {
+				t.Errorf("provider only %q, want none", rules.ProviderOnly)
+			}
+		})
+	}
+}

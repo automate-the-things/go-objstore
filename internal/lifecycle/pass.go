@@ -234,13 +234,14 @@ func readUntilDone(ctx context.Context, storage common.Storage, read providerrul
 }
 
 // narrow returns the given policies whose rule is in force, and the IDs of
-// providerOnly without those of rules that were not given.
+// providerOnly without those of rules that were not given. A policy changed
+// between the two reads is left out, and the next pass acts by the new rule.
 func narrow(given, inForce []common.LifecyclePolicy, providerOnly []string) (policies []common.LifecyclePolicy, named []string) {
 	has := func(policies []common.LifecyclePolicy, id string) bool {
 		return slices.ContainsFunc(policies, func(p common.LifecyclePolicy) bool { return p.ID == id })
 	}
 	for i := range given {
-		if has(inForce, given[i].ID) {
+		if slices.ContainsFunc(inForce, func(p common.LifecyclePolicy) bool { return SameRule(&p, &given[i]) }) {
 			policies = append(policies, given[i])
 		}
 	}
@@ -405,7 +406,9 @@ func (p *pass) run(ctx context.Context, policies []common.LifecyclePolicy, now t
 			return err
 		}
 		if !page.Truncated {
-			return nil
+			// An action can succeed, or leave its object, although ctx
+			// ended meanwhile, and no later look at ctx follows the last.
+			return ctx.Err()
 		}
 		tokens[page.NextToken] = true
 		opts = &common.ListOptions{MaxResults: p.opts.PageSize, ContinueFrom: page.NextToken}
@@ -571,8 +574,7 @@ func (p *pass) act(ctx context.Context, actions []action) error {
 			p.ended[a.policy.ID] = true
 			p.leftOut = append(p.leftOut, a.policy.ID)
 		case ctx.Err() != nil:
-			// The action was cut short. No later look at ctx follows the last
-			// action of the last page.
+			// The action was cut short, which is no failure of its object.
 			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, ctx.Err())
 		case p.opts.OnError != nil:
 			p.opts.OnError(a.key, policy.Action, err)
