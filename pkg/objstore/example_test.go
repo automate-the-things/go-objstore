@@ -89,6 +89,17 @@ func ExampleInitialize_routing() {
 		return
 	}
 
+	// Reset does not close the backends, and the local one keeps its directory
+	// open until it is closed.
+	cold, err := objstore.Backend("cold")
+	if err != nil {
+		fmt.Println("backend:", err)
+		return
+	}
+	if c, ok := cold.(interface{ Close() }); ok {
+		defer c.Close()
+	}
+
 	ctx := context.Background()
 	if err := objstore.PutWithContext(ctx, "cold:report.txt", strings.NewReader("quarterly")); err != nil {
 		fmt.Println("put cold:", err)
