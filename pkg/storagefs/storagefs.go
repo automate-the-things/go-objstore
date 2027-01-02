@@ -41,9 +41,9 @@ var (
 	ErrIsDirectory = errors.New("is a directory")
 	// ErrNotDirectory indicates the path is not a directory
 	ErrNotDirectory = errors.New("not a directory")
-	// ErrListingStalled indicates the backend reported more results but gave no
+	// errListingStalled indicates the backend reported more results but gave no
 	// new token to read them with
-	ErrListingStalled = errors.New("listing is truncated without a new page token")
+	errListingStalled = errors.New("listing is truncated without a new page token")
 )
 
 // fileMetadata represents metadata stored for each file/directory
@@ -541,7 +541,7 @@ func (sfs *StorageFS) readDirEntries(name string) ([]fs.DirEntry, error) {
 			break
 		}
 		if result.NextToken == "" || result.NextToken == opts.ContinueFrom {
-			return nil, fmt.Errorf("%w: directory %q, token %q", ErrListingStalled, name, result.NextToken)
+			return nil, fmt.Errorf("%w: directory %q, token %q", errListingStalled, name, result.NextToken)
 		}
 		opts.ContinueFrom = result.NextToken
 	}
