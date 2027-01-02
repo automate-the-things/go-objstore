@@ -12,6 +12,7 @@ import (
 	"io"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -375,10 +376,35 @@ func providerOnlyField(policy proto.Message) protoreflect.FieldDescriptor {
 	return policy.ProtoReflect().Descriptor().Fields().ByName("provider_only")
 }
 
-// providerOnly reports whether a policy message is marked as provider-only.
+// providerOnlyNumber is the number of the provider_only field on the wire.
+const providerOnlyNumber protowire.Number = 7
+
+// providerOnly reports whether a policy message is marked as provider-only. A
+// go-objstore module without the field keeps what the server sent for it among
+// the unknown fields of the message, so the mark is read from there.
 func providerOnly(policy proto.Message) bool {
-	field := providerOnlyField(policy)
-	return field != nil && policy.ProtoReflect().Get(field).Bool()
+	message := policy.ProtoReflect()
+	if field := providerOnlyField(policy); field != nil {
+		return message.Get(field).Bool()
+	}
+	marked := false
+	for unknown := message.GetUnknown(); len(unknown) > 0; {
+		number, wireType, tagSize := protowire.ConsumeTag(unknown)
+		if tagSize < 0 {
+			break
+		}
+		value := unknown[tagSize:]
+		size := protowire.ConsumeFieldValue(number, wireType, value)
+		if size < 0 {
+			break
+		}
+		if number == providerOnlyNumber && wireType == protowire.VarintType {
+			mark, _ := protowire.ConsumeVarint(value)
+			marked = protowire.DecodeBool(mark) // the last value counts
+		}
+		unknown = value[size:]
+	}
+	return marked
 }
 
 func encryptionConfigToProto(e *EncryptionConfig) *objstorepb.EncryptionConfig {
