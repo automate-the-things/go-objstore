@@ -458,7 +458,7 @@ func (s *snapshot) addType(named *types.Named) {
 func (s *snapshot) addMembers(symbol, params string, named *types.Named) {
 	switch u := named.Underlying().(type) {
 	case *types.Interface:
-		s.addInterface(symbol, params, u)
+		s.addInterface(symbol, params, named, u)
 		return
 	case *types.Struct:
 		s.add(symbol, "struct%s", params)
@@ -509,22 +509,21 @@ func isComparable(named *types.Named) bool {
 // gives for embedding no longer satisfies the interface.
 const kindUnexportedMethod = requiredPrefix + "unexported-method"
 
-// addInterface lists an interface that the package pkg declares.
-func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
+// addInterface lists the interface i, which is the underlying type of named.
+func (s *snapshot) addInterface(symbol, params string, named *types.Named, i *types.Interface) {
 	if !i.IsMethodSet() {
 		s.add(symbol, "constraint%s %s", params, s.typeText(i))
 		return
 	}
-	// A type outside the package can have an unexported method of the interface only from
-	// an embedded type of the package. Such a type is there to be embedded, as
-	// UnimplementedObjectStoreServer is, and gets each new exported method with the
-	// interface, so that one counts as compatible. A new unexported method does not: an
-	// embedded type that had all of them, as UnsafeObjectStoreServer, can lack it.
+	// A type outside the package can have an unexported method of the interface from an
+	// embedded type of the package and write the exported methods itself. A new method
+	// then breaks it, so it is incompatible. Only the generated interface of a gRPC
+	// server differs: its package gives a type to embed that gets each new exported
+	// method. A new unexported method counts as incompatible there too: another embedded
+	// type that had all of them, as UnsafeObjectStoreServer, can lack it.
 	kind, methodKind := kindInterface, kindInterfaceMethod
-	for m := range i.Methods() {
-		if !m.Exported() {
-			kind, methodKind = "sealed-interface", "sealed-interface-method"
-		}
+	if hasUnimplemented(named, i) {
+		kind, methodKind = "sealed-interface", "sealed-interface-method"
 	}
 	s.add(symbol, "%s%s", kind, params)
 	for m := range i.Methods() {
@@ -535,6 +534,21 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 		// Unexported methods of two packages are different ones, also with one name.
 		s.add(symbol+"."+m.Name(), "%s %s of %s", kindUnexportedMethod, s.typeText(m.Type()), m.Pkg().Path())
 	}
+}
+
+// hasUnimplemented reports whether the interface i of named has an unexported method and
+// its package gives a type with every method of it, as UnimplementedObjectStoreServer is
+// for ObjectStoreServer.
+func hasUnimplemented(named *types.Named, i *types.Interface) bool {
+	sealed := false
+	for m := range i.Methods() {
+		sealed = sealed || !m.Exported()
+	}
+	if !sealed {
+		return false
+	}
+	base, ok := named.Obj().Pkg().Scope().Lookup("Unimplemented" + named.Obj().Name()).(*types.TypeName)
+	return ok && !types.IsInterface(base.Type()) && types.Implements(types.NewPointer(base.Type()), i)
 }
 
 // addFields lists the exported fields that a selector on named reaches. The

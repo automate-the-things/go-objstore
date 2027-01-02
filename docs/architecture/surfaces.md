@@ -139,6 +139,8 @@ The guard loads the packages for every platform that `release.yml` builds (`rele
 
 A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. A struct whose fields are all exported has the line `field-order`, because another package can write it without field names. Under the freeze it keeps exactly those fields in that order: an added field, exported or not, stops such a literal from compiling, and two fields of one type that change places exchange their values with no error. A new method of an interface that a type of another module can implement is an incompatible change, because that type stops compiling. This holds for the generated `ObjectStoreClient` too, so a new RPC is an addition in the gRPC contract and an incompatible change in the Go API. A type that implements `ObjectStoreServer` has to embed a generated type and gets the method from `UnimplementedObjectStoreServer`, so there the new method is an addition.
 
+Such an interface has the kind `sealed-interface`. An interface gets it only when it has an unexported method and its package has a type with its name after `Unimplemented` that has all its methods. Every other interface with an unexported method has the kind `interface`, and a new method is an incompatible change: a type of another module can embed a type of the package for the unexported method and write the exported methods itself. A new unexported method is an incompatible change for both kinds.
+
 `TestSDKs` reads the source of the SDKs, so it needs no other language tool. To record a change of an SDK, run `make surface-update`.
 
 | SDK | What is public |
