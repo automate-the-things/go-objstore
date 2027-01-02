@@ -518,6 +518,67 @@ func TestChangeRefused(t *testing.T) {
 	}
 }
 
+// noDirSync makes the sync of the directory of path fail: the process can change
+// its entries but not open it.
+func noDirSync(t *testing.T, path string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every directory")
+	}
+	dir := filepath.Dir(path)
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestChangeNotDurable checks that a change whose directory is not synced is
+// told apart from one that was not made, and that Add keeps its access key.
+func TestChangeNotDurable(t *testing.T) {
+	p := newKEKProvider(t)
+	path, ids, _ := newFile(t, p, 1)
+	noDirSync(t, path)
+
+	id, secret, err := Add(t.Context(), path, p)
+	if !errors.Is(err, ErrNotDurable) || !errors.Is(err, fs.ErrPermission) || secret == nil {
+		t.Fatalf("Add = %q, %v, %v, want an access key and ErrNotDurable", id, secret, err)
+	}
+	defer func() { _ = secret.Destroy() }()
+	if !strings.Contains(err.Error(), id) {
+		t.Errorf("error %q does not name access key %s", err, id)
+	}
+	checkList(t, path, append(ids, id))
+	store, err := Open(t.Context(), path, p)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	_, stored, err := store.ResolveAccessKey(t.Context(), id)
+	if err != nil {
+		t.Fatalf("ResolveAccessKey: %v", err)
+	}
+	if reveal(t, stored) != reveal(t, secret) {
+		t.Error("the secret in the file is not the one Add returned")
+	}
+
+	if err := Remove(path, id); !errors.Is(err, ErrNotDurable) {
+		t.Errorf("Remove: %v, want ErrNotDurable", err)
+	}
+	checkList(t, path, ids)
+	if err := Remove(path, id); !errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrNotDurable) {
+		t.Errorf("Remove of a missing access key: %v, want only ErrKeyNotFound", err)
+	}
+	other := filepath.Join(filepath.Dir(path), "other.json")
+	if err := Create(t.Context(), other, ProviderPassphrase, p); !errors.Is(err, ErrNotDurable) {
+		t.Errorf("Create: %v, want ErrNotDurable", err)
+	}
+	checkList(t, other, []string{})
+}
+
 func TestChangeBusy(t *testing.T) {
 	p := newKEKProvider(t)
 	path, ids, _ := newFile(t, p, 1)

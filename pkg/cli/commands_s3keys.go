@@ -45,17 +45,22 @@ func InitS3KeysCommand(ctx context.Context, keyFile, passphraseFile string) erro
 
 // AddS3KeyCommand adds a new access key to the key file and writes its ID and
 // its secret to w. Nothing shows the secret again. When the secret cannot be
-// written, the access key is removed from the file.
+// written, the access key is removed from the file. An access key that is in the
+// file but not durable is shown, and the error matches keyfile.ErrNotDurable.
 func AddS3KeyCommand(ctx context.Context, w io.Writer, keyFile, passphraseFile string, format OutputFormat) error {
 	if err := checkS3KeyProvider(keyFile); err != nil {
 		return err
 	}
 	var (
-		id     string
-		secret enclave.ByteAccess
+		id         string
+		secret     enclave.ByteAccess
+		notDurable error
 	)
 	err := withPassphrase(passphraseFile, func(p keyfile.Provider) (err error) {
 		id, secret, err = keyfile.Add(ctx, keyFile, p)
+		if secret != nil {
+			notDurable, err = err, nil
+		}
 		return err
 	})
 	if secret == nil {
@@ -65,9 +70,13 @@ func AddS3KeyCommand(ctx context.Context, w io.Writer, keyFile, passphraseFile s
 		err = writeS3Key(w, id, secret, format)
 	}
 	if err = errors.Join(err, secret.Destroy()); err == nil {
-		return nil
+		return notDurable
 	}
-	if rerr := keyfile.Remove(keyFile, id); rerr != nil {
+	rerr := keyfile.Remove(keyFile, id)
+	switch {
+	case errors.Is(rerr, keyfile.ErrNotDurable):
+		return errors.Join(err, fmt.Errorf("remove access key %s again: %w", id, rerr))
+	case rerr != nil:
 		return errors.Join(err, fmt.Errorf("access key %s stays in the file: %w", id, rerr))
 	}
 	return err

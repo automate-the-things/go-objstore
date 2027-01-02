@@ -104,6 +104,10 @@ var (
 
 	// ErrBusy reports that the temporary file of a change exists already.
 	ErrBusy = errors.New("another change is in progress, or one was cut short; if none is running, remove the file")
+
+	// ErrNotDurable reports a change that is in the file, while the directory
+	// could not be synced: a crash of the system can still undo it.
+	ErrNotDurable = errors.New("the file is changed, but a system crash can still undo the change")
 )
 
 // Provider wraps and unwraps the file key. It stays the caller's: no function

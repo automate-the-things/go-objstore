@@ -74,7 +74,8 @@ func checkFile(f *os.File) error {
 	return nil
 }
 
-// writeNew writes doc to a file that does not exist yet.
+// writeNew writes doc to a file that does not exist yet. After an error that
+// matches ErrNotDurable the file exists.
 func writeNew(path string, doc *document) error {
 	f, err := createExclusive(path)
 	if err != nil {
@@ -90,6 +91,7 @@ func writeNew(path string, doc *document) error {
 // file is written beside it and renamed over it, so a reader sees the old file
 // or the new one. The file is read after the temporary file exists, so two
 // changes at the same time cannot lose one of them: the second gives ErrBusy.
+// After an error the file is the old one, unless it matches ErrNotDurable.
 func update(path string, change func(*document) error) error {
 	newPath := path + newSuffix
 	f, err := createExclusive(newPath)
@@ -132,11 +134,15 @@ func writeDocument(f *os.File, doc *document) error {
 	return f.Sync()
 }
 
-// syncDir makes the directory entry of path durable.
+// syncDir makes the directory entry of path durable. Its error matches
+// ErrNotDurable.
 func syncDir(path string) error {
 	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
+	if err == nil {
+		err = errors.Join(dir.Sync(), dir.Close())
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotDurable, err)
+	}
+	return nil
 }
