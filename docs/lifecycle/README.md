@@ -51,7 +51,7 @@ Archive objects to Glacier after 90 days. On the local backend a pass does not a
 // Create archive destination
 glacier, _ := factory.NewArchiver("glacier", map[string]string{
     "region": "us-east-1",
-    "vault":  "long-term-archive",
+    "vaultName": "long-term-archive",
 }, common.Credentials{})
 
 // Create policy
@@ -454,7 +454,7 @@ policy := common.LifecyclePolicy{
 ```go
 glacier, _ := factory.NewArchiver("glacier", map[string]string{
     "region": "us-east-1",
-    "vault":  "archive-vault",
+    "vaultName": "archive-vault",
 }, common.Credentials{})
 
 policy := common.LifecyclePolicy{
