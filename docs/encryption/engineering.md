@@ -3,7 +3,19 @@
 > **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Encrypt objects before they reach a backend. Encryption is configured in Go only: no server or CLI setting turns it on. The flags `--backend-key`, `--source-dek` and `--dest-dek` of `objstore replication add` only write a key ID and an enabled layer into the policy. The server sets no encrypter factory, so it stores that data unencrypted. Design and limits: [Encryption Architecture](architecture.md).
+Encrypt objects before they reach a backend. Encryption is configured in Go only: no server or CLI setting turns it on. The `encryption` block of a replication policy holds a key ID and an enabled layer, and does not turn encryption on either: the server sets no encrypter factory, so it stores that data unencrypted. Design and limits: [Encryption Architecture](architecture.md).
+
+Whether the server stores the key IDs of a policy depends on how you add it:
+
+| Policy added with | Key IDs |
+|---|---|
+| A request to the REST, gRPC or QUIC API, or the MCP tool, with an `encryption` block | Stored |
+| A request over the Unix socket | Not stored: the request has no field for them |
+| `objstore replication add` over `grpc` | Not stored: the CLI leaves out `--backend-key`, `--source-dek` and `--dest-dek` |
+| `objstore replication add` over `rest` | Not stored: the server refuses the policy |
+| `objstore replication add` over `quic` | Stored, in a policy with a wrong check interval |
+
+To store the key IDs, send the policy to the [REST API](../replication/README.md#rest).
 
 ## Interfaces to implement
 
