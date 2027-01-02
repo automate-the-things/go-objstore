@@ -33,11 +33,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
-// Constants
-const (
-	actionDelete  = "delete"
-	actionArchive = "archive"
-)
+// actionArchive is the action of a policy that needs a destination.
+const actionArchive = "archive"
 
 // policiesLeftOutError marks the error of a policy pass that left policies out.
 // Its text names only the backend and the policy IDs, so a client may see it.
@@ -739,11 +736,12 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 
 	// An argument of the wrong type is refused, never read as absent: a prefix
 	// that is dropped makes a rule for every object of the store.
-	id, err := requiredStringArg(args, "id")
+	// An absent or empty id or action is left to the check of the policy.
+	id, err := stringArg(args, "id")
 	if err != nil {
 		return "", err
 	}
-	action, err := requiredStringArg(args, "action")
+	action, err := stringArg(args, "action")
 	if err != nil {
 		return "", err
 	}
@@ -766,10 +764,6 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	}
 	if providerOnly {
 		return "", common.ErrProviderOnlyPolicy
-	}
-
-	if action != actionDelete && action != actionArchive {
-		return "", ErrInvalidAction
 	}
 
 	retentionRaw, ok := args["retention_seconds"]
@@ -810,7 +804,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	}
 
 	// Create archiver if action is "archive"
-	if action == "archive" {
+	if action == actionArchive {
 		if destinationType == "" {
 			return "", ErrDestinationTypeRequired
 		}
