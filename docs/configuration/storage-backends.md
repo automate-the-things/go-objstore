@@ -39,7 +39,7 @@ config:
 ### Optional Parameters
 - `endpoint` - Custom endpoint URL (for S3-compatible services)
 - `forcePathStyle` - Use path-style addressing when `endpoint` is set (`"true"`/`"false"`)
-- `endpointConditionalPut` - State that `endpoint` honours a conditional put (`"true"`/`"false"`, default `"false"`). Any other value stops the start with an error. Without `endpoint` the setting has no effect. See [Conditional Puts on a Custom Endpoint](#conditional-puts-on-a-custom-endpoint).
+- `endpointConditionalPut` - State that `endpoint` honors a conditional put (`"true"`/`"false"`, default `"false"`). Any other value stops the start with an error. Without `endpoint` the setting has no effect. See [Conditional Puts on a Custom Endpoint](#conditional-puts-on-a-custom-endpoint).
 - `accessKey` / `secretKey` - Static credentials (otherwise the AWS credential chain is used)
 
 ### Credentials
