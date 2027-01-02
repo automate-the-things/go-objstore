@@ -73,6 +73,9 @@ const archiveLockName = common.TempFilePrefix + "objstore-archive.lock"
 // and without a lock it means nothing.
 const storeHoldName = common.TempFilePrefix + "objstore-hold"
 
+// settingHoldStore is the setting with which a server holds its store.
+const settingHoldStore = "holdStore"
+
 // publishLocks is the number of publication lock files. A key uses the one its
 // hash selects, so the writers of two keys seldom meet, and then wait for no
 // more than the two renames of the other. Every process on a directory must
@@ -418,10 +421,10 @@ func allPublishLocks() []string {
 
 // removeStoreLock removes the files the store in dir, a directory below root,
 // keeps for itself, so the directory can be removed: the archive ID file, the
-// publication lock files, the archive lock, turn and store lock files, and the
-// lock files of its policy files, whose names in dir are policyLocks. It holds
-// the exclusive lock of the archive, of the turn, of the store and of the policy
-// files, taken in that order, and does not wait for them: a lock someone holds means the store
+// publication lock files, the hold, archive lock, turn and store lock files, and
+// the lock files of its policy files, whose names in dir are policyLocks. It has
+// the exclusive lock of the hold, of the archive, of the turn, of the store and
+// of the policy files, taken in that order, and does not wait for them: a lock someone holds means the store
 // is in use, none of the files is removed, and the error wraps
 // common.ErrUnavailable. A store that waited for a removed file notices, and
 // locks the file that has the name by then. The publication locks have no
@@ -438,7 +441,7 @@ func removeStoreLock(root *os.Root, dir string, policyLocks []string) error {
 			release()
 		}
 	}()
-	for _, lockName := range append([]string{archiveLockName, storeTurnName, common.StoreLockName}, policyLocks...) {
+	for _, lockName := range append([]string{storeHoldName, archiveLockName, storeTurnName, common.StoreLockName}, policyLocks...) {
 		name := filepath.Join(dir, lockName)
 		release, err := lockToRemove(root, name)
 		if errors.Is(err, fs.ErrNotExist) {
