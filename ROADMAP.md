@@ -35,6 +35,7 @@ Its only first-party dependency is go-enclave.
 - **replication** — `objstore-server` runs replication on a schedule and detects change by content across providers — [#222](../../issues/222) — in review
 - **encryption** — an object written at rest reads back with its recorded key, and archiving keeps the encryption metadata — [#243](../../issues/243) — in review
 - **backup-agent** — key management commands and a go-xkms key provider behind the key seam — [#221](../../issues/221) — in review
+- **release-readiness** — the published tree names nothing internal, and CI keeps it so — [#113](../../issues/113) — open
 
 ## Next
 
