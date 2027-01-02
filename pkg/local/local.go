@@ -138,6 +138,9 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return err
+	}
 	l.path = settings["path"]
 	if l.path == "" {
 		return common.ErrPathNotSet
@@ -357,10 +360,9 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		return err
 	}
 
-	// Create or update metadata
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
+	// The store keeps its own copy of the caller's metadata.
+	given := metadata
+	metadata = multipart.CloneMetadata(given)
 	metadata.Size = size
 	metadata.LastModified = time.Now()
 
@@ -383,6 +385,10 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	if err := l.saveMetadata(key, metadata); err != nil {
 		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
 		return err
+	}
+	if given != nil {
+		// Callers read what the store measured from the metadata they gave.
+		given.Size, given.LastModified, given.ETag = metadata.Size, metadata.LastModified, metadata.ETag
 	}
 
 	// Log successful operation with details
@@ -530,9 +536,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	}
 
 	// Update size and last modified from file
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
+	metadata = multipart.CloneMetadata(metadata)
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
@@ -871,7 +875,9 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
-// saveMetadata saves metadata to a sidecar file.
+// saveMetadata saves metadata to a sidecar file. The store issues no version
+// IDs yet, so an ID in metadata comes from the caller and is left out. Once
+// the store issues them, an update has to keep the ID of the object.
 func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -894,7 +900,9 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	}
 	metadataName := rootName(key) + metadataSuffix
 
-	data, err := json.Marshal(metadata)
+	stored := *metadata
+	stored.VersionID = ""
+	data, err := json.Marshal(&stored)
 	if err != nil {
 		return err
 	}
@@ -931,6 +939,9 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, err
 	}
+	// An older sidecar can hold a version ID a caller gave. The store has no
+	// versions, so no object has one.
+	metadata.VersionID = ""
 
 	return &metadata, nil
 }

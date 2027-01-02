@@ -53,6 +53,15 @@ type Memory struct {
 }
 
 // New creates a new Memory storage backend.
+// ownMetadata returns a copy of metadata without its version ID. The store
+// issues no version IDs yet, so an ID in metadata comes from a caller. Once the
+// store issues them, an update has to keep the ID of the object.
+func ownMetadata(metadata *common.Metadata) *common.Metadata {
+	own := multipart.CloneMetadata(metadata)
+	own.VersionID = ""
+	return own
+}
+
 func New() common.Storage {
 	return &Memory{
 		objects:          make(map[string]*object),
@@ -65,6 +74,9 @@ func New() common.Storage {
 // sets how long a multipart upload may stay open.
 func (m *Memory) Configure(settings map[string]string, _ common.Credentials) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
+		return err
+	}
+	if err := common.RejectRetentionFloor(settings); err != nil {
 		return err
 	}
 	expiry, err := multipart.ParseExpiry(settings)
@@ -110,10 +122,9 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 		return err
 	}
 
-	// Create or update metadata
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
+	// The store keeps its own copy of the caller's metadata.
+	given := metadata
+	metadata = ownMetadata(given)
 	metadata.Size = int64(len(dataBytes))
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
@@ -124,6 +135,11 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 		metadata: metadata,
 	}
 	m.mu.Unlock()
+
+	if given != nil {
+		// Callers read what the store measured from the metadata they gave.
+		given.Size, given.LastModified, given.ETag = metadata.Size, metadata.LastModified, metadata.ETag
+	}
 
 	return nil
 }
@@ -180,16 +196,7 @@ func (m *Memory) GetMetadata(ctx context.Context, key string) (*common.Metadata,
 		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
 	}
 
-	// Return a copy of the metadata
-	metadataCopy := *obj.metadata
-	if obj.metadata.Custom != nil {
-		metadataCopy.Custom = make(map[string]string)
-		for k, v := range obj.metadata.Custom {
-			metadataCopy.Custom[k] = v
-		}
-	}
-
-	return &metadataCopy, nil
+	return ownMetadata(obj.metadata), nil
 }
 
 // UpdateMetadata updates the metadata for an existing object.
@@ -213,9 +220,7 @@ func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *commo
 	}
 
 	// Update metadata while preserving size
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
+	metadata = ownMetadata(metadata)
 	metadata.Size = int64(len(obj.data))
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
@@ -361,18 +366,9 @@ func (m *Memory) ListWithOptions(ctx context.Context, opts *common.ListOptions) 
 			}
 		}
 
-		// Copy metadata
-		metadataCopy := *obj.metadata
-		if obj.metadata.Custom != nil {
-			metadataCopy.Custom = make(map[string]string)
-			for k, v := range obj.metadata.Custom {
-				metadataCopy.Custom[k] = v
-			}
-		}
-
 		allObjects = append(allObjects, &common.ObjectInfo{
 			Key:      key,
-			Metadata: &metadataCopy,
+			Metadata: ownMetadata(obj.metadata),
 		})
 	}
 
