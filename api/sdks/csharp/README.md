@@ -467,6 +467,8 @@ All client implementations (`RestClient`, `GrpcClient`, `QuicClient`, `McpClient
 
 #### Object Operations
 
+**Check every key before you pass it to an object call.** The rules are in [Check keys](../README.md#check-keys).
+
 - `Task<string?> PutAsync(string key, byte[] data, ObjectMetadata? metadata = null, CancellationToken cancellationToken = default)`
 - `Task<string?> PutWithMetadataAsync(string key, byte[] data, ObjectMetadata metadata, CancellationToken cancellationToken = default)`
 - `Task<string?> PutStreamAsync(string key, Stream data, ObjectMetadata? metadata = null, CancellationToken cancellationToken = default)`

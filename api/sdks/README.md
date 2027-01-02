@@ -55,6 +55,16 @@ Every SDK has these 19 operations, in the naming style of its language, and a cl
 - **Lifecycle policies**: AddPolicy, RemovePolicy, GetPolicies, ApplyPolicies
 - **Replication**: AddReplicationPolicy, RemoveReplicationPolicy, GetReplicationPolicies, GetReplicationPolicy, TriggerReplication, GetReplicationStatus
 
+## Check keys
+
+**Check every key before you pass it to an object call**, in every SDK and over every transport. Do not rely on the client or the server to refuse a key that breaks these rules:
+
+- A key has at most 1024 bytes.
+- It contains only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/`.
+- It has no `..` path component.
+
+Also refuse a `.` path component, an empty one, and a `/` at the start or end. The guides for [Go](go/README.md#check-keys-first), [Python](python/README.md#working-with-large-files) and [Ruby](ruby/README.md#object-operations) have a check as code. The Go example does not check the length.
+
 ## Custom metadata on the wire
 
 Custom metadata is a map of string to string.
