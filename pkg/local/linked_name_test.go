@@ -77,6 +77,52 @@ func TestDeleteKeepsLinkToDirectory(t *testing.T) {
 	}
 }
 
+// A delete opens the directory that a link leads to, and the link then leads to another
+// one. The change log names the object that is gone.
+func TestDeleteBehindMovedLinkRecordsWhatItRemoved(t *testing.T) {
+	store, changes := newRecordedStore(t)
+	require.NoError(t, store.Put("a/item", strings.NewReader(oldContent)))
+	require.NoError(t, store.Put("b/item", strings.NewReader(newContent)))
+	linkInto(t, store.path, [2]string{"alias", "a"})
+
+	original := openLockFile
+	t.Cleanup(func() { openLockFile = original })
+	openLockFile = func(dir *os.Root, name string) (*os.File, error) {
+		openLockFile = original
+		assert.NoError(t, os.Remove(filepath.Join(store.path, "alias")))
+		linkInto(t, store.path, [2]string{"alias", "b"})
+		return original(dir, name)
+	}
+	require.NoError(t, store.Delete("alias/item"))
+
+	assert.Equal(t, []string{"put a/item", "put b/item", "delete b/item"}, recordedChanges(changes))
+	assert.NoFileExists(t, filepath.Join(store.path, "b", "item"))
+	requireContent(t, store, "a/item", oldContent)
+}
+
+// A delete ends with an error, and removes and records nothing, when the link leads to
+// another directory at each attempt.
+func TestDeleteBehindMovingLinkEnds(t *testing.T) {
+	store, changes := newRecordedStore(t)
+	require.NoError(t, store.Put("a/item", strings.NewReader(oldContent)))
+	require.NoError(t, store.Put("b/item", strings.NewReader(newContent)))
+	linkInto(t, store.path, [2]string{"alias", "a"})
+
+	original, next, after := openLockFile, "b", "a"
+	t.Cleanup(func() { openLockFile = original })
+	openLockFile = func(dir *os.Root, name string) (*os.File, error) {
+		assert.NoError(t, os.Remove(filepath.Join(store.path, "alias")))
+		linkInto(t, store.path, [2]string{"alias", next})
+		next, after = after, next
+		return original(dir, name)
+	}
+	require.ErrorIs(t, store.Delete("alias/item"), errDirectoryReplaced)
+
+	assert.Equal(t, []string{"put a/item", "put b/item"}, recordedChanges(changes))
+	requireContent(t, store, "a/item", oldContent)
+	requireContent(t, store, "b/item", newContent)
+}
+
 func TestListedKeyBehindLinks(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "reports", "2026"), 0o750))

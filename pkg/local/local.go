@@ -733,6 +733,42 @@ func (l *Local) recordedKey(root *os.Root, key string) (string, error) {
 	return recorded, nil
 }
 
+// removedKey is recordedKey for a delete, which removes the body below the open directory
+// and not below the path of the key. A link in that path can lead to another directory
+// since the call has opened this one. The name then is the one of another object, and the
+// error is errDirectoryReplaced. The last part of the name comes from the open directory.
+func (l *Local) removedKey(dir *objectDir, key string) (string, error) {
+	recorded, err := l.recordedKey(dir.store, key)
+	if err != nil || l.changeLog == nil {
+		return recorded, err
+	}
+	parent := path.Dir(filepath.ToSlash(rootName(recorded)))
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	// The listed name has no links, so a link that is there now is a change too.
+	named, err := fs.Lstat(l.diskNames(dir.store), parent)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if err != nil || !os.SameFile(opened, named) {
+		return "", errDirectoryReplaced
+	}
+	base := filepath.Base(rootName(key))
+	entry, err := listedEntry(l.diskNames(dir.Root), ".", base)
+	if errors.Is(err, fs.ErrNotExist) {
+		entry, err = base, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to find the listed name of %q: %w", key, err)
+	}
+	if name := path.Join(parent, entry); name != filepath.ToSlash(rootName(recorded)) {
+		return name, nil
+	}
+	return recorded, nil
+}
+
 // listedKey returns the name under which a walk of names finds the object of a
 // key. A key that differs from it only in what rootName cleans is returned as it
 // is. A part of the key that is not there keeps its spelling. A walk follows no
@@ -1419,7 +1455,7 @@ func (l *Local) removeBody(ctx context.Context, dir *objectDir, key string) (rec
 		return "", 0, false, err
 	}
 	// Nothing lists the name after the delete.
-	recorded, err = l.recordedKey(dir.store, key)
+	recorded, err = l.removedKey(dir, key)
 	if err != nil {
 		return "", 0, false, err
 	}
