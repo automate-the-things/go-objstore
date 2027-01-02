@@ -66,8 +66,9 @@ type Syncer struct {
 	// openSource opens the directory of a local source. It is nil when the source has none.
 	openSource func() (*os.Root, error)
 
-	// decoded tells that the source hands out the content of its objects decrypted.
-	decoded bool
+	// removedEntries are the metadata entries of the encryption layers that the source takes
+	// off the content it hands out.
+	removedEntries []string
 }
 
 // NewSyncer creates a new Syncer with proper encryption wrapping based on the policy.
@@ -132,11 +133,13 @@ func NewSyncerWithProvider(
 	}
 
 	// Set backend at-rest encryption if applicable (Layer 1)
+	var removed []string
 	if policy.Encryption != nil && policy.Encryption.Backend != nil && policy.Encryption.Backend.Enabled {
 		if policy.SourceBackend == backendLocal {
 			if err := setAtRestFactory(source, backendFactory, policy.ID, SourceSide); err != nil {
 				return nil, err
 			}
+			removed = append(removed, "at_rest_encryption_algorithm", "at_rest_encryption_key_id")
 		}
 		if policy.DestinationBackend == backendLocal {
 			if err := setAtRestFactory(dest, backendFactory, policy.ID, DestinationSide); err != nil {
@@ -146,13 +149,12 @@ func NewSyncerWithProvider(
 	}
 
 	// Apply CLIENT-SIDE DEK encryption based on mode (Layers 2 & 3)
-	decoded := false
 	switch policy.ReplicationMode {
 	case common.ReplicationModeTransparent:
 		// In transparent mode, decrypt at source and re-encrypt at destination
 		if policy.Encryption != nil && policy.Encryption.Source != nil && policy.Encryption.Source.Enabled {
 			source = common.NewEncryptedStorage(source, sourceFactory)
-			decoded = true
+			removed = append(removed, "encryption_algorithm", "encryption_key_id")
 		}
 		if policy.Encryption != nil && policy.Encryption.Destination != nil && policy.Encryption.Destination.Enabled {
 			dest = common.NewEncryptedStorage(dest, destFactory)
@@ -174,8 +176,8 @@ func NewSyncerWithProvider(
 		auditLog: auditLog,
 		metrics:  NewReplicationMetrics(),
 
-		openSource: openSource,
-		decoded:    decoded,
+		openSource:     openSource,
+		removedEntries: removed,
 	}, nil
 }
 
@@ -426,8 +428,8 @@ func (s *Syncer) SyncObject(ctx context.Context, key string) (int64, error) {
 		srcMetadata = &common.Metadata{}
 	}
 
-	if s.decoded {
-		srcMetadata = decodedMetadata(srcMetadata)
+	if len(s.removedEntries) > 0 {
+		srcMetadata = decodedMetadata(srcMetadata, s.removedEntries)
 	}
 
 	// Put to destination (automatically encrypted if enabled)
@@ -449,14 +451,15 @@ func (s *Syncer) SyncObject(ctx context.Context, key string) (int64, error) {
 	return srcMetadata.Size, nil
 }
 
-// decodedMetadata returns a copy of the metadata of an encrypted object for its decrypted
-// content, without the algorithm and the key that the source has recorded. A destination
-// that encrypts records its own, and any other one must not name a key for plain content.
-func decodedMetadata(metadata *common.Metadata) *common.Metadata {
+// decodedMetadata returns a copy of the metadata of an encrypted object without the entries
+// of the encryption layers that the source has taken off its content. A destination that
+// encrypts records its own, and any other one must not name a key that the content does not
+// need. The entries of a layer that is still on the content stay.
+func decodedMetadata(metadata *common.Metadata, removed []string) *common.Metadata {
 	decoded := *metadata
 	decoded.Custom = maps.Clone(metadata.Custom)
 	maps.DeleteFunc(decoded.Custom, func(entry, _ string) bool {
-		return strings.EqualFold(entry, "encryption_algorithm") || strings.EqualFold(entry, "encryption_key_id")
+		return slices.ContainsFunc(removed, func(name string) bool { return strings.EqualFold(entry, name) })
 	})
 	return &decoded
 }
