@@ -127,7 +127,7 @@ storage, err := factory.NewStorage("gcs", map[string]string{
 - `subscriptionID` and `resourceGroup` - Needed together for lifecycle policies, which use the Azure management API. That API authenticates with the default Azure AD credential, not with the account key.
 
 ### Credentials
-`Secret` holds the storage account key and is required; `Key` is not read. Without `accountName`, `containerName` or `Secret`, `Configure` returns `common.ErrAccountNotSet`. Object operations have no other authentication method: a SAS token, a connection string or a managed identity is not supported.
+`Secret` holds the storage account key and is required. Leave `Key` unset and pass the account key in `Secret`: the value of `Key` is not used, but every handle that is set is opened, so a `Key` that is empty or cannot be read makes `Configure` fail. Without `accountName`, `containerName` or `Secret`, `Configure` returns `common.ErrAccountNotSet`. Object operations have no other authentication method: a SAS token, a connection string or a managed identity is not supported.
 
 ### Example
 ```go
@@ -184,7 +184,7 @@ Archive-only backend that writes to an Azure Blob container. It does not put the
 - `endpoint` - Account URL used instead of `https://<accountName>.blob.core.windows.net`
 
 ### Credentials
-The same as [Azure Blob Storage](#azure-blob-storage): `Secret` holds the storage account key and is required.
+The same as [Azure Blob Storage](#azure-blob-storage): pass the storage account key in `Secret`, which is required, and leave `Key` unset. A `Key` that is empty or cannot be read makes `Configure` fail.
 
 ### Example
 ```go
