@@ -102,9 +102,9 @@ type Guard struct {
 // Run records the current surface in the repository at root when update is
 // set, and otherwise compares it with the committed baseline. Under the freeze
 // both compare it also with the baseline of the main branch, so a change that
-// edits the code and the baseline together is still refused. A version that
-// goes back from the one on the main branch is refused too, frozen or not: see
-// checkVersionStep.
+// edits the code and the baseline together is still refused. The freeze holds
+// inside one major version: see startsMajor. A version that goes back from the
+// one on the main branch is refused too, frozen or not: see checkVersionStep.
 func (g Guard) Run(root string, update bool) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -117,10 +117,35 @@ func (g Guard) Run(root string, update bool) error {
 	if err := checkVersionStep(root, version, freeze); err != nil {
 		return err
 	}
+	if freeze.Frozen {
+		starts, err := startsMajor(root, freeze)
+		if err != nil {
+			return fmt.Errorf("version %s is frozen, and %s has %w", version, g.File, err)
+		}
+		freeze.Frozen = !starts
+	}
 	if update {
 		return g.record(root, version, freeze)
 	}
 	return g.check(root, version, freeze)
+}
+
+// startsMajor reports whether the main branch still has an earlier major
+// version than the tree, whose freeze state is freeze. The baselines of that
+// version do not bind the new one, so the change that starts a major version
+// can remove what it likes, also when it starts with a version that is frozen,
+// such as 2.0.0-rc.1. From the next change on the main branch has the baselines
+// of the new version.
+func startsMajor(root string, freeze Freeze) (bool, error) {
+	commit, err := trustedCommit(root)
+	if err != nil {
+		return false, err
+	}
+	trusted, was, err := trustedVersion(root, commit)
+	if err != nil {
+		return false, err
+	}
+	return trusted != "" && was.next < freeze.next, nil
 }
 
 func (g Guard) check(root, version string, freeze Freeze) error {
