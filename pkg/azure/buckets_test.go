@@ -273,6 +273,10 @@ func (b *svcBlob) Delete(_ context.Context) error {
 	})
 }
 
+func (b *svcBlob) DeleteIfMatch(ctx context.Context, _ string) error {
+	return b.Delete(ctx)
+}
+
 func (b *svcBlob) GetProperties(_ context.Context) (*BlobProperties, error) {
 	var props *BlobProperties
 	err := b.locked("properties", func(bk *svcBucket) error {

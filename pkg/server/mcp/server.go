@@ -164,7 +164,9 @@ func NewServer(config *ServerConfig) (*Server, error) {
 		config.MaxBodySize = defaults.MaxBodySize
 	}
 
-	// Set default logger if not provided
+	// Set default logger if not provided. The default writes to stdout, so the
+	// tools get only a logger of the caller.
+	callerLogger := config.Logger
 	if config.Logger == nil {
 		config.Logger = adapters.NewDefaultLogger()
 	}
@@ -189,6 +191,7 @@ func NewServer(config *ServerConfig) (*Server, error) {
 	toolRegistry.RegisterDefaultTools()
 
 	toolExecutor := NewToolExecutor(config.Backend)
+	toolExecutor.logger = callerLogger
 	toolExecutor.wireOpts = factory.WireOptions{AllowLocalDestinations: config.AllowClientLocalArchiveDestinations}
 	resourceManager := NewResourceManager(config.Backend, config.ResourcePrefix)
 

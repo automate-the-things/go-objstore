@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,6 +218,15 @@ func (s *archiveMockStorage) Archive(key string, dst common.Archiver) error {
 	return nil
 }
 
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (s *archiveMockStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := s.mockLifecycleStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return s.Archive(key, dst)
+}
+
 func TestApplyPolicies_ArchiveAction(t *testing.T) {
 	base := newMockLifecycleStorage()
 	arcStorage := &archiveMockStorage{mockLifecycleStorage: base}
@@ -253,7 +263,7 @@ func TestApplyPolicies_ArchiveAction(t *testing.T) {
 func TestApplyPolicies_ArchiveAction_NilDestination(t *testing.T) {
 	base := newMockLifecycleStorage()
 
-	// Archive policy with nil Destination — should be a no-op (not counted).
+	// An archive policy without a destination is named in the error.
 	_ = base.AddPolicy(common.LifecyclePolicy{
 		ID:          "no-dest",
 		Action:      "archive",
@@ -271,12 +281,15 @@ func TestApplyPolicies_ArchiveAction_NilDestination(t *testing.T) {
 		t.Fatalf("NewServer failed: %v", err)
 	}
 
-	resp, err := server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
-	if err != nil {
-		t.Fatalf("ApplyPolicies failed: %v", err)
+	_, err = server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ApplyPolicies error = %v, want code Unimplemented", err)
 	}
-	if resp.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 objects processed for nil destination, got %d", resp.ObjectsProcessed)
+	if message := status.Convert(err).Message(); !strings.Contains(message, `"no-dest"`) {
+		t.Errorf("message %q does not name the policy", message)
+	}
+	if _, ok := base.data["x.txt"]; !ok {
+		t.Error("the object is gone from the store")
 	}
 }
 
@@ -1243,7 +1256,7 @@ type nilMetadataListStorage struct {
 func (s *nilMetadataListStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	return &common.ListResult{
 		Objects: []*common.ObjectInfo{
-			{Key: "orphan.txt", Metadata: nil}, // nil metadata — should be skipped
+			{Key: "orphan.txt", Metadata: nil}, // no time, so it is left alone
 		},
 	}, nil
 }
@@ -1255,6 +1268,7 @@ func TestApplyPolicies_ObjectWithNilMetadataSkipped(t *testing.T) {
 		Action:    "delete",
 		Retention: time.Millisecond,
 	})
+	base.data["orphan.txt"] = []byte("data")
 	storage := &nilMetadataListStorage{mockLifecycleStorage: base}
 
 	server, err := newTestServer(t, storage)
@@ -1262,12 +1276,12 @@ func TestApplyPolicies_ObjectWithNilMetadataSkipped(t *testing.T) {
 		t.Fatalf("NewServer failed: %v", err)
 	}
 
-	resp, err := server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
-	if err != nil {
-		t.Fatalf("ApplyPolicies failed: %v", err)
+	_, err = server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
+	if status.Code(err) != codes.Unimplemented || !strings.Contains(status.Convert(err).Message(), "left these objects alone: 1") {
+		t.Errorf("ApplyPolicies = %v, want Unimplemented with a count of 1", err)
 	}
-	if resp.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 processed (nil metadata), got %d", resp.ObjectsProcessed)
+	if _, exists := base.data["orphan.txt"]; !exists {
+		t.Error("an object without a modification time was deleted")
 	}
 }
 
@@ -1308,6 +1322,15 @@ type archiveErrorStorage struct {
 
 func (s *archiveErrorStorage) Archive(key string, dst common.Archiver) error {
 	return errors.New("archive backend unavailable")
+}
+
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (s *archiveErrorStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := s.mockLifecycleStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return s.Archive(key, dst)
 }
 
 func TestApplyPolicies_ArchiveError_Continues(t *testing.T) {

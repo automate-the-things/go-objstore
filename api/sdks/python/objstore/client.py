@@ -442,6 +442,7 @@ class ObjectStoreClient:
             PolicyResponse with operation result
 
         Raises:
+            ProviderOnlyPolicyError: If only the storage provider can apply the policy
             ObjectStoreError: On failure
         """
         if self.protocol == Protocol.QUIC:

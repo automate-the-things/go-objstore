@@ -1008,7 +1008,7 @@ func TestApplyPolicies_WithPolicies(t *testing.T) {
 
 	// Add an object that matches the policy
 	storage.data["test/object.txt"] = []byte("data")
-	storage.metadata["test/object.txt"] = &common.Metadata{Size: 4}
+	storage.metadata["test/object.txt"] = &common.Metadata{Size: 4, LastModified: time.Now().Add(-60 * 24 * time.Hour)}
 
 	server, err := newTestServer(t, storage, WithAddress("127.0.0.1:0"))
 	if err != nil {
@@ -1059,13 +1059,14 @@ func TestApplyPolicies_PrefixFiltering(t *testing.T) {
 	}
 	storage.AddPolicy(policy)
 
-	// Add objects - some match prefix, some don't
+	// Add objects - some match prefix, some don't. All are older than the retention.
+	old := time.Now().Add(-30 * 24 * time.Hour)
 	storage.data["logs/app.log"] = []byte("log data")
-	storage.metadata["logs/app.log"] = &common.Metadata{Size: 8}
+	storage.metadata["logs/app.log"] = &common.Metadata{Size: 8, LastModified: old}
 	storage.data["data/file.txt"] = []byte("data")
-	storage.metadata["data/file.txt"] = &common.Metadata{Size: 4}
+	storage.metadata["data/file.txt"] = &common.Metadata{Size: 4, LastModified: old}
 	storage.data["logs/error.log"] = []byte("error log")
-	storage.metadata["logs/error.log"] = &common.Metadata{Size: 9}
+	storage.metadata["logs/error.log"] = &common.Metadata{Size: 9, LastModified: old}
 
 	server, err := newTestServer(t, storage, WithAddress("127.0.0.1:0"))
 	if err != nil {
@@ -1100,6 +1101,6 @@ func TestApplyPolicies_PrefixFiltering(t *testing.T) {
 
 	// Should only process objects matching the prefix
 	if resp.ObjectsProcessed != 2 {
-		t.Logf("Expected 2 objects processed (logs/ prefix), got %d", resp.ObjectsProcessed)
+		t.Errorf("Expected 2 objects processed (logs/ prefix), got %d", resp.ObjectsProcessed)
 	}
 }

@@ -7,6 +7,8 @@ module ObjectStore
     #
     # @api private
     class GrpcClient
+      include PolicyHelpers
+
       attr_reader :host, :port, :use_ssl, :timeout
 
       # Initialize a new gRPC client
@@ -321,7 +323,7 @@ module ObjectStore
       def add_policy(policy)
         ensure_stub
 
-        policy_obj = policy.is_a?(Models::LifecyclePolicy) ? policy : Models::LifecyclePolicy.new(policy)
+        policy_obj = writable_policy(policy)
         request = Objstore::V1::AddPolicyRequest.new(
           policy: build_lifecycle_policy_proto(policy_obj)
         )
@@ -586,7 +588,8 @@ module ObjectStore
           prefix: policy.prefix || "",
           retention_seconds: policy.retention_seconds || 0,
           action: policy.action || "",
-          destination_type: policy.destination_type || ""
+          destination_type: policy.destination_type || "",
+          provider_only: policy.provider_only ? true : false
         )
         if policy.destination_settings && !policy.destination_settings.empty?
           policy.destination_settings.each { |k, v| proto.destination_settings[k.to_s] = v.to_s }
@@ -640,7 +643,8 @@ module ObjectStore
           retention_seconds: proto.retention_seconds,
           action: proto.action,
           destination_type: proto.destination_type,
-          destination_settings: proto.destination_settings&.to_h || {}
+          destination_settings: proto.destination_settings&.to_h || {},
+          provider_only: proto.provider_only
         )
       end
 

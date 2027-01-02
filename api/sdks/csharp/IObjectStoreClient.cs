@@ -70,6 +70,7 @@ public interface IObjectStoreClient : IDisposable
     /// <summary>
     /// Adds a new lifecycle policy
     /// </summary>
+    /// <exception cref="Exceptions.ValidationException">Only the storage provider can apply the policy</exception>
     Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default);
 
     /// <summary>

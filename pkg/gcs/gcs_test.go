@@ -188,8 +188,8 @@ func TestGCS_AddPolicy_InvalidID(t *testing.T) {
 		Action:    "delete",
 	}
 	err := g.AddPolicy(policy)
-	if !errors.Is(err, common.ErrInvalidPolicy) {
-		t.Fatalf("expected ErrInvalidPolicy, got %v", err)
+	if !errors.Is(err, common.ErrInvalidPolicy) || !errors.Is(err, common.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidPolicy and ErrInvalidArgument, got %v", err)
 	}
 }
 
@@ -203,8 +203,8 @@ func TestGCS_AddPolicy_InvalidAction(t *testing.T) {
 		Action:    "invalid",
 	}
 	err := g.AddPolicy(policy)
-	if !errors.Is(err, common.ErrInvalidPolicy) {
-		t.Fatalf("expected ErrInvalidPolicy, got %v", err)
+	if !errors.Is(err, common.ErrInvalidPolicy) || !errors.Is(err, common.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidPolicy and ErrInvalidArgument, got %v", err)
 	}
 }
 
@@ -366,7 +366,7 @@ type fakeObj struct {
 	updated   *storage.ObjectAttrsToUpdate
 }
 
-func (f *fakeObj) NewWriter(ctx context.Context) io.WriteCloser {
+func (f *fakeObj) NewWriter(ctx context.Context, _ *storage.ObjectAttrs) io.WriteCloser {
 	if f.writeErr {
 		return &errorWriter{closeErr: f.closeErr}
 	}
@@ -386,6 +386,10 @@ func (f *fakeObj) Delete(ctx context.Context) error {
 	}
 	f.data = nil
 	return nil
+}
+
+func (f *fakeObj) DeleteIfUnchanged(ctx context.Context, _, _ int64) error {
+	return f.Delete(ctx)
 }
 
 func (f *fakeObj) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {

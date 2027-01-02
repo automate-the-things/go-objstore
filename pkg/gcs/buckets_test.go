@@ -392,7 +392,7 @@ func (w *svcWriter) Close() error {
 	return nil
 }
 
-func (o *svcObject) NewWriter(ctx context.Context) io.WriteCloser {
+func (o *svcObject) NewWriter(ctx context.Context, _ *storage.ObjectAttrs) io.WriteCloser {
 	return &svcWriter{ctx: ctx, o: o}
 }
 
@@ -432,6 +432,10 @@ func (o *svcObject) Delete(ctx context.Context) error {
 	}
 	delete(o.st.buckets[o.bucket].objects, o.name)
 	return nil
+}
+
+func (o *svcObject) DeleteIfUnchanged(ctx context.Context, _, _ int64) error {
+	return o.Delete(ctx)
 }
 
 func (o *svcObject) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {

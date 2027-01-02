@@ -29,21 +29,17 @@ var (
 	// ErrMissingParameter is returned when a required parameter is missing.
 	ErrMissingParameter = errors.New("missing parameter")
 
-	// ErrInvalidParameter is returned when a parameter has an invalid value or type.
-	ErrInvalidParameter = errors.New("invalid parameter")
+	// ErrInvalidParameter is returned when a parameter has an invalid value or
+	// type. It wraps common.ErrInvalidArgument so common.Classify maps it to
+	// CodeInvalidArgument.
+	ErrInvalidParameter = fmt.Errorf("invalid parameter: %w", common.ErrInvalidArgument)
 
 	// ErrInvalidBase64Data is returned when the data parameter is not valid
 	// base64. Object data is base64-encoded on the MCP transport.
 	ErrInvalidBase64Data = errors.New("data must be base64-encoded")
 
-	// ErrInvalidAction is returned when an invalid policy action is specified.
-	ErrInvalidAction = errors.New("action must be 'delete' or 'archive'")
-
 	// ErrDestinationTypeRequired is returned when destination_type is required for archive action.
 	ErrDestinationTypeRequired = errors.New("destination_type required for archive action")
-
-	// ErrRetentionMustNotBeNegative is returned when retention_seconds is negative.
-	ErrRetentionMustNotBeNegative = errors.New("retention_seconds must not be negative")
 
 	// Server errors
 
@@ -56,6 +52,11 @@ var (
 	ErrResourceSubscriptionsNotImplemented = errors.New("resource subscriptions not yet implemented")
 
 	// Policy errors
+
+	// ErrRetentionMustNotBeNegative is returned when retention_seconds is zero,
+	// negative, fractional or too large. It wraps common.ErrInvalidRetention so
+	// common.Classify maps it to CodeInvalidArgument.
+	ErrRetentionMustNotBeNegative = fmt.Errorf("retention_seconds must be greater than zero: %w", common.ErrInvalidRetention)
 
 	// ErrPolicyAlreadyExists is returned when attempting to add a policy that
 	// already exists. It wraps common.ErrAlreadyExists so common.Classify maps

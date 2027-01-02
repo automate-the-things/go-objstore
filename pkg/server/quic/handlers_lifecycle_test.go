@@ -120,6 +120,31 @@ func (m *mockLifecycleStorage) DeleteWithContext(ctx context.Context, key string
 	return nil
 }
 
+// ArchiveIfUnmodified implements common.ConditionalArchiver, the only archive a
+// lifecycle pass makes.
+func (m *mockLifecycleStorage) ArchiveIfUnmodified(_ context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	if _, exists := m.data[key]; !exists {
+		return common.ErrKeyNotFound
+	}
+	if m.metadata[key] == nil || !m.metadata[key].LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.Archive(key, destination)
+}
+
+// DeleteIfUnmodified implements common.ConditionalDeleter, the only delete a
+// lifecycle pass makes.
+func (m *mockLifecycleStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	_, exists := m.data[key]
+	if !exists {
+		return common.ErrKeyNotFound
+	}
+	if m.metadata[key] == nil || !m.metadata[key].LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.DeleteWithContext(ctx, key)
+}
+
 func (m *mockLifecycleStorage) Exists(ctx context.Context, key string) (bool, error) {
 	_, exists := m.data[key]
 	return exists, nil
@@ -961,8 +986,11 @@ func TestApplyPolicies_ObjectWithoutMetadata(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
-	if w.Code != http.StatusOK {
-		t.Errorf("Status = %v, want %v", w.Code, http.StatusOK)
+	if w.Code != http.StatusNotImplemented {
+		t.Errorf("Status = %v, want %v", w.Code, http.StatusNotImplemented)
+	}
+	if !strings.Contains(w.Body.String(), "left these objects alone: 1") {
+		t.Errorf("body %q does not count the object left alone", w.Body.String())
 	}
 
 	// Object should not be deleted due to missing metadata

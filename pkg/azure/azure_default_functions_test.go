@@ -46,7 +46,7 @@ func TestDefaultFunctions_Compile(t *testing.T) {
 
 	// Test that we can stub and restore them
 	oldUp := azureUploadFn
-	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL) error {
+	azureUploadFn = func(context.Context, io.Reader, azblob.BlockBlobURL, azblob.BlobHTTPHeaders, map[string]string) error {
 		return nil
 	}
 	azureUploadFn = oldUp
@@ -64,8 +64,8 @@ func TestDefaultFunctions_Compile(t *testing.T) {
 	azureDeleteFn = oldDel
 
 	oldList := azureListFn
-	azureListFn = func(ctx context.Context, c azblob.ContainerURL, prefix string) ([]string, error) {
-		return []string{}, nil
+	azureListFn = func(ctx context.Context, c azblob.ContainerURL, prefix string) ([]listedBlob, error) {
+		return []listedBlob{}, nil
 	}
 	azureListFn = oldList
 }
@@ -77,15 +77,15 @@ func TestDefaultList_ErrorHandling(t *testing.T) {
 	defer func() { azureListFn = oldList }()
 
 	callCount := 0
-	azureListFn = func(ctx context.Context, c azblob.ContainerURL, prefix string) ([]string, error) {
+	azureListFn = func(ctx context.Context, c azblob.ContainerURL, prefix string) ([]listedBlob, error) {
 		callCount++
 		// Simulate the real function's structure
 		marker := azblob.Marker{}
 		if !marker.NotDone() {
 			// marker.NotDone() returns false when done
-			return []string{}, nil
+			return []listedBlob{}, nil
 		}
-		return []string{}, nil
+		return []listedBlob{}, nil
 	}
 
 	u, _ := url.Parse("http://127.0.0.1:1/container")

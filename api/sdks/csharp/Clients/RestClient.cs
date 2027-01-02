@@ -522,6 +522,7 @@ public class RestClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
+        policy.ThrowIfProviderOnly();
 
         _logger?.LogDebug("Adding lifecycle policy: {PolicyId}", policy.Id);
 
@@ -571,8 +572,7 @@ public class RestClient : IObjectStoreClient
             ApplyAuthHeaders(httpRequest);
             var response = await _httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
 
-            if (!response.IsSuccessStatusCode)
-                return new List<LifecyclePolicy>();
+            await HttpErrorMapper.EnsureSuccessAsync(response, "GetPolicies", cancellationToken: cancellationToken).ConfigureAwait(false);
 
             var jsonDoc = await response.Content.ReadFromJsonAsync<JsonElement>(_jsonOptions, cancellationToken).ConfigureAwait(false);
 
@@ -587,7 +587,8 @@ public class RestClient : IObjectStoreClient
                         Prefix = policyEl.TryGetProperty("prefix", out var prefixEl) ? prefixEl.GetString() ?? "" : "",
                         RetentionSeconds = policyEl.TryGetProperty("retention_seconds", out var retEl) ? retEl.GetInt64() : 0,
                         Action = policyEl.TryGetProperty("action", out var actionEl) ? actionEl.GetString() ?? "" : "",
-                        DestinationType = policyEl.TryGetProperty("destination_type", out var destEl) ? destEl.GetString() : null
+                        DestinationType = policyEl.TryGetProperty("destination_type", out var destEl) ? destEl.GetString() : null,
+                        ProviderOnly = policyEl.TryGetProperty("provider_only", out var onlyEl) && onlyEl.ValueKind == JsonValueKind.True
                     });
                 }
                 return policies;

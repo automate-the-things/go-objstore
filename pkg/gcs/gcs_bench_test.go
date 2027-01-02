@@ -82,7 +82,7 @@ type mockGCSObject struct {
 	name   string
 }
 
-func (m *mockGCSObject) NewWriter(ctx context.Context) io.WriteCloser {
+func (m *mockGCSObject) NewWriter(ctx context.Context, _ *storage.ObjectAttrs) io.WriteCloser {
 	return &mockGCSWriter{
 		bucket: m.bucket,
 		name:   m.name,
@@ -101,6 +101,10 @@ func (m *mockGCSObject) NewReader(ctx context.Context) (io.ReadCloser, error) {
 func (m *mockGCSObject) Delete(ctx context.Context) error {
 	delete(m.bucket.objects, m.name)
 	return nil
+}
+
+func (m *mockGCSObject) DeleteIfUnchanged(ctx context.Context, _, _ int64) error {
+	return m.Delete(ctx)
 }
 
 func (m *mockGCSObject) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {

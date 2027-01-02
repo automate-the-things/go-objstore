@@ -1,6 +1,6 @@
 # Buckets and Multipart Upload
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Two optional capabilities of a backend: managing buckets, and uploading one object in parts. Both are Go APIs. No server and no CLI command exposes them.
@@ -50,7 +50,7 @@ A store wrapped by `common.NewEncryptedStorage` offers neither capability. The a
 
 | Setting | Backends | Meaning |
 |---|---|---|
-| `bucketRoot` | `local` | Directory that holds the buckets. Without it, bucket calls fail with `ErrBucketRootNotSet`. |
+| `bucketRoot` | `local` | Directory that holds the buckets. Without it, bucket calls fail with `ErrBucketRootNotSet`. It must be apart from the storage path, see [Rules](#rules). |
 | `project` | `gcs` | Project that owns the buckets. Without it, creating and listing fail with `ErrProjectNotSet`. |
 | `multipartExpiry` | all | Go duration after which an open upload counts as aborted. Default `168h`. |
 
@@ -61,6 +61,9 @@ A store wrapped by `common.NewEncryptedStorage` offers neither capability. The a
 - A name has 3 to 63 characters: lowercase letters, digits and single hyphens, with a letter or digit at each end. Anything else is `ErrInvalidBucketName`. The provider can add rules of its own.
 - `DeleteBucket` fails with `ErrBucketNotEmpty` while the bucket holds an object or an open upload.
 - `ListBuckets` returns names in sorted order.
+- On `local`, no bucket shares files with the store of the `path` setting, so no lifecycle policy of that store reaches an object in a bucket. `Configure` fails with `ErrInvalidArgument` when `bucketRoot` is `path` or below it, or when `path` is a bucket or below one. Links and relative paths are resolved first. Put the two side by side, such as `/srv/objstore/store` and `/srv/objstore/buckets`.
+- On `local`, a bucket root that was removed or replaced while the store is open is opened again at the next bucket call, and checked again first. The call fails with `ErrInvalidArgument` when the new directory overlaps the store of the `path` setting, and with `ErrUnavailable` when the directory of that store was moved or replaced. Nothing is created in the store then.
+- Known limit: a bucket root that is already open is not checked again while its name still leads to the same directory. If you move that directory into the store and leave a link to it under the old name, the buckets go on working there, and a lifecycle policy of the store can reach their objects. Do not move the bucket root into the store.
 
 **Uploads**
 

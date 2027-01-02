@@ -16,6 +16,7 @@ package factory
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -62,6 +63,35 @@ func TestNewBucketManager(t *testing.T) {
 			infos, err := bm.ListBuckets(ctx)
 			if err != nil || len(infos) != 1 || infos[0].Name != "bucket-one" {
 				t.Errorf("ListBuckets = %+v, %v", infos, err)
+			}
+		})
+	}
+}
+
+// TestNewBucketManager_LocalRootApartFromStore: the factory refuses buckets that
+// would share files with the directory store of the path setting, and creates
+// nothing for them.
+func TestNewBucketManager_LocalRootApartFromStore(t *testing.T) {
+	for name, dirs := range map[string]struct{ path, bucketRoot string }{
+		"root is the store":       {"store", "store"},
+		"root below the store":    {"store", "store/buckets"},
+		"store is a bucket":       {"buckets/store", "buckets"},
+		"store is below a bucket": {"buckets/bucket/store", "buckets"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			bm, err := NewBucketManager("local", map[string]string{
+				"path":       filepath.Join(base, filepath.FromSlash(dirs.path)),
+				"bucketRoot": filepath.Join(base, filepath.FromSlash(dirs.bucketRoot)),
+			}, noCreds)
+			if !errors.Is(err, common.ErrInvalidArgument) {
+				t.Errorf("NewBucketManager = %v, want ErrInvalidArgument", err)
+			}
+			if bm != nil {
+				t.Errorf("manager = %v with an error", bm)
+			}
+			if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+				t.Errorf("the refused call left %v, %v; want nothing", entries, err)
 			}
 		})
 	}

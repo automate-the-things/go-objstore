@@ -45,6 +45,7 @@ import {
   replicationModeToString,
   stringToReplicationMode,
 } from '../types';
+import { validateWritablePolicy } from '../validation';
 
 /**
  * QUIC/HTTP3 client for go-objstore.
@@ -259,6 +260,7 @@ export class QuicClient implements IObjectStoreClient {
   }
 
   async addPolicy(request: AddPolicyRequest): Promise<AddPolicyResponse> {
+    validateWritablePolicy(request.policy);
     const response = await this.makeRequest('POST', '/policies', {
       body: {
         id: request.policy.id,
@@ -297,6 +299,7 @@ export class QuicClient implements IObjectStoreClient {
         action: p.action,
         destinationType: p.destination_type,
         destinationSettings: p.destination_settings,
+        providerOnly: p.provider_only ?? false,
       })),
       success: response.success || true,
       message: response.message,

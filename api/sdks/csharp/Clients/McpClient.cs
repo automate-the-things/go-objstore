@@ -305,6 +305,7 @@ public class McpClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
+        policy.ThrowIfProviderOnly();
 
         _logger?.LogDebug("MCP AddPolicy: id={PolicyId}", policy.Id);
 
@@ -355,7 +356,8 @@ public class McpClient : IObjectStoreClient
                     Id = p!["id"]?.GetValue<string>() ?? string.Empty,
                     Prefix = p["prefix"]?.GetValue<string>() ?? string.Empty,
                     Action = p["action"]?.GetValue<string>() ?? string.Empty,
-                    RetentionSeconds = TryGetLong(p, "retention_seconds")
+                    RetentionSeconds = TryGetLong(p, "retention_seconds"),
+                    ProviderOnly = p["provider_only"]?.GetValue<bool>() ?? false
                 });
             }
         }

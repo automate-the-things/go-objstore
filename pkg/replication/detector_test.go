@@ -380,3 +380,39 @@ func TestHasChanged_DestinationOlder(t *testing.T) {
 		t.Error("expected hasChanged to return false when destination is newer")
 	}
 }
+
+// TestHasChanged_TimePrecision: a source that was replaced just after its copy
+// was made is copied again, although its store cuts the time of the replacement
+// to a second or a millisecond at or before that of the copy.
+func TestHasChanged_TimePrecision(t *testing.T) {
+	second := time.Date(2026, 12, 23, 10, 0, 7, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		src, dest time.Time
+		want      bool
+	}{
+		{"same second", second, second, true},
+		{"later in the second", second, second.Add(600 * time.Millisecond), true},
+		{"next second", second, second.Add(time.Second), false},
+		{"same millisecond", second.Add(5 * time.Millisecond), second.Add(5*time.Millisecond + 300*time.Microsecond), true},
+		{"next millisecond", second.Add(5 * time.Millisecond), second.Add(6 * time.Millisecond), false},
+		{"exact times", second.Add(5001 * time.Microsecond), second.Add(5002 * time.Microsecond), false},
+		{"no source time", time.Time{}, second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &common.Metadata{Size: 100, LastModified: tc.src}
+			dest := &common.Metadata{Size: 100, LastModified: tc.dest}
+			if got := hasChanged(src, dest); got != tc.want {
+				t.Errorf("hasChanged = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestHasChanged_UnknownSource checks that an object whose source metadata is
+// unknown counts as changed.
+func TestHasChanged_UnknownSource(t *testing.T) {
+	if !hasChanged(nil, &common.Metadata{Size: 100}) {
+		t.Error("expected hasChanged to return true when the source metadata is unknown")
+	}
+}

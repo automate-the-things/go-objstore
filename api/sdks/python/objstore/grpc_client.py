@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import BinaryIO, Dict, Iterator, List, Optional, Union
 
+from objstore._policies import require_writable
 from objstore.exceptions import (
     AlreadyExistsError,
     AuthenticationError,
@@ -488,8 +489,10 @@ class GrpcClient:
             PolicyResponse with operation result
 
         Raises:
+            ProviderOnlyPolicyError: If only the storage provider can apply the policy
             ObjectStoreError: On failure
         """
+        require_writable(policy)
         try:
             proto_policy = objstore_pb2.LifecyclePolicy(
                 id=policy.id,
@@ -498,6 +501,7 @@ class GrpcClient:
                 action=policy.action,
                 destination_type=policy.destination_type or "",
                 destination_settings=policy.destination_settings,
+                provider_only=policy.provider_only,
             )
             request = objstore_pb2.AddPolicyRequest(policy=proto_policy)
             response = self.stub.AddPolicy(request, timeout=self.timeout, metadata=self._call_metadata())
@@ -554,6 +558,7 @@ class GrpcClient:
                     action=p.action,
                     destination_type=p.destination_type or None,
                     destination_settings=dict(p.destination_settings),
+                    provider_only=p.provider_only,
                 )
                 for p in response.policies
             ]

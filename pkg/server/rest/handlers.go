@@ -20,15 +20,16 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/validation"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -48,6 +49,7 @@ const keyField = "key"
 type Handler struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // how archiver settings a client sent are treated
+	logger   adapters.Logger     // nil uses slog
 }
 
 // NewHandler creates a new Handler instance.
@@ -513,9 +515,32 @@ func (h *Handler) Archive(c *gin.Context) {
 	})
 }
 
+// errNullPrefix is the answer to a policy request with a null prefix.
+var errNullPrefix = errors.New("prefix must be a string, not null")
+
+// policyPrefix is the prefix of an add-policy request. encoding/json reads a
+// null into a string as "", which covers every object, so null is refused.
+type policyPrefix string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *policyPrefix) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errNullPrefix
+	}
+	return json.Unmarshal(data, (*string)(p))
+}
+
 // AddPolicy handles adding a new lifecycle policy
 func (h *Handler) AddPolicy(c *gin.Context) {
-	var req AddPolicyRequest
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
+	var req struct {
+		AddPolicyRequest
+		Prefix policyPrefix `json:"prefix"` // read in place of the embedded field
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		RespondWithError(c, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
@@ -531,16 +556,17 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 		return
 	}
 
-	if req.RetentionSeconds < 0 {
-		RespondWithError(c, http.StatusBadRequest, "retention_seconds must be non-negative")
+	retention, err := lifecycle.RetentionFromSeconds(req.RetentionSeconds)
+	if err != nil {
+		RespondWithError(c, http.StatusBadRequest, "invalid retention_seconds: "+err.Error())
 		return
 	}
 
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
 		ID:        req.ID,
-		Prefix:    req.Prefix,
-		Retention: time.Duration(req.RetentionSeconds) * time.Second,
+		Prefix:    string(req.Prefix),
+		Retention: retention,
 		Action:    req.Action,
 	}
 
@@ -559,7 +585,7 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 	}
 
 	// Add policy using facade
-	err := objstore.AddPolicy(h.backend, policy)
+	err = objstore.AddPolicy(h.backend, policy)
 	if err != nil {
 		// Classify maps "policy already exists" to 409 Conflict.
 		RespondWithBackendError(c, err)
@@ -573,6 +599,11 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 
 // RemovePolicy handles removing a lifecycle policy
 func (h *Handler) RemovePolicy(c *gin.Context) {
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	id := c.Param("id")
 	if id == "" {
 		RespondWithError(c, http.StatusBadRequest, "policy ID is required")
@@ -602,6 +633,11 @@ func (h *Handler) RemovePolicy(c *gin.Context) {
 
 // GetPolicies handles listing all lifecycle policies
 func (h *Handler) GetPolicies(c *gin.Context) {
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	prefix := c.Query("prefix")
 
 	// Get policies using facade
@@ -653,16 +689,27 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 
 // ApplyPolicies handles POST /api/v1/policies/apply - executes all lifecycle policies.
 func (h *Handler) ApplyPolicies(c *gin.Context) {
-	ctx := c.Request.Context()
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
 
-	// Get policies using facade
-	policies, err := objstore.GetPolicies(h.backend)
+	// The facade pages through the whole listing.
+	ctx := c.Request.Context()
+	result, err := objstore.ApplyPolicies(ctx, h.backend, policyrequest.ErrorLogger(ctx, h.logger))
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if result != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		RespondWithError(c, http.StatusNotImplemented, err.Error())
+		return
+	}
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
 	}
 
-	if len(policies) == 0 {
+	if result.PoliciesCount == 0 {
 		c.JSON(http.StatusOK, gin.H{
 			"message":           "No lifecycle policies to apply",
 			"policies_count":    0,
@@ -671,57 +718,10 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 		return
 	}
 
-	// Apply policies by listing objects and checking retention
-	objectsProcessed := 0
-	opts := &common.ListOptions{
-		Prefix: "",
-	}
-	result, err := objstore.ListWithOptions(ctx, h.backend, opts)
-	if err != nil {
-		RespondWithBackendError(c, err)
-		return
-	}
-
-	for _, policy := range policies {
-		for _, obj := range result.Objects {
-			// Check if object matches policy prefix
-			if policy.Prefix != "" && !hasPrefix(obj.Key, policy.Prefix) {
-				continue
-			}
-
-			// Get metadata to check last modified time
-			if obj.Metadata == nil {
-				continue
-			}
-
-			// Check if object is older than retention period
-			age := time.Since(obj.Metadata.LastModified)
-			if age <= policy.Retention {
-				continue
-			}
-
-			// Apply action using facade
-			switch policy.Action {
-			case "delete":
-				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
-					continue
-				}
-				objectsProcessed++
-			case "archive":
-				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
-						continue
-					}
-					objectsProcessed++
-				}
-			}
-		}
-	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"message":           "Lifecycle policies applied successfully",
-		"policies_count":    len(policies),
-		"objects_processed": objectsProcessed,
+		"policies_count":    result.PoliciesCount,
+		"objects_processed": result.ObjectsProcessed,
 	})
 }
 
@@ -747,9 +747,4 @@ func extractPrincipal(c *gin.Context) (principal string, userID string) {
 // createArchiver creates an archiver from factory based on destination type
 func createArchiver(destinationType string, settings map[string]string, opts factory.WireOptions) (common.Archiver, error) {
 	return factory.NewArchiverFromWireOpts(destinationType, settings, opts)
-}
-
-// hasPrefix checks if a string starts with the given prefix
-func hasPrefix(s, prefix string) bool {
-	return len(s) >= len(prefix) && s[0:len(prefix)] == prefix
 }

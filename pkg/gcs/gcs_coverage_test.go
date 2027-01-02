@@ -230,22 +230,21 @@ func (s *stubReplicationManager) SetDestinationEncrypterFactory(_ string, _ comm
 }
 func (s *stubReplicationManager) Run(_ context.Context) {}
 
-// TestGCS_GetMetadata_AttrsError covers the Attrs-failure branch of GetMetadata
-// which returns an empty *common.Metadata (not nil) when Attrs fails.
+// TestGCS_GetMetadata_AttrsError: a failed attribute read is an error without
+// metadata, so nobody takes the object for one that has none.
 func TestGCS_GetMetadata_AttrsError(t *testing.T) {
-	objs := map[string]*fakeObj{
-		"key": {attrsErr: true},
-	}
-	fc := fakeClient{b: fakeBucket{objs: objs}}
+	fc := fakeClient{b: fakeBucket{objs: map[string]*fakeObj{"key": {attrsErr: true}}}}
 	g := &GCS{client: fc, bucket: "test-bucket"}
-	ctx := context.Background()
 
-	meta, err := g.GetMetadata(ctx, "key")
-	if err != nil {
-		t.Fatalf("expected no error (empty struct returned on attrs failure), got %v", err)
+	meta, err := g.GetMetadata(context.Background(), "key")
+	if !errors.Is(err, errAttrsError) {
+		t.Errorf("error = %v, want %v", err, errAttrsError)
 	}
-	if meta == nil {
-		t.Fatal("expected non-nil metadata even on attrs error")
+	if errors.Is(err, common.ErrKeyNotFound) {
+		t.Errorf("error = %v, want no ErrKeyNotFound", err)
+	}
+	if meta != nil {
+		t.Errorf("metadata = %+v, want nil", meta)
 	}
 }
 
@@ -566,7 +565,7 @@ func TestGCS_AddPolicy_ShortRetention(t *testing.T) {
 	policy := common.LifecyclePolicy{
 		ID:        "short",
 		Prefix:    "tmp/",
-		Retention: 0, // zero duration -> should be rounded up to 1 day
+		Retention: time.Hour, // less than a day -> should be rounded up to 1 day
 		Action:    "delete",
 	}
 	if err := g.AddPolicy(policy); err != nil {

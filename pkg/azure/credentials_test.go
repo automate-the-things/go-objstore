@@ -16,6 +16,8 @@
 package azure
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"testing"
 
@@ -34,6 +36,18 @@ func credHandle(t *testing.T, material string) enclave.ByteAccess {
 	}
 	t.Cleanup(func() { _ = h.Destroy() })
 	return h
+}
+
+// RandomAccountKey returns a new account key in the form Azure gives one, so
+// that no test holds a key in its source. It is exported for the tests of
+// package azure_test.
+func RandomAccountKey(t *testing.T) string {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(raw)
 }
 
 // splitKey moves a table-driven accountKey entry out of the settings map and

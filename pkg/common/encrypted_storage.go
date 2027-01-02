@@ -17,6 +17,11 @@ import (
 	"context"
 	"io"
 	"strings"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
+	"github.com/jeremyhahn/go-objstore/internal/wrappedstore"
 )
 
 // readCloser combines an io.Reader with a list of Closers to be closed when Close is called.
@@ -53,13 +58,143 @@ type encryptedStorage struct {
 // parts do not join into such a stream. It therefore offers neither
 // MultipartUploader nor BucketManager, whatever the wrapped storage offers,
 // and the facade reports ErrNotSupported for a wrapped backend.
+//
+// The result is a ConditionalDeleter or a ConditionalArchiver, or has a
+// CurrentPolicy method, exactly when underlying is or has, so a caller's type
+// assertion on the wrapper gives the answer of the wrapped storage. These calls
+// go to it unchanged.
 func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) Storage {
-	return &encryptedStorage{
+	e := &encryptedStorage{
 		underlying:       underlying,
 		encrypterFactory: encrypterFactory,
 		defaultKeyID:     encrypterFactory.DefaultKeyID(),
 	}
+	deleter, deletes := underlying.(ConditionalDeleter)
+	archiver, archives := underlying.(ConditionalArchiver)
+	policies, rereads := underlying.(currentPolicyReader)
+	// Each struct has the methods of the capabilities it embeds. They keep the
+	// wrapped storage in unexported fields, since who gets hold of it could
+	// write plaintext to it or read the ciphertext.
+	switch {
+	case deletes && archives && rereads:
+		return &struct {
+			*encryptedStorage
+			conditionalDelete
+			conditionalArchive
+			policyReread
+		}{e, conditionalDelete{deleter}, conditionalArchive{archiver}, policyReread{policies}}
+	case deletes && archives:
+		return &struct {
+			*encryptedStorage
+			conditionalDelete
+			conditionalArchive
+		}{e, conditionalDelete{deleter}, conditionalArchive{archiver}}
+	case deletes && rereads:
+		return &struct {
+			*encryptedStorage
+			conditionalDelete
+			policyReread
+		}{e, conditionalDelete{deleter}, policyReread{policies}}
+	case archives && rereads:
+		return &struct {
+			*encryptedStorage
+			conditionalArchive
+			policyReread
+		}{e, conditionalArchive{archiver}, policyReread{policies}}
+	case deletes:
+		return &struct {
+			*encryptedStorage
+			conditionalDelete
+		}{e, conditionalDelete{deleter}}
+	case archives:
+		return &struct {
+			*encryptedStorage
+			conditionalArchive
+		}{e, conditionalArchive{archiver}}
+	case rereads:
+		return &struct {
+			*encryptedStorage
+			policyReread
+		}{e, policyReread{policies}}
+	default:
+		return e
+	}
 }
+
+// conditionalDelete forwards the conditional delete to the wrapped storage.
+type conditionalDelete struct{ to ConditionalDeleter }
+
+// DeleteIfUnmodified implements ConditionalDeleter.
+func (c conditionalDelete) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	return c.to.DeleteIfUnmodified(ctx, key, lastModified)
+}
+
+// conditionalArchive forwards the conditional archive to the wrapped storage.
+type conditionalArchive struct{ to ConditionalArchiver }
+
+// ArchiveIfUnmodified implements ConditionalArchiver.
+func (c conditionalArchive) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination Archiver) error {
+	return c.to.ArchiveIfUnmodified(ctx, key, lastModified, destination)
+}
+
+// currentPolicyReader is a storage that can look a lifecycle policy up again
+// when a pass is about to act for it.
+type currentPolicyReader interface {
+	CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy, bool, error)
+}
+
+// policyReread forwards the second look at a lifecycle policy to the wrapped
+// storage.
+type policyReread struct{ to currentPolicyReader }
+
+// CurrentPolicy returns the answer of the wrapped storage.
+func (p policyReread) CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy, bool, error) {
+	return p.to.CurrentPolicy(policy)
+}
+
+// revisionHolder returns what holds the policies of the wrapped storage with
+// their revisions, for a lifecycle pass, and nil when nothing does.
+func (e *encryptedStorage) revisionHolder() policyrev.Holder[LifecyclePolicy] {
+	return policyrev.Of[LifecyclePolicy](e.underlying)
+}
+
+func init() {
+	wrappedstore.Register(func(v any) any {
+		// The method is found on each struct NewEncryptedStorage returns.
+		if wrapper, ok := v.(interface{ wrappedStorage() Storage }); ok {
+			return wrapper.wrappedStorage()
+		}
+		return nil
+	})
+	providerrule.RegisterSource(func(v any) *providerrule.Source[LifecyclePolicy] {
+		wrapper, ok := v.(interface {
+			ruleSource() *providerrule.Source[LifecyclePolicy]
+			wrappedStorage() Storage
+		})
+		if !ok {
+			return nil
+		}
+		source := wrapper.ruleSource()
+		if source == nil || source.Store != any(wrapper.wrappedStorage()) {
+			return source
+		}
+		// GetPolicies of the wrapper gives what that of the store does, so the
+		// one read tells all for the wrapper too.
+		return &providerrule.Source[LifecyclePolicy]{Store: v, Read: source.Read}
+	})
+}
+
+// ruleSource returns what reads the rules of the wrapped storage with a context,
+// and nil when nothing does. Its Store is still the store in a wrapper that
+// embeds one, since GetPolicies of that wrapper can give other rules.
+func (e *encryptedStorage) ruleSource() *providerrule.Source[LifecyclePolicy] {
+	return providerrule.SourceOf[LifecyclePolicy](e.underlying)
+}
+
+// wrappedStorage returns the storage that holds the encrypted objects. It is
+// not exported, because who holds that storage could write plaintext to it or
+// read the ciphertext.
+func (e *encryptedStorage) wrappedStorage() Storage { return e.underlying }
 
 // Configure passes the settings and the credential handles through to the
 // underlying storage unchanged.

@@ -9,6 +9,8 @@ module ObjectStore
     #
     # @api private
     class RestClient
+      include PolicyHelpers
+
       attr_reader :host, :port, :use_ssl, :timeout
 
       # Initialize a new REST client
@@ -300,7 +302,7 @@ module ObjectStore
       end
 
       def add_policy(policy)
-        policy_obj = policy.is_a?(Models::LifecyclePolicy) ? policy : Models::LifecyclePolicy.new(policy)
+        policy_obj = writable_policy(policy)
 
         response = @connection.post("/policies") do |req|
           req.headers["Content-Type"] = "application/json"

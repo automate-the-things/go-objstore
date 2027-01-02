@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -44,6 +45,10 @@ var (
 	// ErrInitializationFailed wraps the error from the first Initialize call
 	// when it failed; later calls return the same error.
 	ErrInitializationFailed = errors.New("objstore facade initialization failed")
+
+	// ErrListingStalled is returned by ApplyPolicies when a backend reports
+	// a truncated listing page but gives no new continuation token.
+	ErrListingStalled = lifecycle.ErrListingStalled
 )
 
 // Facade singleton instance
@@ -577,6 +582,10 @@ func AddPolicy(backendName string, policy common.LifecyclePolicy) error {
 		}
 	}
 
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
+
 	return storage.AddPolicy(policy)
 }
 
@@ -622,6 +631,101 @@ func GetPolicies(backendName string) ([]common.LifecyclePolicy, error) {
 	}
 
 	return storage.GetPolicies()
+}
+
+// applyPoliciesPageSize is the page size ApplyPolicies lists with. Tests
+// lower it to cover more than one page.
+var applyPoliciesPageSize = 1000
+
+// ApplyPoliciesResult reports what ApplyPolicies did.
+type ApplyPoliciesResult struct {
+	// PoliciesCount is the number of policies the backend holds.
+	PoliciesCount int
+	// ObjectsProcessed counts the objects deleted or archived.
+	ObjectsProcessed int
+}
+
+// PolicyActionError reports an object a policy could not act on. ApplyPolicies
+// passes each one to its onError callback and carries on.
+type PolicyActionError func(key, action string, err error)
+
+// ApplyPolicies applies every lifecycle policy of the backend once. It pages
+// through the whole listing (following the continuation token until the
+// result says there is no more), and deletes or archives the objects of a page
+// that are older than a matching policy's retention before it lists the next
+// page, so it holds the matches of one page however large the store is. Only
+// the object a continuation token names waits until the next page is read,
+// since a backend may look that key up to resume. Every age is judged against
+// the time the pass began. A failed action is passed to onError (when non-nil)
+// and skipped; listing and policy errors are returned, with the counts so far
+// once the pass has begun. A stored policy without a positive retention is
+// skipped and logged, and so is an object the listing gives no modification
+// time for.
+//
+// A listing that does not advance returns ErrListingStalled with the result so
+// far, since the pass has already acted on the earlier pages. The page that
+// shows it is not acted on.
+//
+// A delete policy needs a backend that is a common.ConditionalDeleter, an
+// archive policy one that is a common.ConditionalArchiver. On any other backend
+// the policy is left out before the listing, and so is an archive policy
+// without a destination, which is logged. A policy whose first action answers
+// common.ErrNotSupported, such as an archive to a destination that cannot be
+// read back, or that loses its destination during the pass, ends there. In all
+// these cases the pass applies the other policies and returns its counts
+// together with an error that wraps common.ErrNotSupported and names the
+// backend and those policies. The error also names the rules of a provider that
+// a policy does not state in full: only the provider can apply them. A listing
+// or policy lookup that answers common.ErrNotSupported returns no result, so a
+// result beside that error always means that policies were left out.
+//
+// An action that answers common.ErrUnavailable stops the whole pass, which
+// returns its counts so far and that error: the next object would only wait for
+// the same store lock again.
+//
+// The end of ctx ends the pass, and also its wait for the lock of the policies.
+func ApplyPolicies(ctx context.Context, backendName string, onError PolicyActionError) (*ApplyPoliciesResult, error) {
+	// The backend is resolved once: every step of the pass uses this value
+	// and the key as listed, so a colon in a key never names another backend.
+	backend, err := policyBackend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := lifecycle.ReadRulesContext(ctx, backend)
+	if err != nil {
+		return nil, err
+	}
+	done, err := lifecycle.Apply(ctx, backend, rules, lifecycle.Options{
+		Backend:  backendLabel(backendName),
+		PageSize: applyPoliciesPageSize,
+		OnError:  onError,
+	})
+	if errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) && !errors.Is(err, done.NotApplied) {
+		return nil, err
+	}
+	return &ApplyPoliciesResult{PoliciesCount: len(rules.Policies), ObjectsProcessed: done.ObjectsProcessed}, err
+}
+
+// policyBackend returns the named backend, or the default one for no name.
+func policyBackend(backendName string) (common.Storage, error) {
+	if backendName == "" {
+		return DefaultBackend()
+	}
+	if err := validation.ValidateBackendName(backendName); err != nil {
+		return nil, fmt.Errorf("invalid backend name: %w", err)
+	}
+	return Backend(backendName)
+}
+
+// backendLabel returns the name to report for backendName: the default
+// backend's own name when it is empty.
+func backendLabel(backendName string) string {
+	if backendName != "" || !IsInitialized() {
+		return backendName
+	}
+	facade.mu.RLock()
+	defer facade.mu.RUnlock()
+	return facade.defaultBackend
 }
 
 // GetReplicationManager returns the replication manager for a backend if supported

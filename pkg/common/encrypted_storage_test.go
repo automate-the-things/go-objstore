@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -229,6 +230,22 @@ func TestNewEncryptedStorage(t *testing.T) {
 	storage := NewEncryptedStorage(underlying, factory)
 	if storage == nil {
 		t.Fatal("Expected encrypted storage, got nil")
+	}
+}
+
+// TestNewEncryptedStorage_KeepsUnderlying: no method of the wrapper returns a
+// storage, because its holder could write plaintext to it or read the
+// ciphertext.
+func TestNewEncryptedStorage_KeepsUnderlying(t *testing.T) {
+	storage := reflect.TypeFor[Storage]()
+	wrapper := reflect.TypeOf(NewEncryptedStorage(newMockUnderlyingStorage(), newKeyedFactory("keyA")))
+	for i := range wrapper.NumMethod() {
+		method := wrapper.Method(i)
+		for out := range method.Type.NumOut() {
+			if method.Type.Out(out).Implements(storage) {
+				t.Errorf("%s returns a storage", method.Name)
+			}
+		}
 	}
 }
 

@@ -259,16 +259,12 @@ impl GrpcClient {
 
     /// Add a lifecycle policy
     pub async fn add_policy(&self, policy: LifecyclePolicy) -> Result<()> {
+        if let Some(err) = policy.refusal() {
+            return Err(err);
+        }
         let mut client = self.client.clone();
         let request = tonic::Request::new(pb::AddPolicyRequest {
-            policy: Some(pb::LifecyclePolicy {
-                id: policy.id,
-                prefix: policy.prefix,
-                retention_seconds: policy.retention_seconds,
-                action: policy.action,
-                destination_type: policy.destination_type.unwrap_or_default(),
-                destination_settings: policy.destination_settings,
-            }),
+            policy: Some(convert_to_pb_lifecycle_policy(policy)),
         });
 
         let response = client.add_policy(request).await?.into_inner();
@@ -314,18 +310,7 @@ impl GrpcClient {
         Ok(response
             .policies
             .into_iter()
-            .map(|p| LifecyclePolicy {
-                id: p.id,
-                prefix: p.prefix,
-                retention_seconds: p.retention_seconds,
-                action: p.action,
-                destination_type: if p.destination_type.is_empty() {
-                    None
-                } else {
-                    Some(p.destination_type)
-                },
-                destination_settings: p.destination_settings,
-            })
+            .map(convert_from_pb_lifecycle_policy)
             .collect())
     }
 
@@ -530,6 +515,30 @@ fn convert_pb_metadata(m: pb::Metadata) -> Metadata {
             Some(m.etag)
         },
         custom: m.custom,
+    }
+}
+
+fn convert_to_pb_lifecycle_policy(p: LifecyclePolicy) -> pb::LifecyclePolicy {
+    pb::LifecyclePolicy {
+        id: p.id,
+        prefix: p.prefix,
+        retention_seconds: p.retention_seconds,
+        action: p.action,
+        destination_type: p.destination_type.unwrap_or_default(),
+        destination_settings: p.destination_settings,
+        provider_only: p.provider_only,
+    }
+}
+
+fn convert_from_pb_lifecycle_policy(p: pb::LifecyclePolicy) -> LifecyclePolicy {
+    LifecyclePolicy {
+        id: p.id,
+        prefix: p.prefix,
+        retention_seconds: p.retention_seconds,
+        action: p.action,
+        destination_type: Some(p.destination_type).filter(|s| !s.is_empty()),
+        destination_settings: p.destination_settings,
+        provider_only: p.provider_only,
     }
 }
 
@@ -806,18 +815,7 @@ mod tests {
         response
             .policies
             .into_iter()
-            .map(|p| LifecyclePolicy {
-                id: p.id,
-                prefix: p.prefix,
-                retention_seconds: p.retention_seconds,
-                action: p.action,
-                destination_type: if p.destination_type.is_empty() {
-                    None
-                } else {
-                    Some(p.destination_type)
-                },
-                destination_settings: p.destination_settings,
-            })
+            .map(convert_from_pb_lifecycle_policy)
             .collect()
     }
 
@@ -1294,6 +1292,7 @@ mod tests {
                 action: "delete".to_string(),
                 destination_type: String::new(),
                 destination_settings: HashMap::new(),
+                provider_only: false,
             }),
         };
         assert_eq!(req.policy.unwrap().id, "p1");
@@ -1358,6 +1357,7 @@ mod tests {
                     action: "archive".to_string(),
                     destination_type: "glacier".to_string(),
                     destination_settings: settings,
+                    provider_only: false,
                 },
                 pb::LifecyclePolicy {
                     id: "p2".to_string(),
@@ -1366,6 +1366,7 @@ mod tests {
                     action: "delete".to_string(),
                     destination_type: String::new(),
                     destination_settings: HashMap::new(),
+                    provider_only: false,
                 },
             ],
             success: true,
@@ -1375,6 +1376,47 @@ mod tests {
         assert_eq!(policies[0].destination_type.as_deref(), Some("glacier"));
         // empty destination_type -> None
         assert_eq!(policies[1].destination_type, None);
+    }
+
+    #[test]
+    fn grpc_lifecycle_policy_conversion_keeps_provider_only() {
+        // NOTE: conversion-layer.
+        for provider_only in [true, false] {
+            let policy = convert_from_pb_lifecycle_policy(pb::LifecyclePolicy {
+                id: "p".to_string(),
+                provider_only,
+                ..Default::default()
+            });
+            assert_eq!(policy.provider_only, provider_only);
+            assert_eq!(
+                convert_to_pb_lifecycle_policy(policy).provider_only,
+                provider_only
+            );
+        }
+    }
+
+    // The channel has no server behind it, so a policy that is sent fails with
+    // a transport status and only the check can give InvalidArgument.
+    #[tokio::test]
+    async fn grpc_add_policy_refuses_provider_only() {
+        let client = GrpcClient {
+            client: GrpcObjectStoreClient::new(
+                Channel::from_static("http://127.0.0.1:1").connect_lazy(),
+            ),
+        };
+        for provider_only in [true, false] {
+            let policy = convert_from_pb_lifecycle_policy(pb::LifecyclePolicy {
+                id: "p".to_string(),
+                provider_only,
+                ..Default::default()
+            });
+            let err = client.add_policy(policy).await.unwrap_err();
+            assert_eq!(
+                matches!(&err, Error::InvalidArgument(m) if m.contains("only the storage provider")),
+                provider_only,
+                "{err}"
+            );
+        }
     }
 
     #[test]

@@ -15,6 +15,8 @@ package factory
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -28,8 +30,14 @@ var ErrClientLocalArchiver = fmt.Errorf("factory: client-supplied local archive 
 // pathArchiverTypes lists the registered archiver types whose settings name a
 // filesystem path on the server host. A client that picks one of them chooses
 // a directory the service user writes into.
-var pathArchiverTypes = map[string]struct{}{
-	"local": {},
+//
+// The value lists the settings a client may send for the type: those that name
+// the destination, and nothing else. It is an allow list because such a type is
+// a whole store, whose other settings start background work or change lifecycle
+// policies on the server; a setting added to the store later stays refused
+// until it is listed here.
+var pathArchiverTypes = map[string][]string{
+	"local": {"path"},
 }
 
 // WireOptions controls how NewArchiverFromWireOpts treats settings a client
@@ -57,12 +65,38 @@ func CheckClientArchiverType(backendType string, opts WireOptions) error {
 	return nil
 }
 
+// checkClientArchiverSettings refuses a setting that a client may not send for
+// a filesystem-path archiver type. The error wraps common.ErrInvalidArgument
+// and names the setting, never its value. Other archiver types read destination
+// settings only, so theirs are not checked here.
+func checkClientArchiverSettings(backendType string, wire map[string]string) error {
+	allowed, ok := pathArchiverTypes[backendType]
+	if !ok {
+		return nil
+	}
+	// Sorted, so that a request with several refused settings always gets the
+	// same error.
+	for _, name := range slices.Sorted(maps.Keys(wire)) {
+		if !slices.Contains(allowed, name) {
+			return fmt.Errorf("%w: archiver type %q does not take the setting %q from a client",
+				common.ErrInvalidArgument, backendType, name)
+		}
+	}
+	return nil
+}
+
 // NewArchiverFromWireOpts is NewArchiverFromWire with options. A
 // filesystem-path archiver type is refused with ErrClientLocalArchiver unless
-// opts.AllowLocalDestinations is set; the check runs before any setting is
-// read, so a refused request leaves no credential handle behind.
+// opts.AllowLocalDestinations is set, and then takes only the settings that
+// name the destination (path for local); any other setting is refused with an
+// error that wraps common.ErrInvalidArgument. Both checks run before the
+// credentials are extracted, so a refused request leaves no credential handle
+// behind.
 func NewArchiverFromWireOpts(backendType string, wire map[string]string, opts WireOptions) (common.Archiver, error) {
 	if err := CheckClientArchiverType(backendType, opts); err != nil {
+		return nil, err
+	}
+	if err := checkClientArchiverSettings(backendType, wire); err != nil {
 		return nil, err
 	}
 	return newArchiverFromWire(backendType, wire)

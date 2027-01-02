@@ -26,6 +26,7 @@ from objstore.exceptions import (
     ConnectionError,
     ObjectNotFoundError,
     ObjectStoreError,
+    ProviderOnlyPolicyError,
     ServerError,
     TimeoutError,
     ValidationError,
@@ -360,6 +361,32 @@ def test_rest_get_policies_success() -> None:
     result = _client().get_policies()
     assert result.success is True
     assert len(result.policies) == 1
+
+
+@responses.activate
+def test_rest_get_policies_whole_store_rules() -> None:
+    """The server leaves out an empty prefix; the listing keeps the rule and its mark."""
+    responses.add(responses.GET, f"{API}/policies", json={
+        "policies": [
+            {"id": "tagged", "retention_seconds": 10, "action": "delete", "provider_only": True},
+            {"id": "plain", "retention_seconds": 10, "action": "delete"},
+        ],
+        "count": 2,
+    }, status=200)
+    responses.add(responses.POST, f"{API}/policies", json={"message": "ok"}, status=201)
+    client = _client()
+
+    tagged, plain = client.get_policies().policies
+    assert [(p.id, p.prefix, p.provider_only) for p in (tagged, plain)] == [
+        ("tagged", "", True),
+        ("plain", "", False),
+    ]
+
+    with pytest.raises(ProviderOnlyPolicyError):
+        client.add_policy(tagged)
+    client.add_policy(plain)
+    sent = [json.loads(c.request.body) for c in responses.calls if c.request.method == "POST"]
+    assert [(p["id"], p["prefix"]) for p in sent] == [("plain", "")]
 
 
 @responses.activate

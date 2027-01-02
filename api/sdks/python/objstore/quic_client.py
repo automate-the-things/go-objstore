@@ -6,6 +6,7 @@ from typing import AsyncIterator, BinaryIO, Dict, Optional, Union
 import httpx
 
 from objstore._http import build_auth_headers, handle_http_error
+from objstore._policies import require_writable
 from objstore.exceptions import (
     ConnectionError,
     ObjectStoreError,
@@ -730,8 +731,10 @@ class QuicClient:
             PolicyResponse with operation result
 
         Raises:
+            ProviderOnlyPolicyError: If only the storage provider can apply the policy
             ObjectStoreError: On failure
         """
+        require_writable(policy)
         url = self._url("policies")
 
         try:

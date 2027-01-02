@@ -372,6 +372,8 @@ for policy in response.policies:
 response = client.get_policies(prefix="logs/")
 ```
 
+`policy.provider_only` is true on a policy that does not state its rule in full, for example one that also filters by tag or size. Only the storage provider can apply it. `add_policy` refuses such a policy with `ProviderOnlyPolicyError`, because the new rule would match more objects.
+
 #### Remove a Policy
 
 ```python
@@ -557,6 +559,7 @@ One class for every transport: `ObjectStoreClient(protocol=Protocol.REST, base_u
 - `AlreadyExistsError` - Already exists (409)
 - `RateLimitError` - Rate limit exceeded (429)
 - `ValidationError` - Validation error (400)
+- `ProviderOnlyPolicyError` - Only the storage provider can apply the lifecycle policy; a `ValidationError`
 - `ServerError` - Server error (5xx)
 - `TimeoutError` - Request timeout
 

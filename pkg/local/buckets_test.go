@@ -62,6 +62,7 @@ func TestNewBuckets_Settings(t *testing.T) {
 		{"nil settings", nil, common.ErrBucketRootNotSet},
 		{"empty", map[string]string{"bucketRoot": ""}, common.ErrBucketRootNotSet},
 		{"bad expiry", map[string]string{"bucketRoot": t.TempDir(), "multipartExpiry": "x"}, common.ErrInvalidArgument},
+		{"bad interval", map[string]string{"bucketRoot": t.TempDir(), "lifecycleInterval": "soon"}, common.ErrInvalidArgument},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -258,6 +259,7 @@ func TestBuckets_DeleteRules(t *testing.T) {
 func TestBuckets_ChildrenInheritSettings(t *testing.T) {
 	ctx := context.Background()
 	b, _ := newBuckets(t, map[string]string{"multipartExpiry": "1h", "runLifecycle": "true"})
+	defer b.Close()
 	c := &fakeClock{t: time.Now()}
 	b.now = c.now
 	_ = b.CreateBucket(ctx, "bkt")
