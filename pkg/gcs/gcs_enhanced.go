@@ -61,26 +61,24 @@ func (g *GCS) GetWithContext(ctx context.Context, key string) (io.ReadCloser, er
 }
 
 // GetMetadata retrieves only the metadata for an object.
-// It performs a best-effort Attrs call to populate Size and ContentType;
-// callers are guaranteed a non-nil *common.Metadata on success. A missing key
-// returns an error that wraps common.ErrKeyNotFound.
+// A missing key returns an error that wraps common.ErrKeyNotFound. Any other failed
+// lookup returns its error and no metadata: an empty record would say that the object
+// has none, and the encrypted storage would then take it for an unencrypted object.
+// The metadata is never nil when the error is.
 func (g *GCS) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
-	meta := &common.Metadata{}
 	obj := g.client.Bucket(g.bucket).Object(key)
 	attrs, err := obj.Attrs(ctx)
-	if errors.Is(err, storage.ErrObjectNotExist) {
+	if err != nil {
 		return nil, objectError(err, key)
 	}
-	if err != nil {
-		// Return the empty struct rather than nil so callers never dereference nil.
-		return meta, nil
+	meta := &common.Metadata{
+		Size:            attrs.Size,
+		ContentType:     attrs.ContentType,
+		ContentEncoding: attrs.ContentEncoding,
 	}
-	meta.Size = attrs.Size
-	meta.ContentType = attrs.ContentType
-	meta.ContentEncoding = attrs.ContentEncoding
 	if len(attrs.Metadata) > 0 {
 		meta.Custom = make(map[string]string, len(attrs.Metadata))
 		for k, v := range attrs.Metadata {
