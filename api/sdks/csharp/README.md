@@ -189,6 +189,24 @@ await client.RemovePolicyAsync("delete-old-logs");
 in full, such as one with a tag or size filter. Only the storage provider can
 apply it, and `AddPolicyAsync` refuses it with a `ValidationException`.
 
+`KeepNewest` is a number of backup sets, not of objects. A `delete` policy with it
+keeps that many of the newest complete sets below its prefix at any age:
+
+```csharp
+await client.AddPolicyAsync(new LifecyclePolicy
+{
+    Id = "expire-backups",
+    Prefix = "backups/db/", // empty or ending in "/"
+    RetentionSeconds = 86400 * 5,
+    Action = "delete",
+    KeepNewest = 1
+});
+```
+
+The code that uploads the backups writes each set and its `_COMPLETE` marker as [Keep the newest backup sets](../../../docs/lifecycle/README.md#keep-the-newest-backup-sets) says.
+A listed policy without the count has 0, and `AddPolicyAsync` refuses a negative
+count with a `ValidationException`.
+
 ### Replication Policies
 
 ```csharp
