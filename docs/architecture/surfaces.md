@@ -113,6 +113,8 @@ The two `TestWireSurface` tests send requests that are written out in `wire_test
 
 The help flag has lines at every command like any other flag: its type, its shorthand and the value it takes when none is given. They describe the flag that `cobra` adds, or the one that the command defines itself.
 
+A command that runs has an `accepts N arguments` line for each number of positional arguments from 0 to 8 that it accepts. After them it has a line for each further number up to its maximum, or `accepts more arguments` when it has no maximum. A maximum for a command that had none is therefore an incompatible change, whatever the maximum is, and so is a lower maximum. A higher maximum is an addition, and so is the end of a maximum.
+
 A flag group is a rule about flags that a command takes together. `command.txt` has a line for each at every command that runs and has all the flags of the group:
 
 - `required-exclusion`: a call cannot have both flags.
