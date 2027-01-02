@@ -296,7 +296,8 @@ type Result struct {
 // A policy that was removed or changed since the pass began acts no more, also
 // when that happens during its action: a storage that can tell the revision of a
 // policy (the local backend) then keeps the object, also when an equal policy
-// was added again. A policy without a positive
+// was added again. An archive policy acts only when storage and the store that
+// holds the policy give it the same destination. A policy without a positive
 // retention is skipped and logged, and so is an object the listing gives no
 // modification time for.
 //
@@ -467,25 +468,61 @@ var (
 	ErrPolicyUnread = errors.New("the lifecycle policies cannot be read")
 )
 
-// authorizationKey is the context key of the policy a pass acts for.
+// authorizationKey is the context key of an authorization.
 type authorizationKey struct{}
 
-// withAuthorization returns a context that names the policy the conditional
-// delete or archive called with it is for. The two interfaces have no parameter
-// for it, and a wrapper of a storage passes a context on unchanged.
-func withAuthorization(ctx context.Context, policy *Held) context.Context {
-	return context.WithValue(ctx, authorizationKey{}, policy)
+// authorization is the policy a pass acts for, and the storage that gave it.
+type authorization struct {
+	policy  *Held
+	storage common.Storage
+}
+
+// authorize returns a context that names the policy the conditional delete or
+// archive called with it is for. The two interfaces have no parameter for it,
+// and a wrapper of a storage passes a context on unchanged.
+func (p *pass) authorize(ctx context.Context, policy *Held) context.Context {
+	return context.WithValue(ctx, authorizationKey{}, &authorization{policy: policy, storage: p.storage})
 }
 
 // AuthorizedBy returns the policy, at the revision the pass read, that a
 // conditional delete or archive called with ctx is for. It is nil for a call
 // that no pass made.
 func AuthorizedBy(ctx context.Context) *Held {
-	policy, ok := ctx.Value(authorizationKey{}).(*Held)
+	authorized, ok := ctx.Value(authorizationKey{}).(*authorization)
 	if !ok {
 		return nil
 	}
-	return policy
+	return authorized.policy
+}
+
+// StillGiven asks the storage of the pass that made ctx for its policies again,
+// and returns ErrPolicyChanged when the one the pass acts for is not among them,
+// or an error that wraps ErrPolicyUnread when there is no answer. That storage
+// may be a wrapper of store that keeps policies of its own, or gives only some
+// of those store holds, so what store holds does not tell it. store calls this
+// right before it removes an object, and must hold no lock that GetPolicies
+// takes. The answer is nil for a pass over store itself and for a call that no
+// pass made.
+func StillGiven(ctx context.Context, store common.Storage) error {
+	authorized, ok := ctx.Value(authorizationKey{}).(*authorization)
+	if !ok || authorized.storage == store {
+		return nil
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, policyReadWait, errPolicyReadBusy)
+	defer cancel()
+	policies, _, err := readUntilDone(ctx, authorized.storage, func() ([]common.LifecyclePolicy, []string, error) {
+		policies, err := authorized.storage.GetPolicies()
+		return policies, nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPolicyUnread, err)
+	}
+	for i := range policies {
+		if SameRule(&policies[i], &authorized.policy.Policy) && !providerrule.Marked(&policies[i]) {
+			return nil
+		}
+	}
+	return ErrPolicyChanged
 }
 
 // lookedUp returns policy with the revision a CurrentPolicy call found it at.
@@ -509,13 +546,70 @@ func lookedUp(ctx context.Context, policy *common.LifecyclePolicy) (Held, error)
 	return acting, nil
 }
 
+// errOtherDestination is why an archive policy is not applied that the storage
+// gives with one destination and the holder of the policy with another.
+var errOtherDestination = fmt.Errorf("%w: the destination of the archive policy is not known to be the one its store holds", common.ErrNotSupported)
+
+// agreed returns errOtherDestination when current, the holder's copy of policy,
+// is not known to archive to the destination policy names. A wrapper of the
+// holder may have given policy another one.
+func agreed(policy, current *common.LifecyclePolicy) error {
+	if policy.Action != "archive" || sameValue(reflect.ValueOf(policy.Destination), reflect.ValueOf(current.Destination)) {
+		return nil
+	}
+	return errOtherDestination
+}
+
+// sameValue reports whether a and b are known to be one value. Where Go has no
+// comparison, two slices or maps are the same when they share their memory, and
+// two functions never are. What a pointer leads to is not looked at.
+func sameValue(a, b reflect.Value) bool {
+	if !a.IsValid() || !b.IsValid() {
+		return a.IsValid() == b.IsValid()
+	}
+	if a.Type() != b.Type() {
+		return false
+	}
+	if a.Comparable() && b.Comparable() {
+		return a.Equal(b)
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if !sameValue(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		for i := range a.Len() {
+			if !sameValue(a.Index(i), b.Index(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Interface:
+		return sameValue(a.Elem(), b.Elem())
+	case reflect.Slice:
+		return a.UnsafePointer() == b.UnsafePointer() && a.Len() == b.Len()
+	case reflect.Map:
+		return a.UnsafePointer() == b.UnsafePointer()
+	default:
+		return false
+	}
+}
+
 // current looks the policy of a pass up again, and returns the context to act
-// for it in. A policy removed or changed since the pass began is not held. One
-// still held acts with its current destination.
+// for it in. A policy removed or changed since the pass began is not held. For
+// one still held, the error is errOtherDestination when the copy found does not
+// agree with policy on the destination.
 func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ context.Context, _ common.LifecyclePolicy, held bool, err error) {
 	if p.revisions.holder != nil {
 		current, held, err := p.revisions.current(ctx, policy)
-		return withAuthorization(ctx, &current), current.Policy, held, err
+		if err == nil && held {
+			err = agreed(policy, &current.Policy)
+		}
+		return p.authorize(ctx, &current), current.Policy, held, err
 	}
 	// A wrapper that hides the store from policyrev.Of comes here. An equal
 	// policy added again before this lookup counts as the same one then.
@@ -524,13 +618,16 @@ func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ c
 		if err != nil || !held {
 			return ctx, current, false, err
 		}
+		if err := agreed(policy, &current); err != nil {
+			return ctx, current, true, err
+		}
 		acting, err := lookedUp(ctx, &current)
-		return withAuthorization(ctx, &acting), current, err == nil, err
+		return p.authorize(ctx, &acting), current, err == nil, err
 	}
 	// Nothing here can look the policy up. The store that removes the object
 	// may be able to, so the call names the policy all the same.
 	acting, err := lookedUp(ctx, policy)
-	return withAuthorization(ctx, &acting), *policy, err == nil, err
+	return p.authorize(ctx, &acting), *policy, err == nil, err
 }
 
 // act carries out actions. The error it returns stops the pass.
@@ -544,6 +641,12 @@ func (p *pass) act(ctx context.Context, actions []action) error {
 			continue
 		}
 		actCtx, policy, held, err := p.current(ctx, a.policy)
+		if errors.Is(err, errOtherDestination) {
+			warnNotApplied(ctx, a.policy.ID, err)
+			p.ended[a.policy.ID] = true
+			p.unverified = append(p.unverified, a.policy.ID)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
 		}

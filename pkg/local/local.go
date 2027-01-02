@@ -14,6 +14,7 @@
 package local
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -529,8 +530,18 @@ func (lfs *localFileSystem) lstatNoLink(name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
+// Remove removes the file and flushes the directory it was in, so the change
+// survives a crash. When only the sync fails, the file is already gone.
 func (lfs *localFileSystem) Remove(name string) error {
-	return lfs.root.Remove(rootName(name))
+	name = rootName(name)
+	if err := lfs.root.Remove(name); err != nil {
+		return err
+	}
+	err := syncNewDir(lfs.root, filepath.Dir(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the directory is gone too, and the name with it
+	}
+	return err
 }
 
 // ReservesStagingNames reports that the store refuses object keys under the
@@ -2020,7 +2031,14 @@ func (l *Local) walkObjectsAfter(ctx context.Context, root *os.Root, after strin
 // walkEntries is walkObjectsAfter with the answer to a directory that cannot be
 // read left to unread: an error it returns ends the walk. It is the one place
 // that says which files are objects, for a listing and for a pass.
+//
+// A directory that holds policy files has none, also when a link gives it the
+// name of an ordinary one. The error is that of policyDirs when it gives one.
 func (l *Local) walkEntries(ctx context.Context, root *os.Root, after string, unread func(dir string, err error) error, fn func(name string, d fs.DirEntry) error) error {
+	reserved, err := policyDirs(root)
+	if err != nil {
+		return err
+	}
 	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		l.walkVisits.Add(1)
 		select {
@@ -2039,6 +2057,16 @@ func (l *Local) walkEntries(ctx context.Context, root *os.Root, after string, un
 		// Staged multipart state is never an object.
 		if d.IsDir() && name == stagingDir {
 			return fs.SkipDir
+		}
+		if d.IsDir() && len(reserved) > 0 {
+			info, err := d.Info()
+			if errors.Is(err, fs.ErrNotExist) || err == nil && containsDir(reserved, info) {
+				return fs.SkipDir
+			}
+			if err != nil {
+				// What is in it may be a policy file.
+				return cmp.Or(unread(name, err), fs.SkipDir)
+			}
 		}
 
 		if after != "" && name != "." {

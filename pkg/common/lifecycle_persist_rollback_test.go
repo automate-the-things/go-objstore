@@ -115,3 +115,45 @@ func TestPersistentLifecycleManager_FailureAfterRenameRestoresFile(t *testing.T)
 	}
 	require("removal", orig)
 }
+
+// removedErrFS is a renamedErrFS whose Remove removes the file and then reports
+// an error, as a directory that does not sync does.
+type removedErrFS struct {
+	renamedErrFS
+}
+
+var errRemoveNotSynced = errors.New("removal not synced")
+
+func (r *removedErrFS) Remove(name string) error {
+	if err := r.inner.Remove(name); err != nil {
+		return err
+	}
+	return errRemoveNotSynced
+}
+
+// TestPersistentLifecycleManager_RollbackNotDurable: a failed save says so when
+// the previous policies are back but may not survive a crash.
+func TestPersistentLifecycleManager_RollbackNotDurable(t *testing.T) {
+	inner := newMockFileSystem()
+	lm, err := NewPersistentLifecycleManager(&removedErrFS{renamedErrFS{renameErrFS{inner: inner}}}, "policies.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := LifecyclePolicy{ID: "p1", Prefix: "logs/", Action: "delete", Retention: time.Hour}
+	err = lm.AddPolicy(policy)
+	if !errors.Is(err, errFS) || !errors.Is(err, errRemoveNotSynced) || !errors.Is(err, errPolicyWriteNotUndone) {
+		t.Errorf("first AddPolicy error = %v, want the failed save and the rollback that did not sync", err)
+	}
+
+	lm.fs = inner
+	if err := lm.AddPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	lm.fs = &renamedErrFS{renameErrFS{inner: inner}}
+	if err := lm.RemovePolicy("p1"); !errors.Is(err, errFS) || !errors.Is(err, errPolicyWriteNotUndone) {
+		t.Errorf("RemovePolicy error = %v, want the failed save and the rollback that did not sync", err)
+	}
+	if got, err := lm.GetPolicies(); err != nil || !slices.Equal(got, []LifecyclePolicy{policy}) {
+		t.Errorf("policies = %+v, %v; want %+v", got, err, policy)
+	}
+}
