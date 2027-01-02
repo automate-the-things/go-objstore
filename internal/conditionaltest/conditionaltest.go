@@ -279,6 +279,9 @@ func create(o options, cp common.ConditionalPutter, key string, i int) error {
 	}
 }
 
+// errNotOneWinner: no creator of a key succeeded, or more than one did.
+var errNotOneWinner = errors.New("conditionaltest: want exactly one winner")
+
 // oneWinner returns the creator that succeeded. It is an error when not exactly
 // one did, or when another got anything but ErrAlreadyExists.
 func oneWinner(answers []error) (int, error) {
@@ -287,7 +290,7 @@ func oneWinner(answers []error) (int, error) {
 	for i, err := range answers {
 		switch {
 		case err == nil && winner >= 0:
-			errs = append(errs, fmt.Errorf("creators %d and %d both succeeded", winner, i))
+			errs = append(errs, fmt.Errorf("%w: creators %d and %d both succeeded", errNotOneWinner, winner, i))
 		case err == nil:
 			winner = i
 		case !errors.Is(err, common.ErrAlreadyExists):
@@ -295,7 +298,7 @@ func oneWinner(answers []error) (int, error) {
 		}
 	}
 	if winner < 0 {
-		errs = append(errs, errors.New("no creator succeeded"))
+		errs = append(errs, fmt.Errorf("%w: no creator succeeded", errNotOneWinner))
 	}
 	return winner, errors.Join(errs...)
 }
