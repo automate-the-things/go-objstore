@@ -76,7 +76,7 @@ func TestToolsCall_AcceptsEmptyBucket(t *testing.T) {
 	handler := NewRPCHandler(createTestServer(t, memory.New(), ModeStdio))
 	for _, raw := range []string{
 		`{"name":"objstore_get_policies"}`,
-		`{"name":"objstore_get_policies","arguments":null}`,
+		`{"name":"objstore_apply_policies"}`,
 		`{"name":"objstore_get_policies","arguments":{"bucket":""}}`,
 		`{"name":"objstore_apply_policies","arguments":{"bucket":null}}`,
 		`{"name":"objstore_list","arguments":{"bucket":"","bucket":""}}`,

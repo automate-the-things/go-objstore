@@ -280,7 +280,7 @@ func (a toolArguments) decode(tool string) (map[string]any, error) {
 		if len(a) > 1 {
 			return nil, errRepeatedArguments
 		}
-		if len(a) == 0 || string(a[0]) == "null" { // null arguments are absent arguments
+		if len(a) == 0 {
 			return nil, nil
 		}
 		if err := policyrequest.RefuseBucket(a[0]); err != nil {
