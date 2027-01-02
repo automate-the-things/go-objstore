@@ -35,6 +35,7 @@ from objstore.exceptions import (
 from objstore.models import (
     LifecyclePolicy,
     Metadata,
+    ReplicationMode,
     ReplicationPolicy,
     TriggerReplicationOptions,
 )
@@ -604,6 +605,55 @@ def test_unix_add_replication_policy_error() -> None:
             _client().add_replication_policy(_repl())
 
 
+def test_unix_add_replication_policy_sends_all_fields() -> None:
+    sock = _mock_socket({"status": "ok"})
+    policy = ReplicationPolicy(
+        id="r1",
+        source_backend="local",
+        source_settings={"path": "/data"},
+        source_prefix="logs/",
+        destination_backend="s3",
+        destination_settings={"bucket": "b"},
+        check_interval_seconds=300,
+        enabled=True,
+        replication_mode=ReplicationMode.OPAQUE,
+    )
+    with _patch_socket(sock):
+        _client().add_replication_policy(policy)
+    sent = json.loads(sock.sendall.call_args[0][0].decode())
+    assert sent["method"] == "add_replication_policy"
+    assert sent["params"] == {
+        "id": "r1",
+        "source_backend": "local",
+        "source_settings": {"path": "/data"},
+        "source_prefix": "logs/",
+        "destination_type": "s3",
+        "destination": {"bucket": "b"},
+        "schedule": "300s",
+        "enabled": True,
+        "replication_mode": "opaque",
+    }
+
+
+def test_unix_add_replication_policy_defaults() -> None:
+    """A default policy is transparent and sends no schedule."""
+    sock = _mock_socket({"status": "ok"})
+    policy = ReplicationPolicy(id="r2", source_backend="local", destination_backend="s3")
+    with _patch_socket(sock):
+        _client().add_replication_policy(policy)
+    sent = json.loads(sock.sendall.call_args[0][0].decode())
+    assert sent["params"] == {
+        "id": "r2",
+        "source_backend": "local",
+        "source_settings": {},
+        "source_prefix": "",
+        "destination_type": "s3",
+        "destination": {},
+        "enabled": True,
+        "replication_mode": "transparent",
+    }
+
+
 # =====================================================================
 # remove_replication_policy
 # =====================================================================
@@ -680,6 +730,79 @@ def test_unix_get_replication_policy_success() -> None:
     with _patch_socket(sock):
         result = _client().get_replication_policy("r1")
     assert result.id == "r1"
+
+
+def _get_policy_both_ways(wire: dict) -> list:
+    """Read one policy through both get calls."""
+    with _patch_socket(_mock_socket(wire)):
+        single = _client().get_replication_policy("r1")
+    with _patch_socket(_mock_socket([wire])):
+        listed = _client().get_replication_policies().policies
+    assert len(listed) == 1
+    return [single, listed[0]]
+
+
+def test_unix_get_replication_policy_reads_all_fields() -> None:
+    wire = {
+        "id": "r1",
+        "source_backend": "local",
+        "source_settings": {"path": "/data"},
+        "source_prefix": "logs/",
+        "destination_type": "s3",
+        "destination": {"bucket": "b"},
+        "schedule": "5m0s",
+        "enabled": False,
+        "replication_mode": "opaque",
+    }
+    want = ReplicationPolicy(
+        id="r1",
+        source_backend="local",
+        source_settings={"path": "/data"},
+        source_prefix="logs/",
+        destination_backend="s3",
+        destination_settings={"bucket": "b"},
+        check_interval_seconds=300,
+        enabled=False,
+        replication_mode=ReplicationMode.OPAQUE,
+    )
+    assert _get_policy_both_ways(wire) == [want, want]
+
+
+def test_unix_get_replication_policy_no_source_backend() -> None:
+    """A missing source backend stays empty; an unknown mode is transparent."""
+    wire = {"id": "r1", "destination_type": "s3", "replication_mode": "other"}
+    for policy in _get_policy_both_ways(wire):
+        assert policy.source_backend == ""
+        assert policy.source_settings == {}
+        assert policy.destination_backend == "s3"
+        assert policy.replication_mode == ReplicationMode.TRANSPARENT
+
+
+@pytest.mark.parametrize(
+    ("schedule", "seconds"),
+    [
+        ("300s", 300),
+        ("5m0s", 300),
+        ("1h0m0s", 3600),
+        ("1m1.5s", 61),
+        ("500ms", 0),
+        ("0s", 0),
+        ("", 0),
+        ("daily", 0),
+        ("5m later", 0),
+    ],
+)
+def test_unix_get_replication_policy_schedule(schedule: str, seconds: int) -> None:
+    """Any schedule, also a malformed one, leaves the other fields intact."""
+    wire = {
+        "id": "r1",
+        "source_backend": "local",
+        "schedule": schedule,
+        "replication_mode": "opaque",
+    }
+    for policy in _get_policy_both_ways(wire):
+        assert policy.check_interval_seconds == seconds
+        assert policy.replication_mode == ReplicationMode.OPAQUE
 
 
 def test_unix_get_replication_policy_error() -> None:

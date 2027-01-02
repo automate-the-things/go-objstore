@@ -646,6 +646,159 @@ func TestUnixClient_GetReplicationPolicy(t *testing.T) {
 	assert.Equal(t, ReplicationModeOpaque, policy.ReplicationMode)
 }
 
+// TestUnixClient_AddReplicationPolicy_Params pins the exact parameters of
+// add_replication_policy against the server's ReplicationPolicyParams.
+func TestUnixClient_AddReplicationPolicy_Params(t *testing.T) {
+	tests := []struct {
+		name   string
+		policy *ReplicationPolicy
+		want   string
+	}{
+		{
+			name: "opaque with source settings and interval",
+			policy: &ReplicationPolicy{
+				ID:                   "rp1",
+				SourceBackend:        "local",
+				SourceSettings:       map[string]string{"path": "/data"},
+				SourcePrefix:         "logs/",
+				DestinationBackend:   "s3",
+				DestinationSettings:  map[string]string{"bucket": "b"},
+				CheckIntervalSeconds: 300,
+				Enabled:              true,
+				ReplicationMode:      ReplicationModeOpaque,
+			},
+			want: `{
+				"id": "rp1",
+				"source_backend": "local",
+				"source_settings": {"path": "/data"},
+				"source_prefix": "logs/",
+				"destination_type": "s3",
+				"destination": {"bucket": "b"},
+				"schedule": "300s",
+				"enabled": true,
+				"replication_mode": "opaque"
+			}`,
+		},
+		{
+			name: "default mode is transparent and no interval sends no schedule",
+			policy: &ReplicationPolicy{
+				ID:                  "rp2",
+				SourceBackend:       "local",
+				SourceSettings:      map[string]string{},
+				DestinationBackend:  "s3",
+				DestinationSettings: map[string]string{},
+			},
+			want: `{
+				"id": "rp2",
+				"source_backend": "local",
+				"source_settings": {},
+				"source_prefix": "",
+				"destination_type": "s3",
+				"destination": {},
+				"enabled": false,
+				"replication_mode": "transparent"
+			}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, sockPath := newUnixTestServer(t, func(_ string, params json.RawMessage) (any, error) {
+				assert.JSONEq(t, tt.want, string(params))
+				return map[string]any{"status": "ok"}, nil
+			})
+
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+
+			require.NoError(t, client.AddReplicationPolicy(context.Background(), tt.policy))
+		})
+	}
+}
+
+// TestUnixClient_ReplicationPolicy_ReadsAllFields checks that both get calls
+// return every field the server sends.
+func TestUnixClient_ReplicationPolicy_ReadsAllFields(t *testing.T) {
+	tests := []struct {
+		name string
+		wire map[string]any
+		want *ReplicationPolicy
+	}{
+		{
+			name: "all fields",
+			wire: map[string]any{
+				"id":               "rp1",
+				"source_backend":   "local",
+				"source_settings":  map[string]string{"path": "/data"},
+				"source_prefix":    "logs/",
+				"destination_type": "s3",
+				"destination":      map[string]string{"bucket": "b"},
+				"schedule":         "5m0s",
+				"enabled":          true,
+				"replication_mode": "opaque",
+			},
+			want: &ReplicationPolicy{
+				ID:                   "rp1",
+				SourceBackend:        "local",
+				SourceSettings:       map[string]string{"path": "/data"},
+				SourcePrefix:         "logs/",
+				DestinationBackend:   "s3",
+				DestinationSettings:  map[string]string{"bucket": "b"},
+				CheckIntervalSeconds: 300,
+				Enabled:              true,
+				ReplicationMode:      ReplicationModeOpaque,
+			},
+		},
+		{
+			name: "no source backend stays empty and unknown mode is transparent",
+			wire: map[string]any{
+				"id":               "rp2",
+				"destination_type": "s3",
+				"schedule":         "1h0m0s",
+				"replication_mode": "other",
+			},
+			want: &ReplicationPolicy{
+				ID:                   "rp2",
+				DestinationBackend:   "s3",
+				CheckIntervalSeconds: 3600,
+				ReplicationMode:      ReplicationModeTransparent,
+			},
+		},
+		{
+			name: "plain seconds",
+			wire: map[string]any{"id": "rp3", "schedule": "300s"},
+			want: &ReplicationPolicy{ID: "rp3", CheckIntervalSeconds: 300},
+		},
+		{
+			name: "malformed schedule reads as no interval",
+			wire: map[string]any{"id": "rp4", "source_backend": "local", "schedule": "daily"},
+			want: &ReplicationPolicy{ID: "rp4", SourceBackend: "local"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, sockPath := newUnixTestServer(t, func(method string, _ json.RawMessage) (any, error) {
+				if method == "get_replication_policies" {
+					return []map[string]any{tt.wire}, nil
+				}
+				return tt.wire, nil
+			})
+
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+
+			policy, err := client.GetReplicationPolicy(context.Background(), tt.want.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, policy)
+
+			policies, err := client.GetReplicationPolicies(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, []*ReplicationPolicy{tt.want}, policies)
+		})
+	}
+}
+
 // TestUnixClient_TriggerReplication exercises trigger_replication and pins the
 // wire contract: the policy is identified by "id" (not "policy_id"), matching
 // the server's ReplicationPolicyIDParams.

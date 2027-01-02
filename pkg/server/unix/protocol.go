@@ -129,11 +129,15 @@ type RemovePolicyParams struct {
 // ReplicationPolicyParams represents replication policy parameters
 type ReplicationPolicyParams struct {
 	ID              string            `json:"id"`
+	SourceBackend   string            `json:"source_backend"`
+	SourceSettings  map[string]string `json:"source_settings,omitempty"`
 	SourcePrefix    string            `json:"source_prefix"`
 	DestinationType string            `json:"destination_type"`
 	Destination     map[string]string `json:"destination"`
 	Schedule        string            `json:"schedule,omitempty"`
 	Enabled         bool              `json:"enabled"`
+	// ReplicationMode is "transparent" (the default) or "opaque".
+	ReplicationMode string `json:"replication_mode,omitempty"`
 }
 
 // ReplicationPolicyIDParams represents parameters with policy ID

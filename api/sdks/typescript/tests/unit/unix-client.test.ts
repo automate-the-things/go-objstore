@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { UnixClient } from '../../src/clients/unix-client';
-import { HealthStatus, ReplicationMode } from '../../src/types';
+import { HealthStatus, ReplicationMode, ReplicationPolicy } from '../../src/types';
 import {
   ObjectNotFoundError,
   AuthenticationError,
@@ -530,6 +530,137 @@ describe('UnixClient', () => {
         })
       ).rejects.toThrow('Unix RPC error');
       await srv.close();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // replication policy fields on the wire
+  // -------------------------------------------------------------------------
+  describe('replicationPolicyFields', () => {
+    const fullPolicy: ReplicationPolicy = {
+      id: 'r1',
+      sourceBackend: 'local',
+      sourceSettings: { path: '/data' },
+      sourcePrefix: 'logs/',
+      destinationBackend: 's3',
+      destinationSettings: { bucket: 'b' },
+      checkIntervalSeconds: 300,
+      enabled: true,
+      replicationMode: ReplicationMode.OPAQUE,
+    };
+
+    /** Add a policy and return the parameters the server received. */
+    async function sentParams(policy: ReplicationPolicy): Promise<unknown> {
+      let params: unknown;
+      const srv = await startMockServer((req) => {
+        params = req.params;
+        return { result: { status: 'ok' } };
+      });
+      const client = new UnixClient({ socketPath: srv.socketPath });
+      await client.addReplicationPolicy({ policy });
+      await srv.close();
+      return params;
+    }
+
+    /** Read one policy through both get calls. */
+    async function readBothWays(wire: Record<string, unknown>) {
+      const srv = await startMockServer((req) => ({
+        result: req.method === 'get_replication_policies' ? [wire] : wire,
+      }));
+      const client = new UnixClient({ socketPath: srv.socketPath });
+      const single = await client.getReplicationPolicy({ id: 'r1' });
+      const listed = await client.getReplicationPolicies();
+      await srv.close();
+      expect(listed.policies).toHaveLength(1);
+      return [single.policy, listed.policies[0]];
+    }
+
+    it('unix_addReplicationPolicy_sends_all_fields', async () => {
+      expect(await sentParams(fullPolicy)).toEqual({
+        id: 'r1',
+        source_backend: 'local',
+        source_settings: { path: '/data' },
+        source_prefix: 'logs/',
+        destination_type: 's3',
+        destination: { bucket: 'b' },
+        schedule: '300s',
+        enabled: true,
+        replication_mode: 'opaque',
+      });
+    });
+
+    it('unix_addReplicationPolicy_defaults_to_transparent', async () => {
+      const params = await sentParams({
+        id: 'r2',
+        sourceBackend: 'local',
+        sourceSettings: {},
+        sourcePrefix: '',
+        destinationBackend: 's3',
+        destinationSettings: {},
+        checkIntervalSeconds: 0,
+        enabled: false,
+      } as unknown as ReplicationPolicy);
+      expect(params).toEqual({
+        id: 'r2',
+        source_backend: 'local',
+        source_settings: {},
+        source_prefix: '',
+        destination_type: 's3',
+        destination: {},
+        enabled: false,
+        replication_mode: 'transparent',
+      });
+    });
+
+    it('unix_getReplicationPolicy_reads_all_fields', async () => {
+      const policies = await readBothWays({
+        id: 'r1',
+        source_backend: 'local',
+        source_settings: { path: '/data' },
+        source_prefix: 'logs/',
+        destination_type: 's3',
+        destination: { bucket: 'b' },
+        schedule: '5m0s',
+        enabled: true,
+        replication_mode: 'opaque',
+      });
+      expect(policies).toEqual([fullPolicy, fullPolicy]);
+    });
+
+    it('unix_getReplicationPolicy_no_source_backend', async () => {
+      for (const policy of await readBothWays({
+        id: 'r1',
+        destination_type: 's3',
+        schedule: '1h0m0s',
+        replication_mode: 'other',
+      })) {
+        expect(policy?.sourceBackend).toBe('');
+        expect(policy?.sourceSettings).toEqual({});
+        expect(policy?.destinationBackend).toBe('s3');
+        expect(policy?.checkIntervalSeconds).toBe(3600);
+        expect(policy?.replicationMode).toBe(ReplicationMode.TRANSPARENT);
+      }
+    });
+
+    it.each([
+      ['300s', 300],
+      ['5m0s', 300],
+      ['1m1.5s', 61],
+      ['500ms', 0],
+      ['0s', 0],
+      ['', 0],
+      ['daily', 0],
+      ['5m later', 0],
+    ])('unix_getReplicationPolicy_schedule %s', async (schedule, seconds) => {
+      // Any schedule, also a malformed one, leaves the other fields intact.
+      for (const policy of await readBothWays({
+        id: 'r1',
+        source_backend: 'local',
+        schedule,
+      })) {
+        expect(policy?.checkIntervalSeconds).toBe(seconds);
+        expect(policy?.sourceBackend).toBe('local');
+      }
     });
   });
 

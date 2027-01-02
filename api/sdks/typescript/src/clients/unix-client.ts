@@ -42,6 +42,7 @@ import {
   GetReplicationStatusRequest,
   GetReplicationStatusResponse,
   Metadata,
+  ReplicationPolicy,
   replicationModeToString,
   stringToReplicationMode,
 } from '../types';
@@ -66,6 +67,57 @@ import { errorFromJsonRpc } from './jsonrpc';
 import type { JsonRpcRequest, JsonRpcResponse } from './jsonrpc';
 
 // JSON-RPC 2.0 types matching pkg/server/unix/protocol.go
+interface WireReplicationPolicy {
+  id?: string;
+  source_backend?: string;
+  source_settings?: Record<string, string> | null;
+  source_prefix?: string;
+  destination_type?: string;
+  destination?: Record<string, string> | null;
+  schedule?: string;
+  enabled?: boolean;
+  replication_mode?: string;
+}
+
+const DURATION_UNIT_SECONDS: Record<string, number> = {
+  ns: 1e-9,
+  us: 1e-6,
+  '\u00b5s': 1e-6,
+  '\u03bcs': 1e-6,
+  ms: 1e-3,
+  s: 1,
+  m: 60,
+  h: 3600,
+};
+
+// durationToSeconds converts a Go duration string such as "5m0s" to whole
+// seconds. An empty or malformed string gives 0.
+function durationToSeconds(schedule: string | undefined): number {
+  let total = 0;
+  let matched = '';
+  for (const [part, value, unit] of (schedule ?? '').matchAll(
+    /(\d+(?:\.\d+)?)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)/g
+  )) {
+    total += Number(value) * DURATION_UNIT_SECONDS[unit];
+    matched += part;
+  }
+  return matched === schedule ? Math.floor(total) : 0;
+}
+
+function replicationPolicyFromWire(p: WireReplicationPolicy, fallbackId = ''): ReplicationPolicy {
+  return {
+    id: p.id ?? fallbackId,
+    sourceBackend: p.source_backend ?? '',
+    sourceSettings: p.source_settings ?? {},
+    sourcePrefix: p.source_prefix ?? '',
+    destinationBackend: p.destination_type ?? '',
+    destinationSettings: p.destination ?? {},
+    checkIntervalSeconds: durationToSeconds(p.schedule),
+    enabled: p.enabled ?? false,
+    replicationMode: stringToReplicationMode(p.replication_mode ?? 'transparent'),
+  };
+}
+
 /**
  * UnixClient communicates with go-objstore over a Unix domain socket using
  * newline-delimited JSON-RPC 2.0 (pkg/server/unix). Authentication is handled
@@ -429,14 +481,22 @@ export class UnixClient implements IObjectStoreClient {
     request: AddReplicationPolicyRequest
   ): Promise<AddReplicationPolicyResponse> {
     validateAddReplicationPolicyRequest(request);
-    await this.rpc('add_replication_policy', {
-      id: request.policy.id,
-      source_prefix: request.policy.sourcePrefix ?? '',
-      destination_type: request.policy.destinationBackend,
-      destination: request.policy.destinationSettings ?? {},
-      schedule: '',
-      enabled: request.policy.enabled,
-    });
+    const policy = request.policy;
+    const params: WireReplicationPolicy = {
+      id: policy.id,
+      source_backend: policy.sourceBackend,
+      source_settings: policy.sourceSettings ?? {},
+      source_prefix: policy.sourcePrefix ?? '',
+      destination_type: policy.destinationBackend,
+      destination: policy.destinationSettings ?? {},
+      enabled: policy.enabled,
+      replication_mode: replicationModeToString(policy.replicationMode),
+    };
+    if (policy.checkIntervalSeconds > 0) {
+      // The server parses schedule as a Go duration string.
+      params.schedule = `${policy.checkIntervalSeconds}s`;
+    }
+    await this.rpc('add_replication_policy', params);
     return { success: true };
   }
 
@@ -451,14 +511,6 @@ export class UnixClient implements IObjectStoreClient {
   async getReplicationPolicies(
     _request: GetReplicationPoliciesRequest = {}
   ): Promise<GetReplicationPoliciesResponse> {
-    type WireReplicationPolicy = {
-      id: string;
-      source_prefix?: string;
-      destination_type?: string;
-      destination?: Record<string, string>;
-      schedule?: string;
-      enabled?: boolean;
-    };
     // The server returns a BARE JSON array as the JSON-RPC result; accept a
     // wrapped { policies: [...] } shape too, defensively.
     const result = await this.rpc('get_replication_policies', {});
@@ -466,17 +518,7 @@ export class UnixClient implements IObjectStoreClient {
       ? (result as WireReplicationPolicy[])
       : ((result as { policies?: WireReplicationPolicy[] } | null)?.policies ?? []);
     return {
-      policies: wirePolicies.map((p) => ({
-        id: p.id,
-        sourceBackend: '',
-        sourceSettings: {},
-        sourcePrefix: p.source_prefix ?? '',
-        destinationBackend: p.destination_type ?? '',
-        destinationSettings: p.destination ?? {},
-        checkIntervalSeconds: 0,
-        enabled: p.enabled ?? false,
-        replicationMode: stringToReplicationMode('transparent'),
-      })),
+      policies: wirePolicies.map((p) => replicationPolicyFromWire(p)),
     };
   }
 
@@ -484,26 +526,10 @@ export class UnixClient implements IObjectStoreClient {
     request: GetReplicationPolicyRequest
   ): Promise<GetReplicationPolicyResponse> {
     validateGetReplicationPolicyRequest(request);
-    const result = (await this.rpc('get_replication_policy', { id: request.id })) as {
-      id?: string;
-      source_prefix?: string;
-      destination_type?: string;
-      destination?: Record<string, string>;
-      enabled?: boolean;
-    };
-    return {
-      policy: {
-        id: result.id ?? request.id,
-        sourceBackend: '',
-        sourceSettings: {},
-        sourcePrefix: result.source_prefix ?? '',
-        destinationBackend: result.destination_type ?? '',
-        destinationSettings: result.destination ?? {},
-        checkIntervalSeconds: 0,
-        enabled: result.enabled ?? false,
-        replicationMode: stringToReplicationMode('transparent'),
-      },
-    };
+    const result = (await this.rpc('get_replication_policy', {
+      id: request.id,
+    })) as WireReplicationPolicy;
+    return { policy: replicationPolicyFromWire(result, request.id) };
   }
 
   async triggerReplication(
