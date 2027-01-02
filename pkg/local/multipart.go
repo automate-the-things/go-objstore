@@ -200,7 +200,11 @@ func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadat
 	if err != nil {
 		return "", err
 	}
-	rec := uploadRecord{Key: key, Metadata: multipart.CloneMetadata(metadata), Initiated: l.clock()}
+	// Only the store issues version IDs, so the record leaves out one that a
+	// caller gave.
+	own := multipart.CloneMetadata(metadata)
+	own.VersionID = ""
+	rec := uploadRecord{Key: key, Metadata: own, Initiated: l.clock()}
 	if err := writeJSONAtomic(root, filepath.Join(tmp, uploadFile), rec); err != nil {
 		_ = root.RemoveAll(tmp)
 		return "", err
@@ -420,7 +424,9 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		return err
 	}
 
+	// An older record can hold a version ID that a caller gave.
 	md := multipart.CloneMetadata(rec.Metadata)
+	md.VersionID = ""
 	md.Size = size
 	md.LastModified = time.Now()
 	if info, err := root.Stat(name); err == nil {
@@ -430,8 +436,8 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		if md.Custom == nil {
 			md.Custom = make(map[string]string)
 		}
-		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
-		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
+		md.Custom[atRestAlgorithmField] = enc.Algorithm()
+		md.Custom[atRestKeyIDField] = enc.KeyID()
 	}
 	if err := l.saveMetadata(key, md); err != nil {
 		return err

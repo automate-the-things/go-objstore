@@ -58,11 +58,15 @@ func (b *Buckets) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
 
 // NewBuckets returns a bucket manager for the settings. The bucketRoot
 // setting is required; the multipartExpiry setting and the settings that
-// configure a Local, other than path, apply to every bucket.
+// configure a Local, other than path, apply to every bucket. A retention floor
+// is refused before the bucket root is created, because no bucket can hold one.
 func NewBuckets(settings map[string]string) (*Buckets, error) {
 	root := settings[settingBucketRoot]
 	if root == "" {
 		return nil, common.ErrBucketRootNotSet
+	}
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return nil, err
 	}
 	if _, err := multipart.ParseExpiry(settings); err != nil {
 		return nil, err

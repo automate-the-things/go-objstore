@@ -14,6 +14,7 @@
 package common
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -70,6 +71,43 @@ func TestMetadata(t *testing.T) {
 			t.Errorf("expected nil Custom map, got %v", meta.Custom)
 		}
 	})
+}
+
+// A sidecar written before versioning decodes, one with a version ID
+// round-trips, and metadata without a version ID is encoded as before.
+func TestMetadataVersionIDJSON(t *testing.T) {
+	const unversioned = `{"content_type":"text/plain","size":3,"last_modified":"2026-01-02T03:04:05Z","custom":{"k":"v"}}`
+	const versioned = `{"content_type":"text/plain","size":3,"last_modified":"2026-01-02T03:04:05Z","custom":{"k":"v"},"version_id":"v1"}`
+
+	tests := []struct {
+		name string
+		json string
+		want string
+	}{
+		{"without version ID", unversioned, ""},
+		{"with version ID", versioned, "v1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var meta Metadata
+			if err := json.Unmarshal([]byte(tt.json), &meta); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			if meta.VersionID != tt.want {
+				t.Errorf("VersionID = %q, want %q", meta.VersionID, tt.want)
+			}
+			if meta.ContentType != "text/plain" || meta.Size != 3 || meta.Custom["k"] != "v" {
+				t.Errorf("metadata = %+v", meta)
+			}
+			got, err := json.Marshal(&meta)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if string(got) != tt.json {
+				t.Errorf("Marshal = %s, want %s", got, tt.json)
+			}
+		})
+	}
 }
 
 func TestObjectInfo(t *testing.T) {

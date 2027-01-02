@@ -236,6 +236,19 @@ func TestValidateKey_ReservedNames(t *testing.T) {
 	}
 }
 
+// No key names the version area, a file in it, or the versioning state file.
+func TestReservedVersionNames(t *testing.T) {
+	for _, name := range []string{common.VersionsDirName, common.VersioningStateName} {
+		for _, key := range []string{name, "a/b/" + name, "./" + name, strings.ToUpper(name), name + "/obj", "a/" + name + "/b/obj"} {
+			t.Run(key, func(t *testing.T) {
+				if err := common.ValidateKey(key); !errors.Is(err, common.ErrInvalidArgument) {
+					t.Errorf("ValidateKey(%q) = %v, want ErrInvalidArgument", key, err)
+				}
+			})
+		}
+	}
+}
+
 func TestSameKey(t *testing.T) {
 	cases := []struct {
 		a, b string

@@ -64,6 +64,59 @@ func TestConfigureRejectsCredentialInSettings(t *testing.T) {
 	}
 }
 
+// The backend cannot hold a retention floor, so it does not open with one.
+func TestConfigureRefusesRetentionFloor(t *testing.T) {
+	for value, want := range map[string]error{
+		"30":   common.ErrRetentionFloorNotSupported,
+		"soon": common.ErrInvalidArgument,
+	} {
+		settings := map[string]string{"accountName": "acct", "containerName": "c", common.SettingRetentionFloorDays: value}
+		if err := New().Configure(settings, credHandle2(t)); !errors.Is(err, want) {
+			t.Errorf("Configure with the floor %q: err = %v, want %v", value, err, want)
+		}
+		if _, err := NewManager(settings, credHandle2(t)); !errors.Is(err, want) {
+			t.Errorf("NewManager with the floor %q: err = %v, want %v", value, err, want)
+		}
+	}
+}
+
+// A refused configuration leaves the backend on its old account and container.
+func TestRefusedConfigureChangesNothing(t *testing.T) {
+	a := New().(*Azure)
+	if err := a.Configure(map[string]string{"accountName": "old", "containerName": "old", "multipartExpiry": "2h"}, credHandle2(t)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	expiry, key, containerURL := a.multipartExpiry, a.sharedKey, a.container.(containerWrapper).ContainerURL.String()
+
+	usable := credHandle2(t)
+	for name, tt := range map[string]struct {
+		extra map[string]string
+		creds common.Credentials
+	}{
+		"floor":           {extra: map[string]string{common.SettingRetentionFloorDays: "30"}, creds: usable},
+		"malformed floor": {extra: map[string]string{common.SettingRetentionFloorDays: "soon"}, creds: usable},
+		"expiry":          {extra: map[string]string{"multipartExpiry": "soon"}, creds: usable},
+		"no container":    {extra: map[string]string{"containerName": ""}, creds: usable},
+		"no credential":   {creds: noCreds},
+		"malformed key":   {creds: common.Credentials{Secret: credHandle(t, "not base64!")}},
+		"endpoint":        {extra: map[string]string{"endpoint": "http://[::1"}, creds: usable},
+	} {
+		settings := map[string]string{"accountName": "new", "containerName": "new", "multipartExpiry": "3h", "subscriptionID": "new", "resourceGroup": "new"}
+		for k, v := range tt.extra {
+			settings[k] = v
+		}
+		if err := a.Configure(settings, tt.creds); err == nil {
+			t.Errorf("%s: Configure did not refuse", name)
+		}
+		if a.accountName != "old" || a.containerName != "old" || a.subscriptionID != "" || a.resourceGroup != "" {
+			t.Errorf("%s: the refused configuration changed the account %q, container %q, subscription %q or group %q", name, a.accountName, a.containerName, a.subscriptionID, a.resourceGroup)
+		}
+		if a.multipartExpiry != expiry || a.sharedKey != key || a.container.(containerWrapper).ContainerURL.String() != containerURL {
+			t.Errorf("%s: the refused configuration changed the expiry, the key or the container", name)
+		}
+	}
+}
+
 // credHandle2 is a usable account key, so a rejection can only come from the
 // settings map.
 func credHandle2(t *testing.T) common.Credentials {

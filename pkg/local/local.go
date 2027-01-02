@@ -36,6 +36,12 @@ import (
 
 const metadataSuffix = common.MetadataSuffix
 
+// Custom metadata fields that name the encryption at rest of an object.
+const (
+	atRestAlgorithmField = "at_rest_encryption_algorithm"
+	atRestKeyIDField     = "at_rest_encryption_key_id"
+)
+
 // Local is a storage backend that stores files on the local disk.
 type Local struct {
 	path                   string
@@ -133,65 +139,63 @@ func (l *Local) Configure(settings map[string]string, _ common.Credentials) erro
 // configure is Configure with an optional root already opened on the path,
 // which a bucket store gets from its bucket root so that a symlinked bucket
 // directory cannot lead it outside. With a nil root the path is created and
-// opened here.
+// opened here. The receiver changes only when nothing is refused, and a
+// refused setting creates no directory.
 func (l *Local) configure(settings map[string]string, root *os.Root) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
-	l.path = settings["path"]
-	if l.path == "" {
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return err
+	}
+	path := settings["path"]
+	if path == "" {
 		return common.ErrPathNotSet
 	}
-
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
 	}
-	l.multipartExpiry = expiry
+	managerType := settings["lifecycleManagerType"]
+	switch managerType {
+	case "", "memory", "persistent":
+	default:
+		return common.ErrInvalidLifecycleManagerType
+	}
 
+	opened := false
 	if root == nil {
 		// Ensure directory exists
-		if err := os.MkdirAll(l.path, 0750); err != nil {
+		if err := os.MkdirAll(path, 0750); err != nil {
 			return err
 		}
-		root, err = os.OpenRoot(l.path)
+		root, err = os.OpenRoot(path)
 		if err != nil {
 			return err
 		}
+		opened = true
 	}
-	l.setRoot(root)
+	refuse := func(err error) error {
+		if opened {
+			_ = root.Close()
+		}
+		return err
+	}
 
-	l.buckets = nil
+	var buckets *Buckets
 	if settings[settingBucketRoot] != "" {
-		buckets, err := NewBuckets(settings)
+		buckets, err = NewBuckets(settings)
 		if err != nil {
-			return err
+			return refuse(err)
 		}
 		buckets.SetAtRestEncrypterFactory(l.atRestEncrypterFactory)
-		l.buckets = buckets
 	}
 
-	// Initialize logger and audit log with no-op defaults if not set
-	if l.logger == nil {
-		l.logger = adapters.NewNoOpLogger()
-	}
-	if l.auditLog == nil {
-		l.auditLog = auditlog.NewNoOpAuditLogger()
-	}
-
-	// Configure lifecycle manager type
-	managerType := settings["lifecycleManagerType"]
-	if managerType == "" {
-		managerType = "memory" // Default to in-memory for backwards compatibility
-	}
-
-	l.policyFile = ""
-	switch managerType {
-	case "memory":
-		// Use in-memory lifecycle manager (default)
-		l.lifecycleManager = NewLifecycleManager()
-	case "persistent":
-		// Use persistent lifecycle manager with storagefs
+	// The in-memory lifecycle manager is the default; the persistent one
+	// keeps its policies in a file of the store.
+	var manager common.LifecycleManager = NewLifecycleManager()
+	ownPolicyFile := ""
+	if managerType == "persistent" {
 		policyFile := settings["lifecyclePolicyFile"]
 		if policyFile == "" {
 			policyFile = common.LifecyclePolicyFile
@@ -199,17 +203,28 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		if !common.SameKey(policyFile, common.LifecyclePolicyFile) {
 			// The default name is refused by ValidateKey; a custom one
 			// is refused by this store's validateKey.
-			l.policyFile = policyFile
+			ownPolicyFile = policyFile
 		}
-
 		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
-		persistentManager, err := common.NewPersistentLifecycleManager(fs, policyFile)
+		manager, err = common.NewPersistentLifecycleManager(fs, policyFile)
 		if err != nil {
-			return err
+			return refuse(err)
 		}
-		l.lifecycleManager = persistentManager
-	default:
-		return common.ErrInvalidLifecycleManagerType
+	}
+
+	l.path = path
+	l.multipartExpiry = expiry
+	l.setRoot(root)
+	l.buckets = buckets
+	l.lifecycleManager = manager
+	l.policyFile = ownPolicyFile
+
+	// Initialize logger and audit log with no-op defaults if not set
+	if l.logger == nil {
+		l.logger = adapters.NewNoOpLogger()
+	}
+	if l.auditLog == nil {
+		l.auditLog = auditlog.NewNoOpAuditLogger()
 	}
 
 	// Start background lifecycle processing if requested
@@ -357,10 +372,9 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		return err
 	}
 
-	// Create or update metadata
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
+	// The store keeps its own copy of the caller's metadata.
+	given := metadata
+	metadata = multipart.CloneMetadata(given)
 	metadata.Size = size
 	metadata.LastModified = time.Now()
 
@@ -376,13 +390,27 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		if metadata.Custom == nil {
 			metadata.Custom = make(map[string]string)
 		}
-		metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
-		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
+		metadata.Custom[atRestAlgorithmField] = encrypter.Algorithm()
+		metadata.Custom[atRestKeyIDField] = encrypter.KeyID()
 	}
 
 	if err := l.saveMetadata(key, metadata); err != nil {
 		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
 		return err
+	}
+	if given != nil {
+		// Callers read what the store measured, and the key that encrypted
+		// the object, from the metadata they gave. A caller that passes the
+		// same value to UpdateMetadata so keeps the key.
+		given.Size, given.LastModified, given.ETag = metadata.Size, metadata.LastModified, metadata.ETag
+		if encrypter != nil {
+			if given.Custom == nil {
+				given.Custom = make(map[string]string)
+			}
+			for _, k := range []string{atRestAlgorithmField, atRestKeyIDField} {
+				given.Custom[k] = metadata.Custom[k]
+			}
+		}
 	}
 
 	// Log successful operation with details
@@ -504,7 +532,9 @@ func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, 
 	return l.loadMetadata(key)
 }
 
-// UpdateMetadata updates the metadata for an existing object.
+// UpdateMetadata updates the metadata for an existing object. After a
+// successful update the caller's metadata carries the size, time and ETag of
+// the object.
 func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -529,15 +559,21 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 		return err
 	}
 
-	// Update size and last modified from file
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
+	// The store keeps its own copy of the caller's metadata, with the size
+	// and last modified of the file.
+	given := metadata
+	metadata = multipart.CloneMetadata(given)
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 
-	return l.saveMetadata(key, metadata)
+	if err := l.saveMetadata(key, metadata); err != nil {
+		return err
+	}
+	if given != nil {
+		given.Size, given.LastModified, given.ETag = metadata.Size, metadata.LastModified, metadata.ETag
+	}
+	return nil
 }
 
 // Delete removes an object from the backend.
@@ -871,7 +907,9 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
-// saveMetadata saves metadata to a sidecar file.
+// saveMetadata saves metadata to a sidecar file. The store issues no version
+// IDs yet, so an ID in metadata comes from the caller and is left out. Once
+// the store issues them, an update has to keep the ID of the object.
 func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -894,7 +932,9 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	}
 	metadataName := rootName(key) + metadataSuffix
 
-	data, err := json.Marshal(metadata)
+	stored := *metadata
+	stored.VersionID = ""
+	data, err := json.Marshal(&stored)
 	if err != nil {
 		return err
 	}
@@ -931,6 +971,9 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, err
 	}
+	// An older sidecar can hold a version ID a caller gave. The store has no
+	// versions, so no object has one.
+	metadata.VersionID = ""
 
 	return &metadata, nil
 }

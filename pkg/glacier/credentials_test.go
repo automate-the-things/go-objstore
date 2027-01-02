@@ -32,3 +32,16 @@ func TestConfigureRejectsCredentialInSettings(t *testing.T) {
 		}
 	}
 }
+
+// The backend cannot hold a retention floor, so it does not open with one.
+func TestConfigureRefusesRetentionFloor(t *testing.T) {
+	for value, want := range map[string]error{
+		"30":   common.ErrRetentionFloorNotSupported,
+		"soon": common.ErrInvalidArgument,
+	} {
+		settings := map[string]string{"vaultName": "v", "region": "us-east-1", common.SettingRetentionFloorDays: value}
+		if err := New().(*Glacier).Configure(settings, noCreds); !errors.Is(err, want) {
+			t.Errorf("Configure with the floor %q: err = %v, want %v", value, err, want)
+		}
+	}
+}

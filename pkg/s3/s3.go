@@ -65,16 +65,21 @@ func New() common.Storage {
 
 // Configure sets up the backend with the necessary settings. The access key
 // and secret key come from creds, never from settings; with a zero creds the
-// SDK's default credential chain applies.
+// SDK's default credential chain applies. A refused configuration leaves the
+// backend as it was.
 func (s *S3) Configure(settings map[string]string, creds common.Credentials) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
-	s.bucket = settings["bucket"]
-	if s.bucket == "" {
+	bucket := settings["bucket"]
+	if bucket == "" {
 		return common.ErrBucketNotSet
 	}
-	return s.configureClient(settings, creds)
+	if err := s.configureClient(settings, creds); err != nil {
+		return err
+	}
+	s.bucket = bucket
+	return nil
 }
 
 // NewManager returns an S3 that manages buckets and has no bucket of its own,
@@ -93,14 +98,16 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 
 // configureClient builds the client from the region and endpoint settings and
 // the credential handles, and reads the multipartExpiry setting. The handles
-// are opened only to build the SDK credential and are not retained.
+// are opened only to build the SDK credential and are not retained. The
+// receiver changes only when nothing is refused.
 func (s *S3) configureClient(settings map[string]string, creds common.Credentials) error {
+	if err := common.RejectRetentionFloor(settings); err != nil {
+		return err
+	}
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
 	}
-	s.region = settings["region"]
-	s.multipartExpiry = expiry
 
 	cfg := &aws.Config{
 		Region: aws.String(settings["region"]),
@@ -130,6 +137,8 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 		return err
 	}
 
+	s.region = settings["region"]
+	s.multipartExpiry = expiry
 	s.svc = s3.New(sess)
 	return nil
 }

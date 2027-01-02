@@ -47,6 +47,56 @@ func TestConfigureRejectsCredentialInSettings(t *testing.T) {
 	}
 }
 
+// The backend cannot hold a retention floor, so it does not open with one.
+func TestConfigureRefusesRetentionFloor(t *testing.T) {
+	for value, want := range map[string]error{
+		"30":   common.ErrRetentionFloorNotSupported,
+		"soon": common.ErrInvalidArgument,
+	} {
+		settings := map[string]string{"bucket": "b", "region": "us-east-1", common.SettingRetentionFloorDays: value}
+		if err := New().Configure(settings, noCreds); !errors.Is(err, want) {
+			t.Errorf("Configure with the floor %q: err = %v, want %v", value, err, want)
+		}
+		if _, err := NewManager(settings, noCreds); !errors.Is(err, want) {
+			t.Errorf("NewManager with the floor %q: err = %v, want %v", value, err, want)
+		}
+	}
+}
+
+// A refused configuration leaves the backend on its old bucket and client.
+func TestRefusedConfigureChangesNothing(t *testing.T) {
+	s := New().(*S3)
+	if err := s.Configure(map[string]string{"bucket": "old", "region": "us-east-1", "multipartExpiry": "2h"}, noCreds); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	region, expiry, svc := s.region, s.multipartExpiry, s.svc
+
+	settings := func(extra ...string) map[string]string {
+		out := map[string]string{"bucket": "new", "region": "eu-west-1", "multipartExpiry": "3h"}
+		for i := 0; i < len(extra); i += 2 {
+			out[extra[i]] = extra[i+1]
+		}
+		return out
+	}
+	for name, tt := range map[string]struct {
+		settings map[string]string
+		creds    common.Credentials
+	}{
+		"floor":           {settings: settings(common.SettingRetentionFloorDays, "30")},
+		"malformed floor": {settings: settings(common.SettingRetentionFloorDays, "soon")},
+		"expiry":          {settings: settings("multipartExpiry", "soon")},
+		"no bucket":       {settings: settings("bucket", "")},
+		"half credential": {settings: settings(), creds: common.Credentials{Key: credHandle(t, "AKIAEXAMPLE")}},
+	} {
+		if err := s.Configure(tt.settings, tt.creds); err == nil {
+			t.Errorf("%s: Configure did not refuse", name)
+		}
+		if s.bucket != "old" || s.region != region || s.multipartExpiry != expiry || s.svc != svc {
+			t.Errorf("%s: the refused configuration changed the backend: bucket %q, region %q, expiry %v", name, s.bucket, s.region, s.multipartExpiry)
+		}
+	}
+}
+
 func TestConfigureFailsClosedOnUnusableHandle(t *testing.T) {
 	settings := map[string]string{"bucket": "b", "region": "us-east-1"}
 

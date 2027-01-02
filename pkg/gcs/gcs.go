@@ -134,13 +134,18 @@ func New() common.Storage {
 
 // Configure sets up the backend with the necessary settings. The client uses
 // Google application default credentials, so creds is not read; a credential
-// entry in settings is an error.
+// entry in settings is an error. A refused configuration leaves the backend
+// as it was.
 func (g *GCS) Configure(settings map[string]string, _ common.Credentials) error {
-	g.bucket = settings["bucket"]
-	if g.bucket == "" {
+	bucket := settings["bucket"]
+	if bucket == "" {
 		return common.ErrBucketNotSet
 	}
-	return g.configureClient(settings)
+	if err := g.configureClient(settings); err != nil {
+		return err
+	}
+	g.bucket = bucket
+	return nil
 }
 
 // NewManager returns a GCS that manages buckets of a project and is bound to
@@ -157,30 +162,28 @@ func NewManager(settings map[string]string) (*GCS, error) {
 }
 
 // configureClient reads the settings that do not name a bucket and creates the
-// client.
+// client. The receiver changes only when nothing is refused.
 func (g *GCS) configureClient(settings map[string]string) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
+		return err
+	}
+	if err := common.RejectRetentionFloor(settings); err != nil {
 		return err
 	}
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
 	}
+	// A client that is open is kept, and a test can skip it.
+	if g.client == nil && settings["skip_client"] != "true" {
+		client, err := gcsNewClient(context.Background())
+		if err != nil {
+			return err
+		}
+		g.client = clientWrapper{client}
+	}
 	g.project = settings["project"]
 	g.multipartExpiry = expiry
-	if g.client != nil {
-		return nil
-	}
-	// Allow skipping client creation for testing
-	if settings["skip_client"] == "true" {
-		return nil
-	}
-	ctx := context.Background()
-	client, err := gcsNewClient(ctx)
-	if err != nil {
-		return err
-	}
-	g.client = clientWrapper{client}
 	return nil
 }
 

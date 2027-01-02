@@ -164,6 +164,23 @@ var (
 	// ErrPartMismatch is returned when an ETag or part number given at
 	// completion does not match an uploaded part.
 	ErrPartMismatch = fmt.Errorf("common: part mismatch: %w", ErrInvalidArgument)
+
+	// ErrVersioningNotSupported is returned when a backend does not keep
+	// versions of its objects.
+	ErrVersioningNotSupported = fmt.Errorf("common: versioning not supported: %w", ErrNotSupported)
+
+	// ErrRetentionFloorNotSupported is returned when a retention floor is set
+	// for a backend that cannot hold one.
+	ErrRetentionFloorNotSupported = fmt.Errorf("common: retention floor not supported: %w", ErrNotSupported)
+
+	// ErrRetentionFloor is returned when the retention floor of the store
+	// forbids the call: removing a version the floor still holds, or
+	// suspending versioning.
+	ErrRetentionFloor = errors.New("common: retention floor forbids the operation")
+
+	// ErrVersionNotFound is returned when a key has no version with the given
+	// version ID.
+	ErrVersionNotFound = errors.New("common: version not found")
 )
 
 // ErrorCode is the canonical classification of an error, independent of
@@ -214,12 +231,14 @@ func Classify(err error) ErrorCode {
 		errors.Is(err, ErrPolicyNotFound),
 		errors.Is(err, ErrBucketNotFound),
 		errors.Is(err, ErrUploadNotFound),
+		errors.Is(err, ErrVersionNotFound),
 		// Raw filesystem not-found errors leaked by backends.
 		errors.Is(err, fs.ErrNotExist):
 		return CodeNotFound
 	case errors.Is(err, ErrNotSupported):
 		return CodeUnimplemented
-	case errors.Is(err, ErrBucketNotEmpty):
+	case errors.Is(err, ErrBucketNotEmpty),
+		errors.Is(err, ErrRetentionFloor):
 		return CodeFailedPrecondition
 	case errors.Is(err, ErrAlreadyExists):
 		return CodeAlreadyExists

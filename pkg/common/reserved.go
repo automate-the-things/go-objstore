@@ -37,6 +37,15 @@ const (
 	// ReplicationPolicyFile is the default name of the file that persists
 	// the replication policies.
 	ReplicationPolicyFile = ".replication-policies.json"
+
+	// VersionsDirName is the name of the directory that holds the earlier
+	// versions and the delete markers of a store. It starts with
+	// TempFilePrefix, so no key can name it or a file below it.
+	VersionsDirName = TempFilePrefix + "versions"
+
+	// VersioningStateName is the name of the file that holds the versioning
+	// state of a store. It starts with TempFilePrefix, so no key can name it.
+	VersioningStateName = TempFilePrefix + "objstore-versioning"
 )
 
 // keySegments splits key into its path segments the way a filesystem would
