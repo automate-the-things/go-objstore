@@ -231,7 +231,10 @@ func Classify(err error) ErrorCode {
 		return CodeNotFound
 	case errors.Is(err, ErrNotSupported):
 		return CodeUnimplemented
-	case errors.Is(err, ErrBucketNotEmpty):
+	case errors.Is(err, ErrBucketNotEmpty),
+		// Another client changed the object, or the policies of a bucket,
+		// after the caller read them.
+		errors.Is(err, ErrObjectChanged):
 		return CodeFailedPrecondition
 	case errors.Is(err, ErrAlreadyExists):
 		return CodeAlreadyExists

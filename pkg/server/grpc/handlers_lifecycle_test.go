@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -541,6 +542,29 @@ func TestRemovePolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPolicyWriteConflict: a policy write that lost against another change of the
+// bucket's rules answers FailedPrecondition, and is no internal error.
+func TestPolicyWriteConflict(t *testing.T) {
+	conflict := fmt.Errorf("%w: the bucket was changed after its lifecycle rules were read", common.ErrObjectChanged)
+	storage := newMockLifecycleStorage()
+	storage.addPolicyError, storage.removePolicyError = conflict, conflict
+	server, err := newTestServer(t, storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = server.AddPolicy(t.Context(), &objstorepb.AddPolicyRequest{Policy: &objstorepb.LifecyclePolicy{
+		Id: "p", Prefix: "logs/", RetentionSeconds: 86400, Action: "delete",
+	}})
+	if got := status.Code(err); got != codes.FailedPrecondition {
+		t.Errorf("AddPolicy() = %v, want %v", err, codes.FailedPrecondition)
+	}
+	_, err = server.RemovePolicy(t.Context(), &objstorepb.RemovePolicyRequest{Id: "p"})
+	if got := status.Code(err); got != codes.FailedPrecondition {
+		t.Errorf("RemovePolicy() = %v, want %v", err, codes.FailedPrecondition)
 	}
 }
 
