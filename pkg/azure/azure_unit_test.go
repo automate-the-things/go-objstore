@@ -73,6 +73,10 @@ func (m *memBlob) Delete(_ context.Context) error {
 	return nil
 }
 
+func (m *memBlob) DeleteIfMatch(ctx context.Context, _ string) error {
+	return m.Delete(ctx)
+}
+
 func (m *memBlob) GetProperties(_ context.Context) (*BlobProperties, error) {
 	if m.propErr != nil {
 		return nil, m.propErr

@@ -65,6 +65,9 @@ type BlobAPI interface {
 	UploadFromReader(ctx context.Context, r io.Reader) error
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
+	// DeleteIfMatch deletes the blob only if it still has etag, which is not
+	// empty.
+	DeleteIfMatch(ctx context.Context, etag string) error
 	GetProperties(ctx context.Context) (*BlobProperties, error)
 	SetMetadata(ctx context.Context, metadata map[string]string) error
 	SetHTTPHeaders(ctx context.Context, headers azblob.BlobHTTPHeaders) error
@@ -232,6 +235,12 @@ func (b blobWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 }
 func (b blobWrapper) Delete(ctx context.Context) error {
 	return azureDeleteFn(ctx, b.BlockBlobURL)
+}
+func (b blobWrapper) DeleteIfMatch(ctx context.Context, etag string) error {
+	_, err := b.BlockBlobURL.Delete(ctx, azblob.DeleteSnapshotsOptionNone, azblob.BlobAccessConditions{
+		ModifiedAccessConditions: azblob.ModifiedAccessConditions{IfMatch: azblob.ETag(etag)},
+	})
+	return err
 }
 func (b blobWrapper) GetProperties(ctx context.Context) (*BlobProperties, error) {
 	return azureGetPropertiesFn(ctx, b.BlockBlobURL)
@@ -433,6 +442,38 @@ func (a *Azure) Delete(key string) error {
 	}
 	blob := a.container.NewBlockBlob(key)
 	return blob.Delete(context.Background())
+}
+
+// DeleteIfUnmodified implements common.ConditionalDeleter. It deletes key if its
+// LastModified still equals lastModified and Blob Storage finds the ETag read
+// with that time at the moment of the delete. Blob Storage keeps the time in
+// whole seconds.
+func (a *Azure) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if a.container == nil {
+		return common.ErrNotConfigured
+	}
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
+	blob := a.container.NewBlockBlob(key)
+	props, err := blob.GetProperties(ctx)
+	if err != nil {
+		return mapNotFound(err, key)
+	}
+	if !props.LastModified.Equal(lastModified) {
+		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+	}
+	if props.ETag == "" {
+		// The client sends no condition for an empty ETag.
+		return fmt.Errorf("%w: the service gave no ETag of %s to delete it by", common.ErrNotSupported, key)
+	}
+	err = blob.DeleteIfMatch(ctx, props.ETag)
+	// The code and not the status: a blob under a lease is a 412 as well.
+	var refused azblob.StorageError
+	if errors.As(err, &refused) && refused.ServiceCode() == azblob.ServiceCodeConditionNotMet {
+		return fmt.Errorf("%w: %s: %w", common.ErrObjectChanged, key, err)
+	}
+	return mapNotFound(err, key)
 }
 
 // List returns a list of keys that start with the given prefix.
