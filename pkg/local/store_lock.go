@@ -20,6 +20,7 @@ import (
 	"hash/fnv"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,10 @@ import (
 // The locks of a store, in the order every call takes them. A call may skip
 // one, but never takes one that stands above a lock it holds:
 //
+//  0. the hold of the store (holdStore, lockPolicyChange): shared by a server for
+//     as long as it has the store open, exclusive for one policy change of a
+//     store that does not hold. In one Local, Local.changeMu comes right before
+//     it;
 //  1. the archive lock (lockArchive): one archive at a time;
 //  2. the key's lock (Local.keyMu): the writers of a key in this Local. A key
 //     that hasOtherNames excludes the writers of all keys;
@@ -47,7 +52,7 @@ import (
 //     before that look or after the removal. A change holds it for its save;
 //  6. Local.pruneMu: creating and pruning directories in this Local.
 //
-// 1, 3 and 4 are files in the store's root. Who has the store lock exclusively
+// 0, 1, 3 and 4 are files in the store's root. Who has the store lock exclusively
 // needs no publication lock, since every holder of one has the store lock
 // shared.
 
@@ -62,6 +67,11 @@ const storeTurnName = common.TempFilePrefix + "objstore-turn.lock"
 // archiveLockName is the file in the store's root that is locked by the one
 // archive under way in the store.
 const archiveLockName = common.TempFilePrefix + "objstore-archive.lock"
+
+// storeHoldName is the file in the store's root that a server keeps locked,
+// shared with other servers, for as long as it has the store open. It is empty,
+// and without a lock it means nothing.
+const storeHoldName = common.TempFilePrefix + "objstore-hold"
 
 // publishLocks is the number of publication lock files. A key uses the one its
 // hash selects, so the writers of two keys seldom meet, and then wait for no
@@ -87,18 +97,26 @@ func publishLockOf(key string) string {
 // Tests shorten it.
 var storeLockWait = 10 * time.Second
 
+// storeHoldWait bounds the wait of a policy change for the hold file. It is long
+// enough for the change of another process, which writes the policy file once, so
+// what is still locked then is held by a server. Tests shorten it.
+var storeHoldWait = time.Second
+
 // What a wait for a lock answers when it has lasted storeLockWait.
 var (
 	errStoreLockBusy = fmt.Errorf("%w: the store lock is held by another operation", common.ErrUnavailable)
 	errPublishBusy   = fmt.Errorf("%w: the object's publication lock is held by another operation", common.ErrUnavailable)
 	errArchiveBusy   = fmt.Errorf("%w: another archive of the store is under way", common.ErrUnavailable)
+	errHoldBusy      = fmt.Errorf("%w: another process keeps changing the lifecycle policies of the store", common.ErrUnavailable)
 )
 
-// lockStoreFile takes the store lock, and lockArchiveFile the archive lock.
-// Tests replace them to act as a platform without the lock.
+// lockStoreFile takes the store lock, lockArchiveFile the archive lock and
+// lockHoldFile the lock of the hold file. Tests replace them to act as a platform
+// without the lock.
 var (
 	lockStoreFile   = (*Local).lockStore
 	lockArchiveFile = (*Local).lockArchive
+	lockHoldFile    = lockFileBelow
 )
 
 // lockStore takes the advisory lock that every process sharing the store's
@@ -177,6 +195,84 @@ func (l *Local) lockRootFile(ctx context.Context, name string, exclusive bool, b
 }
 
 // lockFileBelow is lockRootFile with the root and the end of the wait given.
+// holdStore takes the hold of the store below root for a server: the shared lock
+// of the hold file, which lasts until release is called or the process ends.
+// While a server has it, lockPolicyChange refuses the policy changes of every
+// store that does not hold. Servers on one directory do not exclude each other.
+//
+// A policy change of another process may have the file locked. After
+// storeLockWait the error is errHoldBusy. Where the lock cannot be had at all,
+// see lockCannotBeHad, that is logged, and release is nil: the store is open and
+// not held.
+func (l *Local) holdStore(root *os.Root) (release func(), err error) {
+	release, err = lockHoldFile(context.Background(), root, storeHoldName, false, time.Now().Add(storeLockWait), errHoldBusy)
+	if err != nil && lockCannotBeHad(err) {
+		l.logLifecycle(slog.LevelWarn, "lifecycle: the store is not held, so another process that changes its policies is not refused", err)
+		return nil, nil
+	}
+	return release, err
+}
+
+// setHold installs release as the end of the store's hold, nil for none, and
+// ends the hold it replaces.
+func (l *Local) setHold(release func()) {
+	l.holdMu.Lock()
+	old := l.releaseHold
+	l.releaseHold = release
+	l.holdMu.Unlock()
+	if old != nil {
+		old()
+	}
+}
+
+// lockPolicyChange is called before a policy of the store is added or removed,
+// and release after it. A store that holds (holdStore) takes nothing. Any other
+// store takes the hold file exclusively: a server that holds the store then
+// waits with its start until the change is written, and a change is refused
+// while a server has the store open. The error wraps common.ErrUnavailable.
+//
+// The changes of one Local wait for each other first, each with a storeHoldWait
+// of its own, so many at once are not taken for a server.
+//
+// Where the platform has no such lock, and in a directory where there is no hold
+// file and this process cannot make one, the change goes on without it.
+func (l *Local) lockPolicyChange() (release func(), err error) {
+	l.holdMu.Lock()
+	holds := l.releaseHold != nil
+	l.holdMu.Unlock()
+	if holds {
+		return func() {}, nil
+	}
+	root, err := l.fsRoot()
+	if errors.Is(err, common.ErrPathNotSet) {
+		return func() {}, nil // never configured: there is no directory to hold
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	l.changeMu.Lock()
+	busy := fmt.Errorf("%w: a server holds the store %q: make the policy change through the server", common.ErrUnavailable, l.path)
+	unlock, err := lockHoldFile(context.Background(), root, storeHoldName, true, time.Now().Add(storeHoldWait), busy)
+	if err == nil {
+		return func() {
+			unlock()
+			l.changeMu.Unlock()
+		}, nil
+	}
+	l.changeMu.Unlock()
+	if errors.Is(err, common.ErrNotSupported) {
+		return func() {}, nil
+	}
+	if lockCannotBeHad(err) {
+		// Who holds the store has made the file.
+		if _, statErr := root.Lstat(storeHoldName); errors.Is(statErr, fs.ErrNotExist) {
+			return func() {}, nil
+		}
+	}
+	return nil, err
+}
+
 func lockFileBelow(ctx context.Context, root *os.Root, name string, exclusive bool, deadline time.Time, busy error) (release func(), err error) {
 	for {
 		file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
