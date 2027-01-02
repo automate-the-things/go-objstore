@@ -986,8 +986,11 @@ func TestApplyPolicies_ObjectWithoutMetadata(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
-	if w.Code != http.StatusOK {
-		t.Errorf("Status = %v, want %v", w.Code, http.StatusOK)
+	if w.Code != http.StatusNotImplemented {
+		t.Errorf("Status = %v, want %v", w.Code, http.StatusNotImplemented)
+	}
+	if !strings.Contains(w.Body.String(), "left these objects alone: 1") {
+		t.Errorf("body %q does not count the object left alone", w.Body.String())
 	}
 
 	// Object should not be deleted due to missing metadata

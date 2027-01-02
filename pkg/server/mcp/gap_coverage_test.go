@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"encoding/pem"
 	"io"
 	"math/big"
@@ -1347,12 +1348,15 @@ func TestToolExecutor_executeApplyPolicies_NilMetadata(t *testing.T) {
 	storage.AddPolicy(policy)
 
 	executor := createTestToolExecutor(t, storage)
+	// The dispatcher sends the text of this error type to the client.
 	_, err := executor.executeApplyPolicies(context.Background(), map[string]any{})
-	if err != nil {
-		t.Fatalf("executeApplyPolicies: %v", err)
+	var leftOut *policiesLeftOutError
+	if !errors.As(err, &leftOut) || !errors.Is(err, common.ErrNotSupported) ||
+		!strings.Contains(err.Error(), "left these objects alone: 1") {
+		t.Errorf("executeApplyPolicies = %v, want ErrNotSupported with a count of 1", err)
 	}
 
-	// Object should still be present because nil metadata causes a skip.
+	// The object has no time, so it stays.
 	if _, exists := storage.data["bare/file.txt"]; !exists {
 		t.Error("expected object with nil metadata to be skipped (not deleted)")
 	}
