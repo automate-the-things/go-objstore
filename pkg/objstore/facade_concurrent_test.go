@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -201,7 +203,7 @@ func TestConcurrentRoutedOperations(t *testing.T) {
 	defer cancel()
 
 	const workers = 16
-	errCh := make(chan error, workers*16)
+	errCh := make(chan error, workers*32)
 	report := func(n int, op string, err error) {
 		// Every goroutine works on its own keys, so no operation may fail:
 		// a not-found error means a call was routed to the wrong backend.
@@ -210,19 +212,26 @@ func TestConcurrentRoutedOperations(t *testing.T) {
 		}
 	}
 
+	// What PutWithMetadata writes differs from every other write, so the final
+	// check can tell whether it replaced the object of its own backend.
+	metaPayload := func(n int) string { return fmt.Sprintf("with-metadata-%d", n) }
+	metaCustom := func(n int) map[string]string { return map[string]string{"owner": fmt.Sprintf("g%d", n)} }
+
 	var wg sync.WaitGroup
 	for n := 0; n < workers; n++ {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
 			ref, _, onB := keyRef(n, "")
-			keepRef, _, _ := keyRef(n, "-keep")
+			keepRef, keepKey, _ := keyRef(n, "-keep")
+			metaRef, _, _ := keyRef(n, "-meta")
 			payload := []byte(fmt.Sprintf("payload-%d", n))
 
 			report(n, "Put", put(ctx, ref, bytes.NewReader(payload)))
 			report(n, "Put keep", put(ctx, keepRef, bytes.NewReader(payload)))
-			report(n, "PutWithMetadata", PutWithMetadata(ctx, ref, bytes.NewReader(payload),
-				&common.Metadata{ContentType: "text/plain"}))
+			report(n, "Put meta", put(ctx, metaRef, bytes.NewReader(payload)))
+			report(n, "PutWithMetadata", PutWithMetadata(ctx, metaRef, strings.NewReader(metaPayload(n)),
+				&common.Metadata{ContentType: "text/x-meta", Custom: metaCustom(n)}))
 
 			rc, err := get(ctx, ref)
 			report(n, "Get", err)
@@ -244,15 +253,23 @@ func TestConcurrentRoutedOperations(t *testing.T) {
 				errCh <- fmt.Errorf("goroutine %d Exists(%s) = false", n, ref)
 			}
 
-			_, err = List("k")
+			keys, err := List("k")
 			report(n, "List", err)
+			// List reads the default backend, which holds the keys of the even
+			// goroutines only.
+			if err == nil && slices.Contains(keys, keepKey) == onB {
+				errCh <- fmt.Errorf("goroutine %d List() lists %s = %v, want %v", n, keepKey, onB, !onB)
+			}
 
 			backendName := ""
 			if onB {
 				backendName = "b"
 			}
-			_, err = ListWithOptions(ctx, backendName, &common.ListOptions{Prefix: "k"})
+			res, err := ListWithOptions(ctx, backendName, &common.ListOptions{Prefix: "k"})
 			report(n, "ListWithOptions", err)
+			if err == nil && !slices.ContainsFunc(res.Objects, func(o *common.ObjectInfo) bool { return o.Key == keepKey }) {
+				errCh <- fmt.Errorf("goroutine %d ListWithOptions(%q) does not list %s", n, backendName, keepKey)
+			}
 
 			report(n, "DeleteWithContext", DeleteWithContext(ctx, ref))
 		}(n)
@@ -283,10 +300,93 @@ func TestConcurrentRoutedOperations(t *testing.T) {
 		if ok, err := other.Exists(ctx, key); err != nil || ok {
 			t.Errorf("key %s found on the other backend (exists=%v, err=%v)", key, ok, err)
 		}
+
+		_, key, _ = keyRef(n, "-meta")
+		rc, err := want.GetWithContext(ctx, key)
+		if err != nil {
+			t.Errorf("key %s on its backend: %v", key, err)
+		} else {
+			got, err := io.ReadAll(rc)
+			if err := errors.Join(err, rc.Close()); err != nil {
+				t.Errorf("key %s read: %v", key, err)
+			}
+			if string(got) != metaPayload(n) {
+				t.Errorf("key %s on its backend = %q, want %q", key, got, metaPayload(n))
+			}
+		}
+		if md, err := want.GetMetadata(ctx, key); err != nil {
+			t.Errorf("metadata of key %s on its backend: %v", key, err)
+		} else if md.ContentType != "text/x-meta" || !maps.Equal(md.Custom, metaCustom(n)) {
+			t.Errorf("metadata of key %s on its backend = %+v, want text/x-meta and %v", key, md, metaCustom(n))
+		}
+		if ok, err := other.Exists(ctx, key); err != nil || ok {
+			t.Errorf("key %s found on the other backend (exists=%v, err=%v)", key, ok, err)
+		}
+
 		_, deleted, _ := keyRef(n, "")
 		if ok, err := want.Exists(ctx, deleted); err != nil || ok {
 			t.Errorf("key %s not deleted by DeleteWithContext (exists=%v, err=%v)", deleted, ok, err)
 		}
+	}
+}
+
+// writeGate holds writes open until a full round of lookups has run.
+type writeGate struct {
+	expired <-chan struct{} // ends every wait, so a failure cannot hang the test
+	pending sync.WaitGroup  // the gated writes that are not in progress yet
+	open    chan struct{}   // closed when every gated write is in progress
+	looked  chan struct{}   // closed after the first lookup round that began after open
+	once    sync.Once
+}
+
+// newWriteGate returns a gate for the given number of writes. Its waits end
+// when ctx does.
+func newWriteGate(ctx context.Context, writes int) *writeGate {
+	g := &writeGate{expired: ctx.Done(), open: make(chan struct{}), looked: make(chan struct{})}
+	g.pending.Add(writes)
+	go func() {
+		g.pending.Wait()
+		close(g.open)
+	}()
+	return g
+}
+
+// waitOpen blocks until every gated write is in progress or the gate expires.
+func (g *writeGate) waitOpen() {
+	select {
+	case <-g.open:
+	case <-g.expired:
+	}
+}
+
+// roundDone records a lookup round, whether its lookups succeeded or not.
+func (g *writeGate) roundDone() { g.once.Do(func() { close(g.looked) }) }
+
+// put writes data to ref and stays in progress until a lookup round has run. A
+// write that ends before it reads its data does not hold up the others.
+func (g *writeGate) put(ctx context.Context, ref string, data io.Reader) error {
+	r := &gatedReader{gate: g, data: data}
+	defer r.started()
+	return put(ctx, ref, r)
+}
+
+// gatedReader is the data of a gated write. Its first Read marks the write as
+// in progress; every Read waits for a lookup round.
+type gatedReader struct {
+	gate *writeGate
+	data io.Reader
+	once sync.Once
+}
+
+func (r *gatedReader) started() { r.once.Do(r.gate.pending.Done) }
+
+func (r *gatedReader) Read(p []byte) (int, error) {
+	r.started()
+	select {
+	case <-r.gate.looked:
+		return r.data.Read(p)
+	case <-r.gate.expired:
+		return 0, errors.New("no lookup round ran during the write")
 	}
 }
 
@@ -302,11 +402,16 @@ func TestConcurrentBackendLookups(t *testing.T) {
 	errCh := make(chan error, (4*readers+writers)*rounds)
 	var lookups, roundTrips atomic.Int64 // rounds whose checks were all reached
 
+	// The first write of every writer stays in progress until a lookup round
+	// has run from start to end, so lookups and writes do overlap.
+	gate := newWriteGate(ctx, writers)
+
 	var wg sync.WaitGroup
 	for i := 0; i < readers; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			gate.waitOpen()
 			for r := 0; r < rounds && ctx.Err() == nil; r++ {
 				if _, err := Backend("b"); err != nil {
 					errCh <- fmt.Errorf("reader %d Backend: %w", i, err)
@@ -321,6 +426,7 @@ func TestConcurrentBackendLookups(t *testing.T) {
 					errCh <- fmt.Errorf("reader %d IsInitialized() = false", i)
 				}
 				lookups.Add(1)
+				gate.roundDone()
 			}
 		}(i)
 	}
@@ -331,7 +437,11 @@ func TestConcurrentBackendLookups(t *testing.T) {
 			for r := 0; r < rounds && ctx.Err() == nil; r++ {
 				ref, _, _ := keyRef(i, fmt.Sprintf("-r%d", r))
 				want := fmt.Sprintf("v-%d-%d", i, r)
-				if err := put(ctx, ref, strings.NewReader(want)); err != nil {
+				write := put
+				if r == 0 {
+					write = gate.put
+				}
+				if err := write(ctx, ref, strings.NewReader(want)); err != nil {
 					errCh <- fmt.Errorf("writer %d Put: %w", i, err)
 					continue
 				}
