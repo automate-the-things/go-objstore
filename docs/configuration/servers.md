@@ -178,6 +178,16 @@ unavailable. An archive waits as long for the archive lock. On a platform
 without the locks, such as Windows, a pass deletes and archives nothing. See
 [Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory).
 
+A server holds its `local` store while it runs, with a lock on
+`.tmp-objstore-hold` in `path`. No setting turns this off. Until the server
+stops, `objstore policy add` and `objstore policy remove` without `--server` are
+refused on that directory: make the change through a server. Listing the
+policies and a manual pass are not refused. A killed server leaves the file
+without a lock, and there is nothing to clean. When the server cannot take the
+lock, such as on Windows, it logs a warning and starts, and the CLI is not
+refused. See
+[A server holds its store](../lifecycle/README.md#a-server-holds-its-store).
+
 `archive.allow_client_local_destinations` is off by default: gRPC, REST, QUIC,
 MCP and the Unix socket refuse an archive call or lifecycle policy that names a
 `local` (filesystem path) destination, because the client would choose a

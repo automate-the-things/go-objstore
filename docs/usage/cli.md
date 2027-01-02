@@ -119,7 +119,7 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` without a server fails if the backend has a policy.
 
-While a server runs on the same directory, change the policies with `--server`. A change made in local mode is not refused yet; it takes effect in a server that keeps its policies in the file.
+While a server runs on the same directory, change the policies with `--server`. In local mode `policy add` and `policy remove` are refused then: they change nothing and fail with `a server holds the store "<path>": make the policy change through the server`. `policy list` and `policy apply` are not refused. The CLI does not see a server on Windows, and in a few other cases: see [A server holds its store](../lifecycle/README.md#a-server-holds-its-store).
 
 Without a server, `policy add` with the action `archive` needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The destination is always AWS Glacier. The policy file of the `local` backend does not keep the destination, so `policy apply` without a server archives nothing for such a policy: its objects stay, and the command applies the other policies and then fails with an error that names it.
 
