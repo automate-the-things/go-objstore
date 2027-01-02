@@ -55,7 +55,7 @@ func TestAzure_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/logs/")}},
 		{name: "whole container", after: week, listed: true, enforceable: true, retention: 7 * 24 * time.Hour,
 			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/")}},
-		{name: "part of a day", listed: true, enforceable: true, retention: 36 * time.Hour,
+		{name: "part of a day", listed: true, retention: 36 * time.Hour,
 			after:   armstorage.DateAfterModification{DaysAfterModificationGreaterThan: days(1.5)},
 			filters: &armstorage.ManagementPolicyFilter{BlobTypes: block, PrefixMatch: list("box/")}},
 		{name: "one day", listed: true, enforceable: true, retention: 24 * time.Hour,

@@ -54,6 +54,9 @@ type gcsObject interface {
 	NewWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
+	// DeleteIfUnchanged deletes the object only if it still has both numbers,
+	// which are above zero.
+	DeleteIfUnchanged(ctx context.Context, generation, metageneration int64) error
 	Attrs(ctx context.Context) (*storage.ObjectAttrs, error)
 	Update(ctx context.Context, uattrs storage.ObjectAttrsToUpdate) (*storage.ObjectAttrs, error)
 }
@@ -128,6 +131,9 @@ func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
 }
 func (o objectWrapper) Delete(ctx context.Context) error { return gcsDeleteFn(o.ObjectHandle, ctx) }
+func (o objectWrapper) DeleteIfUnchanged(ctx context.Context, generation, metageneration int64) error {
+	return gcsDeleteFn(o.If(storage.Conditions{GenerationMatch: generation, MetagenerationMatch: metageneration}), ctx)
+}
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	return gcsAttrsFn(o.ObjectHandle, ctx)
 }
@@ -241,6 +247,39 @@ func (g *GCS) Delete(key string) error {
 	return g.client.Bucket(g.bucket).Object(key).Delete(context.Background())
 }
 
+// DeleteIfUnmodified implements common.ConditionalDeleter. It deletes key if its
+// LastModified still equals lastModified and Cloud Storage finds the generation
+// and the metageneration read with that time at the moment of the delete.
+func (g *GCS) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
+	obj := g.client.Bucket(g.bucket).Object(key)
+	attrs, err := obj.Attrs(ctx)
+	if err != nil {
+		return objectError(err, key)
+	}
+	if !attrs.Updated.Equal(lastModified) {
+		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+	}
+	if attrs.Generation <= 0 || attrs.Metageneration <= 0 {
+		// The client sends no condition for a number that is zero.
+		return fmt.Errorf("%w: the service gave no revision of %s to delete it by", common.ErrNotSupported, key)
+	}
+	err = obj.DeleteIfUnchanged(ctx, attrs.Generation, attrs.Metageneration)
+	if preconditionFailed(err) {
+		return fmt.Errorf("%w: %s: %w", common.ErrObjectChanged, key, err)
+	}
+	return objectError(err, key)
+}
+
+// preconditionFailed reports whether err is the answer of Cloud Storage to a
+// call whose condition does not hold.
+func preconditionFailed(err error) bool {
+	var refused *googleapi.Error
+	return errors.As(err, &refused) && refused.Code == http.StatusPreconditionFailed
+}
+
 // List returns a list of keys that start with the given prefix.
 func (g *GCS) List(prefix string) ([]string, error) {
 	// Pre-allocate with reasonable capacity to reduce allocations
@@ -310,11 +349,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
-	}
+	// The provider counts whole days. Rounded up, the rule never acts earlier
+	// than the policy asks.
+	days := int64((policy.Retention-1)/(24*time.Hour)) + 1
 
 	// Copy existing lifecycle rules, removing any with the same ID
 	var rules []storage.LifecycleRule
@@ -378,8 +415,7 @@ func replaceRules(ctx context.Context, bucket gcsBucket, attrs *storage.BucketAt
 			Rules: rules,
 		},
 	})
-	var refused *googleapi.Error
-	if errors.As(err, &refused) && refused.Code == http.StatusPreconditionFailed {
+	if preconditionFailed(err) {
 		return fmt.Errorf("%w: the bucket was changed after its lifecycle rules were read, so they stay as they are: %w",
 			common.ErrObjectChanged, err)
 	}

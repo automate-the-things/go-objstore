@@ -88,6 +88,10 @@ func (m *mockBlob) Delete(ctx context.Context) error {
 	return nil
 }
 
+func (m *mockBlob) DeleteIfMatch(ctx context.Context, _ string) error {
+	return m.Delete(ctx)
+}
+
 func (m *mockBlob) GetProperties(ctx context.Context) (*BlobProperties, error) {
 	if m.getPropertiesFn != nil {
 		return m.getPropertiesFn(ctx)

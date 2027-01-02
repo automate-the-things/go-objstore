@@ -16,6 +16,7 @@ package objstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -52,8 +53,8 @@ func (a agelessStore) ArchiveIfUnmodified(_ context.Context, key string, _ time.
 }
 
 // TestApplyPolicies_SkipsObjectWithoutAge: an object listed without a
-// modification time has no known age, so no policy acts on it, and one warning
-// names it (#224).
+// modification time has no known age, so no policy acts on it. One warning names
+// it, and the error of the pass counts it once (#224).
 func TestApplyPolicies_SkipsObjectWithoutAge(t *testing.T) {
 	logcapture.Default(t) // restores the loggers when the test ends
 	var logs bytes.Buffer
@@ -81,8 +82,8 @@ func TestApplyPolicies_SkipsObjectWithoutAge(t *testing.T) {
 	result, err := ApplyPolicies(context.Background(), "", func(key, action string, err error) {
 		t.Errorf("%s %s: %v", action, key, err)
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, common.ErrNotSupported) || !strings.HasSuffix(err.Error(), ": 1") {
+		t.Fatalf("error = %v, want common.ErrNotSupported and a count of 1 object", err)
 	}
 	if result.ObjectsProcessed != 0 || len(archiver.keys) != 0 {
 		t.Errorf("ObjectsProcessed = %d, archived %v, want nothing", result.ObjectsProcessed, archiver.keys)
