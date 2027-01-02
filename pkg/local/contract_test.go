@@ -90,6 +90,9 @@ func TestEncryptedStorageContract(t *testing.T) {
 		return s
 	}, storagetest.WithStoredSize(func(plaintext int64) int64 {
 		return plaintext + int64(len(atRestHeader))
+	}), storagetest.WithStoreFields(map[string]string{
+		"at_rest_encryption_algorithm": "header",
+		"at_rest_encryption_key_id":    "test",
 	}))
 }
 

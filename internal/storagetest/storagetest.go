@@ -45,7 +45,26 @@ type StoreFactory func(t *testing.T) common.Storage
 // expectations is what Run expects of the stores of a factory beyond the
 // common contract.
 type expectations struct {
-	storedSize func(plaintext int64) int64
+	storedSize  func(plaintext int64) int64
+	storeFields map[string]string
+}
+
+// custom checks the custom metadata of an object: the pairs of the caller are
+// exactly caller, and the store's own pairs are all there.
+func (e expectations) custom(t *testing.T, got, caller map[string]string, what string) {
+	t.Helper()
+	own, rest := map[string]string{}, map[string]string{}
+	for k, v := range got {
+		if _, ok := e.storeFields[k]; ok {
+			own[k] = v
+		} else {
+			rest[k] = v
+		}
+	}
+	equal(t, rest, caller, what)
+	if len(e.storeFields) > 0 {
+		equal(t, own, e.storeFields, what+", fields of the store")
+	}
 }
 
 // Option states an expectation of the stores a StoreFactory returns.
@@ -56,6 +75,14 @@ type Option func(*expectations)
 // encrypts at rest reports the length of what it stored.
 func WithStoredSize(size func(plaintext int64) int64) Option {
 	return func(e *expectations) { e.storedSize = size }
+}
+
+// WithStoreFields sets the custom metadata pairs the stores add to every
+// object themselves, for example to record the key an object is encrypted with.
+// The suite expects them beside the pairs of the caller, also after an update
+// that does not name them. Without it a store adds none.
+func WithStoreFields(fields map[string]string) Option {
+	return func(e *expectations) { e.storeFields = fields }
 }
 
 // noErr fails the test when err is not nil.
@@ -320,7 +347,7 @@ func Run(t *testing.T, newStorage StoreFactory, opts ...Option) {
 		got, err := s.GetMetadata(ctx, "m")
 		noErr(t, err, "GetMetadata")
 		equal(t, got.ContentType, "application/json", "ContentType")
-		equal(t, got.Custom, map[string]string{"owner": "alice"}, "Custom")
+		want.custom(t, got.Custom, map[string]string{"owner": "alice"}, "Custom")
 		equal(t, got.Size, want.storedSize(int64(len(`{"a":1}`))), "Size")
 	})
 
@@ -333,12 +360,12 @@ func Run(t *testing.T, newStorage StoreFactory, opts ...Option) {
 		noErr(t, s.UpdateMetadata(ctx, "u", old), "UpdateMetadata old")
 		got, err := s.GetMetadata(ctx, "u")
 		noErr(t, err, "GetMetadata old")
-		equal(t, got.Custom, map[string]string{"old": "1"}, "Custom before update")
+		want.custom(t, got.Custom, map[string]string{"old": "1"}, "Custom before update")
 		upd := &common.Metadata{ContentType: "text/plain", Custom: map[string]string{"new": "2"}}
 		noErr(t, s.UpdateMetadata(ctx, "u", upd), "UpdateMetadata new")
 		got, err = s.GetMetadata(ctx, "u")
 		noErr(t, err, "GetMetadata new")
-		equal(t, got.Custom, map[string]string{"new": "2"}, "Custom after update")
+		want.custom(t, got.Custom, map[string]string{"new": "2"}, "Custom after update")
 		r, err := s.Get("u")
 		equal(t, read(t, r, err), "body", "content after update")
 	})
