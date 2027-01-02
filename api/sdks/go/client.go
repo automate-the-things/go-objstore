@@ -12,6 +12,9 @@ import (
 	"io"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 )
 
@@ -336,15 +339,18 @@ func lifecyclePolicyToProto(p *LifecyclePolicy) *objstorepb.LifecyclePolicy {
 	if p == nil {
 		return nil
 	}
-	return &objstorepb.LifecyclePolicy{
+	policy := &objstorepb.LifecyclePolicy{
 		Id:                  p.ID,
 		Prefix:              p.Prefix,
 		RetentionSeconds:    p.RetentionSeconds,
 		Action:              p.Action,
 		DestinationType:     p.DestinationType,
 		DestinationSettings: p.DestinationSettings,
-		ProviderOnly:        p.ProviderOnly,
 	}
+	if field := providerOnlyField(policy); field != nil && p.ProviderOnly {
+		policy.ProtoReflect().Set(field, protoreflect.ValueOfBool(true))
+	}
+	return policy
 }
 
 func lifecyclePolicyFromProto(p *objstorepb.LifecyclePolicy) *LifecyclePolicy {
@@ -358,8 +364,21 @@ func lifecyclePolicyFromProto(p *objstorepb.LifecyclePolicy) *LifecyclePolicy {
 		Action:              p.Action,
 		DestinationType:     p.DestinationType,
 		DestinationSettings: p.DestinationSettings,
-		ProviderOnly:        p.ProviderOnly,
+		ProviderOnly:        providerOnly(p),
 	}
+}
+
+// providerOnlyField returns the field of a policy message that marks it as
+// provider-only. It is nil when the go-objstore module this SDK is built with
+// has no such field, so the SDK looks the field up by its name.
+func providerOnlyField(policy proto.Message) protoreflect.FieldDescriptor {
+	return policy.ProtoReflect().Descriptor().Fields().ByName("provider_only")
+}
+
+// providerOnly reports whether a policy message is marked as provider-only.
+func providerOnly(policy proto.Message) bool {
+	field := providerOnlyField(policy)
+	return field != nil && policy.ProtoReflect().Get(field).Bool()
 }
 
 func encryptionConfigToProto(e *EncryptionConfig) *objstorepb.EncryptionConfig {

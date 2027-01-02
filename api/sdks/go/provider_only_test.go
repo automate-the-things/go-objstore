@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 )
@@ -41,7 +42,7 @@ func TestPolicyRoundTrip_ProviderOnly(t *testing.T) {
 			c, mc := newGRPCMock()
 			mc.On("GetPolicies", mock.Anything, mock.Anything).Return(&objstorepb.GetPoliciesResponse{
 				Success: true, Policies: []*objstorepb.LifecyclePolicy{
-					{Id: "tagged", Prefix: "logs/", RetentionSeconds: 3600, Action: "delete", ProviderOnly: true},
+					lifecyclePolicyToProto(&LifecyclePolicy{ID: "tagged", Prefix: "logs/", RetentionSeconds: 3600, Action: "delete", ProviderOnly: true}),
 					{Id: "plain", Prefix: "tmp/", RetentionSeconds: 3600, Action: "delete"},
 				},
 			}, nil)
@@ -85,7 +86,22 @@ func TestPolicyRoundTrip_ProviderOnly(t *testing.T) {
 	}
 }
 
-// TestLifecyclePolicyToProto_ProviderOnly: the mark is part of the message.
+// TestLifecyclePolicyToProto_ProviderOnly: the mark is part of the message, and
+// a plain policy has none.
 func TestLifecyclePolicyToProto_ProviderOnly(t *testing.T) {
-	assert.True(t, lifecyclePolicyToProto(&LifecyclePolicy{ID: "p", ProviderOnly: true}).ProviderOnly)
+	for _, mark := range []bool{true, false} {
+		data, err := protojson.Marshal(lifecyclePolicyToProto(&LifecyclePolicy{ID: "p", ProviderOnly: mark}))
+		require.NoError(t, err)
+		if mark {
+			assert.JSONEq(t, `{"id":"p","providerOnly":true}`, string(data))
+		} else {
+			assert.JSONEq(t, `{"id":"p"}`, string(data))
+		}
+	}
+}
+
+// TestProviderOnly_MessageWithoutTheField: a message of a go-objstore module
+// that does not know the mark has none.
+func TestProviderOnly_MessageWithoutTheField(t *testing.T) {
+	assert.False(t, providerOnly(&objstorepb.Metadata{}))
 }
