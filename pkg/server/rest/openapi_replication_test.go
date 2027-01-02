@@ -22,6 +22,7 @@ import (
 	"log"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,15 +39,20 @@ import (
 	"github.com/gin-gonic/gin/binding"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/cli"
+	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
+	grpcserver "github.com/jeremyhahn/go-objstore/pkg/server/grpc"
+	"github.com/jeremyhahn/go-objstore/pkg/server/quic"
 	"github.com/jeremyhahn/go-objstore/pkg/server/unix"
 )
 
@@ -655,6 +661,105 @@ func TestRetentionDays_GuidesNameTheRange(t *testing.T) {
 	}
 	assert.Equal(t, time.Duration(last)*day, stored(last))
 	assert.Negative(t, stored(last+1))
+}
+
+// TestRetentionDays_AboveTheRange adds policies with more days than the
+// retention can hold, in local mode and over each transport of the CLI, and
+// compares what the store then has with the table of the CLI page.
+func TestRetentionDays_AboveTheRange(t *testing.T) {
+	raw, err := os.ReadFile("../../../docs/cli/cli.md")
+	require.NoError(t, err)
+	page := string(raw)
+	assert.Contains(t, page, "| `policy add` | 106752 days | 213504 days |")
+	assert.Contains(t, page, "The CLI has no setting for the path of a Unix socket")
+	_, err = client.NewClient(&client.Config{ServerURL: "127.0.0.1:1", Protocol: "unix"})
+	require.ErrorIs(t, err, client.ErrUnixSocketRequired)
+
+	local := "| Local mode, `grpc` | accepted, stored as a negative retention | accepted, stored as 25 minutes |"
+	for name, tt := range map[string]struct {
+		row              string
+		negative, refuse bool
+		short            time.Duration
+	}{
+		"local": {row: local, negative: true, short: 25 * time.Minute},
+		"grpc":  {row: local, negative: true, short: 25 * time.Minute},
+		"quic":  {row: "| `quic` | refused with `400` | accepted, stored as 25 minutes |", refuse: true, short: 25 * time.Minute},
+		"rest":  {row: "| `rest` | accepted, stored as 0 | accepted, stored as 0 |"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, page, tt.row)
+			storage := memory.New()
+			ctx := &cli.CommandContext{Storage: storage}
+			if name != "local" {
+				ctx = &cli.CommandContext{Client: policyClient(t, name, storage)}
+			}
+			retention := func(id string) time.Duration {
+				policies, err := storage.GetPolicies()
+				require.NoError(t, err)
+				for _, policy := range policies {
+					if policy.ID == id {
+						return policy.Retention
+					}
+				}
+				require.Fail(t, "the store has no policy "+id)
+				return 0
+			}
+
+			err := ctx.AddPolicyCommand("negative", "logs/", "106752", "delete")
+			if tt.refuse {
+				require.ErrorContains(t, err, "400")
+				policies, err := storage.GetPolicies()
+				require.NoError(t, err)
+				assert.Empty(t, policies)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.negative, retention("negative") < 0)
+				if !tt.negative {
+					assert.Zero(t, retention("negative"))
+				}
+			}
+
+			require.NoError(t, ctx.AddPolicyCommand("short", "logs/", "213504", "delete"))
+			assert.Equal(t, tt.short, retention("short").Truncate(time.Minute))
+		})
+	}
+}
+
+// policyClient starts a server for the storage and returns a CLI client of the
+// protocol that is connected to it.
+func policyClient(t *testing.T, protocol string, storage common.Storage) client.Client {
+	t.Helper()
+	router, _ := setupTestRouter(t, storage)
+	config := &client.Config{Protocol: protocol}
+	switch protocol {
+	case "rest":
+		server := httptest.NewServer(router)
+		t.Cleanup(server.Close)
+		config.ServerURL = server.URL
+	case "grpc":
+		handler, err := grpcserver.NewServer()
+		require.NoError(t, err)
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		server := grpc.NewServer()
+		objstorepb.RegisterObjectStoreServer(server, handler)
+		go func() { _ = server.Serve(listener) }()
+		t.Cleanup(server.Stop)
+		config.ServerURL = listener.Addr().String()
+	case "quic":
+		cert, err := quic.GenerateSelfSignedCert()
+		require.NoError(t, err)
+		server, err := quic.New(quic.DefaultOptions().WithAddr("127.0.0.1:0").WithTLSConfig(cert).WithLogger(adapters.NewNoOpLogger()))
+		require.NoError(t, err)
+		require.NoError(t, server.Start())
+		t.Cleanup(func() { _ = server.Stop(context.Background()) })
+		config.ServerURL = "https://" + server.Addr().String()
+		config.InsecureSkipVerify = true
+	}
+	remote, err := client.NewClient(config)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = remote.Close() })
+	return remote
 }
 
 // addPolicyOverREST adds a lifecycle policy with the given retention, or without

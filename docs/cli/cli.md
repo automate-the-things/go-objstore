@@ -178,7 +178,15 @@ A local `archive` policy needs a binary built with the `glacier` tag and `archiv
 
 The table holds for the `local` and `memory` backends. There, an accepted retention of 0 or less makes the next `policy apply` act on objects under the prefix however new they are, and an accepted policy with an unknown action does nothing. The `s3`, `gcs` and `azure` backends refuse an unknown action themselves and raise a retention below one day to one day.
 
-A number above 106751 does not fit into the retention, which counts nanoseconds in 64 bits. The CLI then stores a different retention without an error: 106752 days become a negative one, and the next `policy apply` acts on objects under the prefix however new they are, as with 0.
+A number above 106751 does not fit into the retention, which counts nanoseconds in 64 bits. The CLI computes a different retention without an error. The numbers from 106752 through 213503 give a negative one, and a larger number can also give a positive one that is much too short. What the store then has depends on the transport, as in the table above:
+
+| `policy add` | 106752 days | 213504 days |
+|---|---|---|
+| Local mode, `grpc` | accepted, stored as a negative retention | accepted, stored as 25 minutes |
+| `quic` | refused with `400` | accepted, stored as 25 minutes |
+| `rest` | accepted, stored as 0 | accepted, stored as 0 |
+
+This table too holds for `local` and `memory`. There, the next `policy apply` acts on objects under the prefix that are older than the stored retention, and with a retention of 0 or less on objects however new they are. The `s3`, `gcs` and `azure` backends make one day of each of these retentions. The CLI has no setting for the path of a Unix socket, so it cannot add a policy over one.
 
 Text after the number is ignored, so `1.9` and `1w` both mean one day.
 
