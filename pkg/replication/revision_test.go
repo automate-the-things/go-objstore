@@ -116,6 +116,55 @@ func TestSyncAll_UnchangedReplicaIsNotRewritten(t *testing.T) {
 	}
 }
 
+// TestSyncAll_ReplicaWithoutRevisionOfAnotherProvider: between two providers a
+// full pass copies an object again when the replica does not tell the revision
+// of its source, also when the sizes are the same and the replica is newer. The
+// copy tells it, unless the metadata has no place for it.
+func TestSyncAll_ReplicaWithoutRevisionOfAnotherProvider(t *testing.T) {
+	at := time.Date(2026, 12, 23, 10, 0, 7, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		source common.Metadata
+		synced []int // of each pass
+	}{
+		"revision":     {common.Metadata{ETag: "a", LastModified: at}, []int{1, 0}},
+		"only a time":  {common.Metadata{LastModified: at}, []int{1, 0}},
+		"no room":      {common.Metadata{ETag: "a", LastModified: at, Custom: map[string]string{"x": strings.Repeat("v", maxMarkedBytes)}}, []int{1, 1}},
+		"user's entry": {common.Metadata{ETag: "a", LastModified: at, Custom: map[string]string{sourceRevisionKey: "r42"}}, []int{1, 1}},
+	} {
+		for way, sync := range fullSyncs(t) {
+			t.Run(name+" "+way, func(t *testing.T) {
+				source := newExtendedMockStorage()
+				require.NoError(t, source.PutWithMetadata(t.Context(), "a", strings.NewReader("new"), &tc.source))
+				object := tc.source
+				object.Size = 3
+				source.objects["a"] = &object
+				dest := &ownETagStore{newExtendedMockStorage(), 0}
+				require.NoError(t, dest.PutWithMetadata(t.Context(), "a", strings.NewReader("old"), &common.Metadata{}))
+				require.NoError(t, dest.PutWithMetadata(t.Context(), "extra", strings.NewReader("x"), &common.Metadata{}))
+
+				for pass, synced := range tc.synced {
+					result, err := sync(syncerBetween(source, dest, "azure", "local"))
+					require.NoError(t, err)
+					assert.Equal(t, synced, result.Synced, "pass %d", pass)
+				}
+				assert.Equal(t, "new", string(dest.data["a"]))
+				assert.Equal(t, "x", string(dest.data["extra"]), "the pass deletes nothing")
+				for name, value := range tc.source.Custom {
+					assert.Equal(t, value, dest.objects["a"].Custom[name])
+				}
+			})
+		}
+	}
+}
+
+// TestChanged_NothingToldByTheSource: when the source tells neither an ETag nor
+// a time, the sizes decide between two providers.
+func TestChanged_NothingToldByTheSource(t *testing.T) {
+	detector := &ChangeDetector{otherProvider: true}
+	assert.False(t, detector.changed(&common.Metadata{Size: 3}, &common.Metadata{Size: 3, ETag: "b"}))
+	assert.True(t, detector.changed(&common.Metadata{Size: 3}, &common.Metadata{Size: 4, ETag: "b"}))
+}
+
 // TestWithSourceRevision: the copy gets the revision of its source and keeps the
 // other metadata. It gets none that the source has of its own source, and none
 // when the source tells no revision or its metadata leaves no room.
@@ -136,6 +185,11 @@ func TestWithSourceRevision(t *testing.T) {
 		"other entries":  {common.Metadata{ETag: "a", Custom: map[string]string{"team": "x"}}, map[string]string{"team": "x", sourceRevisionKey: ";a"}},
 		"of a replica":   {common.Metadata{ETag: "a", Custom: map[string]string{"Replication_Source_Revision": ";b"}}, map[string]string{sourceRevisionKey: ";a"}},
 		"no revision":    {common.Metadata{Custom: map[string]string{sourceRevisionKey: ";b"}}, map[string]string{}},
+		"user's entry":   {common.Metadata{ETag: "a", Custom: map[string]string{sourceRevisionKey: "r42"}}, map[string]string{sourceRevisionKey: "r42"}},
+		"user's case":    {common.Metadata{ETag: "a", Custom: map[string]string{"Replication_Source_Revision": "main;r 42"}}, map[string]string{"Replication_Source_Revision": "main;r 42"}},
+		"user's empty":   {common.Metadata{ETag: "a", Custom: map[string]string{sourceRevisionKey: ";"}}, map[string]string{sourceRevisionKey: ";"}},
+		"user's time":    {common.Metadata{ETag: "a", Custom: map[string]string{sourceRevisionKey: "2026-12-23T10:00:07.50Z;b"}}, map[string]string{sourceRevisionKey: "2026-12-23T10:00:07.50Z;b"}},
+		"both":           {common.Metadata{ETag: "a", Custom: map[string]string{sourceRevisionKey: revision, "REPLICATION_SOURCE_REVISION": "x"}}, map[string]string{"REPLICATION_SOURCE_REVISION": "x"}},
 		"large metadata": {common.Metadata{ETag: "a", Custom: map[string]string{"x": strings.Repeat("v", maxMarkedBytes)}}, map[string]string{"x": strings.Repeat("v", maxMarkedBytes)}},
 		"many entries":   {common.Metadata{ETag: "a", Custom: many}, many},
 	} {
@@ -172,6 +226,7 @@ func TestCopiedRevision(t *testing.T) {
 		"nothing in common":   {&common.Metadata{LastModified: at(0)}, replica(&common.Metadata{ETag: "a"}), false, false},
 		"no revision":         {plain, &common.Metadata{ETag: "a"}, false, false},
 		"not a revision":      {plain, &common.Metadata{Custom: map[string]string{sourceRevisionKey: "a"}}, false, false},
+		"user's entry":        {plain, &common.Metadata{Custom: map[string]string{sourceRevisionKey: "main;a"}}, false, false},
 		"no replica":          {plain, nil, false, false},
 		"no source metadata":  {nil, replica(plain), false, false},
 	} {

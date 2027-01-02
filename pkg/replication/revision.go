@@ -47,11 +47,23 @@ func revisionTag(etag string) string {
 // withSourceRevision returns the metadata to write with a copy of an object
 // that had the metadata src before its data was read. It does not change src.
 // A source that is itself a replica has an entry about its own source, which
-// does not go to the copy.
+// does not go to the copy. An entry of that name that does not hold a revision
+// is the user's own: the copy keeps it and gets no revision.
 func withSourceRevision(src *common.Metadata) *common.Metadata {
 	copied := *src
 	copied.Custom = maps.Clone(src.Custom)
-	maps.DeleteFunc(copied.Custom, func(name, _ string) bool { return strings.EqualFold(name, sourceRevisionKey) })
+	users := false
+	maps.DeleteFunc(copied.Custom, func(name, value string) bool {
+		if !strings.EqualFold(name, sourceRevisionKey) {
+			return false
+		}
+		_, _, revision := parseRevision(value)
+		users = users || !revision
+		return revision
+	})
+	if users {
+		return &copied
+	}
 
 	tag := revisionTag(src.ETag)
 	if tag == "" && src.LastModified.IsZero() {
@@ -76,6 +88,26 @@ func withSourceRevision(src *common.Metadata) *common.Metadata {
 	return &copied
 }
 
+// parseRevision returns the time and the ETag in value, each as
+// withSourceRevision writes it or empty. ok is false when value is not in the
+// form that withSourceRevision writes.
+func parseRevision(value string) (stamp, tag string, ok bool) {
+	stamp, tag, ok = strings.Cut(value, ";")
+	if !ok || stamp == "" && tag == "" {
+		return "", "", false
+	}
+	if stamp != "" {
+		modified, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || modified.UTC().Format(time.RFC3339Nano) != stamp {
+			return "", "", false
+		}
+	}
+	if etag, err := url.QueryUnescape(tag); err != nil || url.QueryEscape(etag) != tag {
+		return "", "", false
+	}
+	return stamp, tag, true
+}
+
 // copiedRevision compares the source with the revision that its replica was
 // copied from. known is false when the replica does not tell that revision, or
 // tells nothing that the source tells too.
@@ -83,7 +115,7 @@ func copiedRevision(src, dest *common.Metadata) (same, known bool) {
 	if src == nil || dest == nil {
 		return false, false
 	}
-	stamp, tag, ok := strings.Cut(dest.Custom[sourceRevisionKey], ";")
+	stamp, tag, ok := parseRevision(dest.Custom[sourceRevisionKey])
 	if !ok {
 		return false, false
 	}
