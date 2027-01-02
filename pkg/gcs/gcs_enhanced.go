@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -75,18 +76,24 @@ func (g *GCS) GetMetadata(ctx context.Context, key string) (*common.Metadata, er
 	if err != nil {
 		return nil, objectError(err, key)
 	}
+	return objectMetadata(attrs), nil
+}
+
+// objectMetadata returns the metadata of an object from its attributes. The
+// ETag and the update time are of the object's revision: an upload changes them,
+// and so does a metadata change.
+func objectMetadata(attrs *storage.ObjectAttrs) *common.Metadata {
 	meta := &common.Metadata{
 		Size:            attrs.Size,
 		ContentType:     attrs.ContentType,
 		ContentEncoding: attrs.ContentEncoding,
+		ETag:            attrs.Etag,
+		LastModified:    attrs.Updated,
 	}
 	if len(attrs.Metadata) > 0 {
-		meta.Custom = make(map[string]string, len(attrs.Metadata))
-		for k, v := range attrs.Metadata {
-			meta.Custom[k] = v
-		}
+		meta.Custom = maps.Clone(attrs.Metadata)
 	}
-	return meta, nil
+	return meta
 }
 
 // UpdateMetadata updates the metadata for an existing object.
@@ -170,8 +177,8 @@ func (g *GCS) ListWithContext(ctx context.Context, prefix string) ([]string, err
 	return keys, nil
 }
 
-// ListWithOptions returns a paginated list of objects with full metadata.
-// Note: This is a simplified implementation using the existing List method.
+// ListWithOptions returns a paginated list of objects. Each has the metadata
+// that GetMetadata returns for it.
 func (g *GCS) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	if opts == nil {
 		opts = &common.ListOptions{}
@@ -239,7 +246,7 @@ func (g *GCS) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*c
 
 		objInfo := &common.ObjectInfo{
 			Key:      attrs.Name,
-			Metadata: nil, // Metadata retrieval not fully implemented
+			Metadata: objectMetadata(attrs),
 		}
 		result.Objects = append(result.Objects, objInfo)
 
