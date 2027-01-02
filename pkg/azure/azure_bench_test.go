@@ -45,6 +45,10 @@ func (m *mockBlobAPI) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(m.data)), nil
 }
 
+func (m *mockBlobAPI) NewRangeReader(ctx context.Context, offset, count int64, ifMatch string) (io.ReadCloser, error) {
+	return io.NopCloser(io.NewSectionReader(bytes.NewReader(m.data), offset, count)), nil
+}
+
 func (m *mockBlobAPI) Delete(ctx context.Context) error {
 	m.data = nil
 	return nil
