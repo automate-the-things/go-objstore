@@ -170,6 +170,10 @@ func (h policyHolder) equalPolicy(ctx context.Context, policy *common.LifecycleP
 // A pass over a wrapper that hides the revisions names a policy without one. It
 // stands for the equal policy held now. A store no policy was ever added to had
 // none to withdraw: the policy is one the wrapper keeps itself.
+//
+// The wrapper is asked for its policies again first, so one it withdrew since
+// the pass began removes nothing. It may change them between that and the
+// removal, since nothing here can keep a policy of its own as it is.
 func (m *Memory) whileAuthorized(ctx context.Context, remove func() error) error {
 	policy := lifecycle.AuthorizedBy(ctx)
 	if policy == nil {
@@ -178,6 +182,9 @@ func (m *Memory) whileAuthorized(ctx context.Context, remove func() error) error
 	manager, ok := m.lifecycleManager.(*LifecycleManager)
 	if !ok {
 		return lifecycle.ErrPolicyChanged
+	}
+	if err := lifecycle.StillGiven(ctx, m); err != nil {
+		return err
 	}
 	holder := policyHolder{manager}
 	want := *policy

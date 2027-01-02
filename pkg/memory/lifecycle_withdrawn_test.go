@@ -202,6 +202,73 @@ func TestMemory_PassByPoliciesOfWrapper(t *testing.T) {
 	}
 }
 
+// givingStore is a wrapper that decides itself which policies it gives. It
+// forwards to a hookedStore.
+type givingStore struct {
+	hidingStore
+	policies []common.LifecyclePolicy
+	err      error
+}
+
+func (g *givingStore) GetPolicies() ([]common.LifecyclePolicy, error) { return g.policies, g.err }
+
+// givingMemory is a givingStore that tells the revisions of the store too.
+type givingMemory struct {
+	*Memory
+	given *givingStore
+}
+
+func (g *givingMemory) GetPolicies() ([]common.LifecyclePolicy, error) { return g.given.GetPolicies() }
+
+func (g *givingMemory) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	return g.given.DeleteIfUnmodified(ctx, key, lastModified)
+}
+
+// TestMemory_WrapperWithdrawsItsPolicy: a policy the wrapper no longer gives
+// deletes nothing, also when that changes between the look at the policy and the
+// delete, and whether the store in it holds an equal policy, never had one or
+// tells its revisions. A wrapper that does not answer then ends the pass.
+func TestMemory_WrapperWithdrawsItsPolicy(t *testing.T) {
+	longer := expireAll
+	longer.Retention = time.Hour
+	refused := errors.New("no permission to read the policies")
+	for name, tc := range map[string]struct {
+		change  func(g *givingStore)
+		deleted int
+		want    error
+	}{
+		"kept":    {change: func(*givingStore) {}, deleted: 3},
+		"removed": {change: func(g *givingStore) { g.policies = nil }},
+		"changed": {change: func(g *givingStore) { g.policies = []common.LifecyclePolicy{longer} }},
+		"refused": {change: func(g *givingStore) { g.err = refused }, want: refused},
+	} {
+		for _, kind := range []string{"never held", "held", "held with its revision"} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				store := withdrawalStore(t)
+				if kind == "never held" {
+					store.lifecycleManager = NewLifecycleManager()
+				}
+				given := &givingStore{
+					hidingStore: hidingStore{Storage: store, deleter: store},
+					policies:    []common.LifecyclePolicy{expireAll},
+				}
+				store.beforeDelete = func() { tc.change(given) }
+				var pass common.Storage = given
+				if kind == "held with its revision" {
+					pass = &givingMemory{Memory: store.Memory, given: given}
+				}
+				result, err := applyOnce(t, pass)
+				if !errors.Is(err, tc.want) || tc.want != nil && !errors.Is(err, lifecycle.ErrPolicyUnread) {
+					t.Errorf("Apply = %v, want %v", err, tc.want)
+				}
+				if result.ObjectsProcessed != tc.deleted || store.Count() != 3-tc.deleted {
+					t.Errorf("deleted %d, kept %d, want %d deleted", result.ObjectsProcessed, store.Count(), tc.deleted)
+				}
+			})
+		}
+	}
+}
+
 // TestMemory_PolicyChangeWaitsForDelete: the policy cannot change while a
 // removal it authorized is under way.
 func TestMemory_PolicyChangeWaitsForDelete(t *testing.T) {

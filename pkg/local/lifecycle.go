@@ -434,6 +434,9 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			// The policy got this destination, or lost its own, after the
 			// pass began, or the first copy showed that it is unknown.
 			l.logNoReadBack(policy.ID, err)
+		case err != nil && !errors.Is(err, errPolicyChanged):
+			l.logLifecycle(slog.LevelError, "lifecycle: the objects of the policy were not all looked at", err,
+				adapters.Field{Key: "policy_id", Value: policy.ID})
 		}
 	}
 	if len(unreadErrs) > 0 {
@@ -1330,7 +1333,8 @@ var errAtRestKey = errors.New("the at-rest encryption key of the object is not a
 
 // openRevision opens the data file of key if it is still the revision last
 // modified at judged, and returns the metadata of that revision, with the
-// at-rest entries that tell how to read the file.
+// at-rest entries that tell how to read the file. It is an error when the key
+// leads to a policy file, see checkSourceFile.
 func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) (*os.File, *common.Metadata, error) {
 	release, err := l.lockRevision(ctx, key)
 	if err != nil {
@@ -1359,7 +1363,61 @@ func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) 
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := l.checkSourceFile(root, key, file); err != nil {
+		return nil, nil, errors.Join(err, file.Close())
+	}
 	return file, metadata, nil
+}
+
+// maxFileLinks is how many links checkSourceFile follows from the name of a key.
+const maxFileLinks = 40
+
+// checkSourceFile returns an error when file, which was opened for key, is a
+// policy file: in a directory that got the files of a policy since the key was
+// judged, or one that the name of the key is a link to. It is asked after the
+// open, so what the name leads to later does not matter.
+func (l *Local) checkSourceFile(root *os.Root, key string, file *os.File) error {
+	opened, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	dirs, err := policyDirs(root)
+	if err != nil {
+		return err
+	}
+	// The root resolves the links in the directory. Only those in the last part
+	// are followed here, without a filepath.Clean, which takes ".." for the
+	// parent of a link and not of the directory it leads to.
+	name := rootName(key)
+	for range maxFileLinks {
+		dir, base := ".", name
+		if i := strings.LastIndexByte(name, filepath.Separator); i >= 0 {
+			dir, base = name[:i], name[i+1:]
+		}
+		in, err := root.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if l.isPolicyPlace(root, dirs, in, base) {
+			return policyAliasError(key)
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			if !os.SameFile(info, opened) {
+				return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+			}
+			return nil
+		}
+		target, err := root.Readlink(name)
+		if err != nil {
+			return err
+		}
+		name = dir + string(filepath.Separator) + filepath.FromSlash(target)
+	}
+	return fmt.Errorf("%w: %s: too many links", common.ErrInvalidArgument, key)
 }
 
 // keptOpen is a file that its reader cannot close: Close does nothing, and
