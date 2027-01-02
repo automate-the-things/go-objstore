@@ -14,8 +14,11 @@
 package memory
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/internal/storagetest"
@@ -74,4 +77,41 @@ func TestRangeRead_ReusedMetadata(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRangeRead_MetadataSharedByWriters checks that the size and the ETag of an
+// object are the ones of its bytes when several goroutines write objects of
+// different sizes with one Metadata value.
+func TestRangeRead_MetadataSharedByWriters(t *testing.T) {
+	const writers, rounds = 8, 50
+	ctx := context.Background()
+	m := New().(*Memory)
+	shared := &common.Metadata{Custom: map[string]string{"owner": "all"}}
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Go(func() {
+			key := fmt.Sprintf("k%d", i)
+			for range rounds {
+				if err := m.PutWithMetadata(ctx, key, bytes.NewReader(make([]byte, i+1)), shared); err != nil {
+					t.Error(err)
+				}
+				if err := m.UpdateMetadata(ctx, key, shared); err != nil {
+					t.Error(err)
+				}
+				if err := m.PutWithMetadata(ctx, key, bytes.NewReader(make([]byte, i+1)), shared); err != nil {
+					t.Error(err)
+				}
+				res, err := m.GetRange(ctx, key, common.ByteRange{})
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				if want := int64(i + 1); res.Size != want || !strings.HasSuffix(res.ETag, fmt.Sprintf("-%d", want)) {
+					t.Errorf("%s: size %d ETag %q, want those of %d bytes", key, res.Size, res.ETag, want)
+				}
+				_ = res.Body.Close()
+			}
+		})
+	}
+	wg.Wait()
 }

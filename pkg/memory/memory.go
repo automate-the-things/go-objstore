@@ -110,6 +110,11 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 		return err
 	}
 
+	// The fields are set and copied under the lock: several writers may pass
+	// one Metadata value.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	// Create or update metadata
 	if metadata == nil {
 		metadata = &common.Metadata{}
@@ -119,13 +124,10 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
 	// The object keeps its own copy: the caller may use the value again.
-	m.mu.Lock()
 	m.objects[key] = &object{
 		data:     dataBytes,
 		metadata: multipart.CloneMetadata(metadata),
 	}
-	m.mu.Unlock()
-
 	return nil
 }
 
