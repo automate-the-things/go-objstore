@@ -1,6 +1,6 @@
 # Storage Backends
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-26
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 go-objstore provides a unified interface for multiple storage backends, letting you switch between local storage and cloud providers with no code changes.
@@ -22,8 +22,9 @@ go-objstore provides a unified interface for multiple storage backends, letting 
 
 ### Amazon S3
 - **Backend ID**: `s3`
-- **Configuration**: `{"region": "us-east-1", "bucket": "my-bucket"}`
-- **Credentials**: Uses AWS SDK credential chain (env vars, ~/.aws/credentials, IAM roles)
+- **Configuration**: `{"region": "us-east-1", "bucket": "my-bucket"}` (optional: `endpoint`, `forcePathStyle`)
+- **Required**: `bucket`; a missing one returns `common.ErrBucketNotSet`. Without `region` the SDK takes the region from its environment
+- **Credentials**: `common.Credentials{Key: accessKey, Secret: secretKey}`; with both nil the AWS SDK credential chain (env vars, ~/.aws/credentials, IAM roles)
 - **Features**: Full S3 API support, lifecycle policies
 
 ### Google Cloud Storage (GCS)
@@ -35,10 +36,10 @@ go-objstore provides a unified interface for multiple storage backends, letting 
 
 ### Azure Blob Storage
 - **Backend ID**: `azure`
-- **Configuration**: `{"accountName": "myaccount", "containerName": "mycontainer"}`
+- **Configuration**: `{"accountName": "myaccount", "containerName": "mycontainer"}` (optional: `endpoint`, and `subscriptionID` with `resourceGroup` for lifecycle policies)
 - **Required**: `accountName`, `containerName` and the account key in `Credentials.Secret`; a missing one returns `common.ErrAccountNotSet`
 - **Credentials**: the account key is passed as `common.Credentials{Secret: handle}`, never in the settings map
-- **Features**: Full Azure Blob API support, lifecycle policies
+- **Features**: Full Azure Blob API support, lifecycle policies (through Azure AD, when `subscriptionID` and `resourceGroup` are set)
 
 ## Archive-Only Backends
 
@@ -46,13 +47,15 @@ These backends can only be used as archive destinations, not as primary storage:
 
 ### AWS Glacier
 - **Backend ID**: `glacier`
-- **Configuration**: `{"region": "us-east-1", "vault": "my-vault"}`
+- **Configuration**: `{"region": "us-east-1", "vaultName": "my-vault"}`
+- **Required**: `vaultName`; a missing one returns `common.ErrVaultNotSet`. Without `region` the SDK takes the region from its environment
+- **Credentials**: the AWS SDK credential chain only; `common.Credentials` is not read
 - **Use Case**: Long-term archival storage
 - **Retrieval**: Requires restore process before access
 
 ### Azure Archive
 - **Backend ID**: `azurearchive`
-- **Configuration**: `{"accountName": "myaccount", "containerName": "archive"}`
+- **Configuration**: `{"accountName": "myaccount", "containerName": "archive"}` (optional: `endpoint`)
 - **Required**: `accountName`, `containerName` and the account key in `Credentials.Secret`; a missing one returns `common.ErrAccountNotSet`
 - **Credentials**: the account key is passed as `common.Credentials{Secret: handle}`, never in the settings map
 - **Use Case**: Cost-effective long-term storage
@@ -108,7 +111,15 @@ storage, err := factory.NewStorage("azure", map[string]string{
     "accountName": "myaccount",
     "containerName": "mycontainer",
 }, common.Credentials{Secret: accountKey}) // accountKey is an enclave.ByteAccess
+
+// Glacier, an archive destination
+archiver, err := factory.NewArchiver("glacier", map[string]string{
+    "region":    "us-east-1",
+    "vaultName": "my-vault",
+}, common.Credentials{})
 ```
+
+[Storage backend configuration](../configuration/storage-backends.md) lists every setting.
 
 Credentials are go-enclave handles (`enclave.ByteAccess`), never settings
 values: an `accessKey`, `secretKey` or `accountKey` entry in the map is rejected
