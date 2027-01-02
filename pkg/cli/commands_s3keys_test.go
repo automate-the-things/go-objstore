@@ -267,6 +267,49 @@ func TestAddS3KeyCommandNamesKeyThatStays(t *testing.T) {
 	}
 }
 
+// An access key that is in the file is shown, also when the directory could not
+// be synced. One that cannot be shown is removed again.
+func TestAddS3KeyCommandNotDurable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every directory")
+	}
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "keys.json")
+	passphraseFile := writeS3TestFile(t, filepath.Join(dir, "passphrase"), s3TestPassphrase)
+	if err := InitS3KeysCommand(t.Context(), keyFile, passphraseFile); err != nil {
+		t.Fatalf("InitS3KeysCommand: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+
+	var shown bytes.Buffer
+	err := AddS3KeyCommand(t.Context(), &shown, keyFile, passphraseFile, FormatText)
+	if !errors.Is(err, keyfile.ErrNotDurable) {
+		t.Fatalf("error = %v, want ErrNotDurable", err)
+	}
+	ids, lerr := ListS3KeysCommand(t.Context(), keyFile, passphraseFile)
+	if lerr != nil || len(ids) != 1 {
+		t.Fatalf("list = %v, %v, want one access key", ids, lerr)
+	}
+	secret := openS3TestFile(t, keyFile, ids)[0]
+	if !strings.Contains(shown.String(), ids[0]) || !strings.Contains(shown.String(), secret) {
+		t.Error("add does not show the access key that is in the file")
+	}
+	if !strings.Contains(err.Error(), ids[0]) || strings.Contains(err.Error(), secret) {
+		t.Error("the error does not name the access key, or holds its secret")
+	}
+
+	err = AddS3KeyCommand(t.Context(), &limitedWriter{writes: 1}, keyFile, passphraseFile, FormatText)
+	if !errors.Is(err, errS3TestWrite) || !errors.Is(err, keyfile.ErrNotDurable) || strings.Contains(err.Error(), "stays") {
+		t.Errorf("error = %v, want the failed write and a removal that is not durable", err)
+	}
+	if left, err := ListS3KeysCommand(t.Context(), keyFile, passphraseFile); err != nil || !slices.Equal(left, ids) {
+		t.Errorf("list = %v, %v, want %v", left, err, ids)
+	}
+}
+
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }

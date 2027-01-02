@@ -128,7 +128,10 @@ file can remove an access key or put back an older file; these checks are the
 only guard against that.
 
 A change is written to `<key-file>.new` first and then replaces the key file, so
-a failed command leaves the old file as it was. `<key-file>.new` also keeps two
+a failed command leaves the old file as it was. The exception is an error that
+says that the file is changed but a system crash can still undo the change: the
+directory could not be synced. `add` shows the new access key in that case too.
+`<key-file>.new` also keeps two
 changes from running at the same time. It stays after a crash, and the next
 change then fails and names it: remove it when no other change is running.
 

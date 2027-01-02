@@ -27,7 +27,8 @@ const (
 // Create writes a new key file at path, mode 0600, with a new file key wrapped
 // by p and no access key. provider is the name of p that the file records:
 // ProviderPassphrase or ProviderXKMS. An existing path is left as it is and
-// gives an error that matches fs.ErrExist.
+// gives an error that matches fs.ErrExist. After an error that matches
+// ErrNotDurable the file is there.
 func Create(ctx context.Context, path, provider string, p Provider) error {
 	if !knownProvider(provider) {
 		return fileError(path, ErrUnknownProvider)
@@ -48,7 +49,9 @@ func Create(ctx context.Context, path, provider string, p Provider) error {
 
 // Add makes a new access key and writes it to the key file at path. It returns
 // the access key ID, 20 characters, and the secret, 40 characters. The caller
-// owns the secret and destroys it; no later call returns it again.
+// owns the secret and destroys it; no later call returns it again. With an error
+// that matches ErrNotDurable the access key is in the file, and Add returns it
+// too; with any other error it returns neither value, and the file is unchanged.
 func Add(ctx context.Context, path string, p Provider) (string, enclave.ByteAccess, error) {
 	id, err := newAccessKeyID()
 	if err != nil {
@@ -61,6 +64,9 @@ func Add(ctx context.Context, path string, p Provider) (string, enclave.ByteAcce
 	err = update(path, func(doc *document) error {
 		return doc.add(ctx, p, id, secret)
 	})
+	if errors.Is(err, ErrNotDurable) {
+		return id, secret, fileError(path, fmt.Errorf("access key %s: %w", id, err))
+	}
 	if err != nil {
 		return "", nil, fileError(path, errors.Join(err, secret.Destroy()))
 	}
@@ -68,7 +74,8 @@ func Add(ctx context.Context, path string, p Provider) (string, enclave.ByteAcce
 }
 
 // Remove removes an access key from the key file at path. An access key that is
-// not in the file gives an error that matches ErrKeyNotFound.
+// not in the file gives an error that matches ErrKeyNotFound. After an error
+// that matches ErrNotDurable the access key is gone from the file.
 func Remove(path, accessKeyID string) error {
 	err := update(path, func(doc *document) error {
 		n := len(doc.Keys)
