@@ -43,6 +43,56 @@ func TestStorageContract(t *testing.T) {
 	storagetest.Run(t, newStorage)
 }
 
+// atRestHeader precedes the content headerEncrypter stores.
+const atRestHeader = "at-rest:"
+
+var errNoHeader = errors.New("stored content has no at-rest header")
+
+// headerEncrypter stands for an at-rest encrypter: what it stores differs from
+// the plaintext and is longer. It is its own factory.
+type headerEncrypter struct{}
+
+func (headerEncrypter) Encrypt(_ context.Context, plaintext io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(io.MultiReader(strings.NewReader(atRestHeader), plaintext)), nil
+}
+
+func (headerEncrypter) Decrypt(_ context.Context, ciphertext io.Reader) (io.ReadCloser, error) {
+	b, err := io.ReadAll(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	plaintext, ok := strings.CutPrefix(string(b), atRestHeader)
+	if !ok {
+		return nil, errNoHeader
+	}
+	return io.NopCloser(strings.NewReader(plaintext)), nil
+}
+
+func (headerEncrypter) Algorithm() string { return "header" }
+func (headerEncrypter) KeyID() string     { return "test" }
+
+func (e headerEncrypter) GetEncrypter(string) (common.Encrypter, error) { return e, nil }
+func (headerEncrypter) DefaultKeyID() string                            { return "test" }
+func (headerEncrypter) Close() error                                    { return nil }
+
+// TestEncryptedStorageContract runs the suite over a store that encrypts at
+// rest, whose metadata size is the length of the encrypted content.
+func TestEncryptedStorageContract(t *testing.T) {
+	storagetest.Run(t, func(t *testing.T) common.Storage {
+		s := newStorage(t)
+		l, ok := s.(interface {
+			SetAtRestEncrypterFactory(factory common.EncrypterFactory)
+		})
+		if !ok {
+			t.Fatalf("%T takes no at-rest encrypter", s)
+		}
+		l.SetAtRestEncrypterFactory(headerEncrypter{})
+		return s
+	}, storagetest.WithStoredSize(func(plaintext int64) int64 {
+		return plaintext + int64(len(atRestHeader))
+	}))
+}
+
 // cancelReader cancels a context when its content is first read.
 type cancelReader struct {
 	io.Reader
