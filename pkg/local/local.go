@@ -799,8 +799,10 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	if err != nil {
 		return nil, err
 	}
+	copyFilesOf(ctx).keepRead(l, key)
 	file, err := root.Open(rootName(key))
 	if err != nil {
+		copyFilesOf(ctx).dropRead(l, key)
 		// Don't log "not found" errors - these are expected during initialization
 		// and should be handled by the caller. Only return a wrapped error.
 		if os.IsNotExist(err) {
