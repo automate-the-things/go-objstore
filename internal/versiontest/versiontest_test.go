@@ -1,0 +1,357 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package versiontest
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"runtime"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+// fault names the one rule of the contract a fake breaks.
+type fault string
+
+const (
+	noFault           fault = ""
+	onByDefault       fault = "versioning is on by default"
+	dropOnPut         fault = "a put drops the earlier version"
+	dropOnDelete      fault = "a delete drops the earlier version"
+	noMarkerOnDelete  fault = "a delete leaves no marker"
+	dropOnSwitch      fault = "the switch drops the version stored before it"
+	dropOnSuspend     fault = "suspending drops the earlier versions"
+	returnsToOff      fault = "the state returns to off"
+	keepsCallerID     fault = "a put keeps the version ID of the caller"
+	restoresNothing   fault = "a restore changes nothing"
+	restoresNoMeta    fault = "a restore loses the metadata"
+	answersCurrent    fault = "an unknown version reads the current object"
+	oldestFirst       fault = "the list starts with the oldest version"
+	endlessPages      fault = "the list never ends"
+	noNoncurrentSince fault = "an earlier version has no NoncurrentSince"
+)
+
+type entry struct {
+	info common.VersionInfo
+	data []byte
+}
+
+// fakeStore keeps versions in memory. It has the calls the suite uses; any
+// other call of Storage panics.
+type fakeStore struct {
+	common.Storage
+	fault   fault
+	state   common.VersioningState
+	nextID  int
+	history map[string][]entry // by key, newest first
+}
+
+func newFake(f fault) *fakeStore {
+	s := &fakeStore{fault: f, state: common.VersioningOff, history: map[string][]entry{}}
+	if f == onByDefault {
+		s.state = common.VersioningEnabled
+	}
+	return s
+}
+
+// push makes e the newest entry of the key, as the state says.
+func (f *fakeStore) push(key string, e entry) string {
+	id := common.NullVersionID
+	if f.state == common.VersioningEnabled {
+		f.nextID++
+		id = "v" + strconv.Itoa(f.nextID)
+	}
+	e.info.Key, e.info.VersionID = key, id
+	if f.fault != keepsCallerID || e.info.Metadata.VersionID == "" {
+		e.info.Metadata.VersionID = id
+	}
+
+	old := f.history[key]
+	if id == common.NullVersionID {
+		old = slices.DeleteFunc(old, func(o entry) bool { return o.info.VersionID == id })
+	}
+	if f.state == common.VersioningOff {
+		old = nil
+	}
+	f.retire(old)
+	f.history[key] = append([]entry{e}, old...)
+	return id
+}
+
+// retire marks the newest of the entries as replaced or deleted.
+func (f *fakeStore) retire(entries []entry) {
+	if len(entries) > 0 && entries[0].info.NoncurrentSince.IsZero() && f.fault != noNoncurrentSince {
+		entries[0].info.NoncurrentSince = time.Now()
+	}
+}
+
+func (f *fakeStore) PutWithMetadata(_ context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	b, err := io.ReadAll(data)
+	if err != nil {
+		return err
+	}
+	if f.fault == dropOnPut {
+		delete(f.history, key)
+	}
+	md := *metadata
+	md.Size, md.LastModified = int64(len(b)), time.Now()
+	f.push(key, entry{info: common.VersionInfo{Metadata: &md}, data: b})
+	return nil
+}
+
+func (f *fakeStore) DeleteWithContext(_ context.Context, key string) error {
+	switch {
+	case f.state == common.VersioningOff:
+		delete(f.history, key)
+	case f.fault == noMarkerOnDelete:
+		f.retire(f.history[key])
+	default:
+		if f.fault == dropOnDelete {
+			delete(f.history, key)
+		}
+		md := &common.Metadata{LastModified: time.Now()}
+		f.push(key, entry{info: common.VersionInfo{DeleteMarker: true, Metadata: md}})
+	}
+	return nil
+}
+
+// current returns the current object of the key.
+func (f *fakeStore) current(key string) (entry, error) {
+	h := f.history[key]
+	if len(h) == 0 || h[0].info.DeleteMarker || !h[0].info.NoncurrentSince.IsZero() {
+		return entry{}, common.ErrKeyNotFound
+	}
+	return h[0], nil
+}
+
+func (f *fakeStore) GetWithContext(_ context.Context, key string) (io.ReadCloser, error) {
+	e, err := f.current(key)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(e.data)), nil
+}
+
+func (f *fakeStore) GetMetadata(_ context.Context, key string) (*common.Metadata, error) {
+	e, err := f.current(key)
+	return e.info.Metadata, err
+}
+
+func (f *fakeStore) Exists(_ context.Context, key string) (bool, error) {
+	_, err := f.current(key)
+	return err == nil, nil
+}
+
+func (f *fakeStore) Versioning(context.Context) (common.VersioningState, error) {
+	return f.state, nil
+}
+
+func (f *fakeStore) SetVersioning(_ context.Context, state common.VersioningState) error {
+	if f.fault == returnsToOff && state == common.VersioningOff {
+		f.state = state
+		return nil
+	}
+	if state != common.VersioningEnabled && state != common.VersioningSuspended {
+		return fmt.Errorf("%w: state %q", common.ErrInvalidArgument, state)
+	}
+	if f.fault == dropOnSwitch && f.state == common.VersioningOff {
+		clear(f.history)
+	}
+	if f.fault == dropOnSuspend && state == common.VersioningSuspended {
+		for key, h := range f.history {
+			f.history[key] = h[:1]
+		}
+	}
+	f.state = state
+	return nil
+}
+
+// ListVersions uses the offset of the next entry as its token.
+func (f *fakeStore) ListVersions(_ context.Context, opts *common.ListVersionsOptions) (*common.ListVersionsResult, error) {
+	keys := make([]string, 0, len(f.history))
+	for key := range f.history {
+		if strings.HasPrefix(key, opts.Prefix) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var all []common.VersionInfo
+	for _, key := range keys {
+		var infos []common.VersionInfo
+		for i, e := range f.history[key] {
+			e.info.IsLatest = i == 0 && e.info.NoncurrentSince.IsZero()
+			infos = append(infos, e.info)
+		}
+		if f.fault == oldestFirst {
+			slices.Reverse(infos)
+		}
+		all = append(all, infos...)
+	}
+
+	start := 0
+	if opts.ContinueFrom != "" {
+		n, err := strconv.Atoi(opts.ContinueFrom)
+		if err != nil {
+			return nil, err
+		}
+		start = n
+	}
+	if f.fault == endlessPages {
+		return &common.ListVersionsResult{NextToken: "0", Truncated: true}, nil
+	}
+	end := min(start+opts.MaxResults, len(all))
+	res := &common.ListVersionsResult{Versions: all[start:end]}
+	if end < len(all) {
+		res.NextToken, res.Truncated = strconv.Itoa(end), true
+	}
+	return res, nil
+}
+
+// version returns one version that has content.
+func (f *fakeStore) version(key, versionID string) (entry, error) {
+	if f.fault == answersCurrent {
+		return f.current(key)
+	}
+	if versionID == "" {
+		return entry{}, fmt.Errorf("%w: empty version ID", common.ErrInvalidArgument)
+	}
+	for _, e := range f.history[key] {
+		if e.info.VersionID == versionID && !e.info.DeleteMarker {
+			return e, nil
+		}
+	}
+	return entry{}, common.ErrVersionNotFound
+}
+
+func (f *fakeStore) GetVersion(_ context.Context, key, versionID string) (io.ReadCloser, error) {
+	e, err := f.version(key, versionID)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(e.data)), nil
+}
+
+func (f *fakeStore) GetVersionMetadata(_ context.Context, key, versionID string) (*common.Metadata, error) {
+	e, err := f.version(key, versionID)
+	return e.info.Metadata, err
+}
+
+func (f *fakeStore) RestoreVersion(_ context.Context, key, versionID string) (string, error) {
+	e, err := f.version(key, versionID)
+	if err != nil || f.fault == restoresNothing {
+		return versionID, err
+	}
+	md := *e.info.Metadata
+	if f.fault == restoresNoMeta {
+		md = common.Metadata{Size: md.Size}
+	}
+	return f.push(key, entry{info: common.VersionInfo{Metadata: &md}, data: e.data}), nil
+}
+
+func (f *fakeStore) RemoveVersion(context.Context, string, string) error {
+	return common.ErrRetentionFloor
+}
+
+// recorder is a reporter that keeps the failures of a case.
+type recorder struct {
+	failures []string
+}
+
+func (r *recorder) Helper() {}
+
+func (r *recorder) Errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+// failedCases runs every case against its own store and returns the names of
+// the cases that fail.
+func failedCases(open func() common.Storage, opts ...Option) []string {
+	var failed []string
+	for _, c := range cases() {
+		r := &recorder{}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.run(newSuite(r, open(), opts...))
+		}()
+		<-done
+		if len(r.failures) > 0 {
+			failed = append(failed, c.name)
+		}
+	}
+	return failed
+}
+
+func TestRunPassesOnFake(t *testing.T) {
+	t.Run("with delete markers", func(t *testing.T) {
+		Run(t, func(*testing.T) common.Storage { return newFake(noFault) })
+	})
+	t.Run("without delete markers", func(t *testing.T) {
+		Run(t, func(*testing.T) common.Storage { return newFake(noMarkerOnDelete) }, WithoutDeleteMarkers())
+	})
+}
+
+// A fake that breaks one rule fails the case that holds the rule.
+func TestSuiteFailsOnBrokenRule(t *testing.T) {
+	tests := []struct {
+		fault fault
+		want  string
+	}{
+		{onByDefault, "off by default"},
+		{dropOnPut, "replaced object"},
+		{keepsCallerID, "replaced object"},
+		{restoresNothing, "replaced object"},
+		{restoresNoMeta, "replaced object"},
+		{oldestFirst, "replaced object"},
+		{endlessPages, "replaced object"},
+		{noNoncurrentSince, "replaced object"},
+		{dropOnDelete, "deleted object"},
+		{noMarkerOnDelete, "deleted object"},
+		{dropOnSwitch, "stored before the switch"},
+		{dropOnSuspend, "suspending removes nothing"},
+		{returnsToOff, "state never returns to off"},
+		{answersCurrent, "unknown version"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.fault), func(t *testing.T) {
+			failed := failedCases(func() common.Storage { return newFake(tt.fault) })
+			if !slices.Contains(failed, tt.want) {
+				t.Errorf("failed cases = %q, want %q among them", failed, tt.want)
+			}
+		})
+	}
+}
+
+// plainStore is a Storage without the capability.
+type plainStore struct{ common.Storage }
+
+func TestSuiteFailsWithoutCapability(t *testing.T) {
+	failed := failedCases(func() common.Storage { return plainStore{} })
+	if len(failed) != len(cases()) {
+		t.Errorf("failed cases = %q, want all", failed)
+	}
+}
