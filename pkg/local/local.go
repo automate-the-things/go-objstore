@@ -465,7 +465,6 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 			_ = file.Close()
 			return nil, fmt.Errorf("decryption failed: %w", err)
 		}
-		// Note: file will be closed when decryptedData is closed
 		// Get file size for logging
 		info, err := root.Stat(name)
 		if err == nil {
@@ -474,7 +473,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		} else {
 			log.Printf("[LOCAL] ✓ GET '%s' ← %s (decrypted)", key, path)
 		}
-		return decryptedData, nil
+		return &decryptedFile{ReadCloser: decryptedData, file: file}, nil
 	}
 
 	// Get file size for logging
@@ -487,6 +486,23 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	}
 
 	return file, nil
+}
+
+// decryptedFile is the plaintext of an encrypted object file. Close closes the
+// decrypting stream and the file, whether or not the stream closes its source.
+type decryptedFile struct {
+	io.ReadCloser
+	file io.Closer
+}
+
+// Close returns the first error. That the decrypting stream closed the file
+// already is not one.
+func (d *decryptedFile) Close() error {
+	err := d.ReadCloser.Close()
+	if ferr := d.file.Close(); err == nil && !errors.Is(ferr, fs.ErrClosed) {
+		err = ferr
+	}
+	return err
 }
 
 // GetMetadata retrieves only the metadata for an object.
