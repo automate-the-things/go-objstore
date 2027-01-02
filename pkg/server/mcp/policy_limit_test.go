@@ -123,6 +123,33 @@ func TestToolsCall_ArgumentsNoObject(t *testing.T) {
 	}
 }
 
+// TestPolicyTools_ArgumentsNoObject: null is no arguments object either. A
+// policy tool refuses it and every other value of another type, and does nothing.
+func TestPolicyTools_ArgumentsNoObject(t *testing.T) {
+	for _, tool := range []string{toolAddPolicy, toolRemovePolicy, toolGetPolicies, toolApplyPolicies} {
+		for _, arguments := range []string{"null", " null ", "[]", `""`, "0", "false"} {
+			storage := memory.New()
+			if err := storage.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: time.Nanosecond, Action: "delete"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := storage.Put("a", strings.NewReader("x")); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+			handler := NewRPCHandler(createTestServer(t, storage, ModeStdio))
+			params := json.RawMessage(`{"name":"` + tool + `","arguments":` + arguments + `}`)
+			_, err := handler.handleToolsCall(t.Context(), &params)
+			var rpcErr *jsonrpc2.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeInvalidParams {
+				t.Errorf("%s with %q: %v, want invalid params", tool, arguments, err)
+			}
+			if found, err := storage.Exists(t.Context(), "a"); err != nil || !found {
+				t.Errorf("%s with %q: a exists = %v, %v; want it kept", tool, arguments, found, err)
+			}
+		}
+	}
+}
+
 // TestPolicyTools_RepeatedArguments: a policy call with more than one arguments
 // entry is refused and changes nothing. The entries are merged, so each could
 // pass the checks that the merged arguments do not.
