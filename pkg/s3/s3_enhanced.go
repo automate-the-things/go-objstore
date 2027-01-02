@@ -17,14 +17,21 @@ package s3
 
 import (
 	"context"
+	"crypto/fips140"
+	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
-	"github.com/aws/aws-sdk-go/aws"        //nolint:staticcheck // Using v1 SDK, migration to v2 planned
-	"github.com/aws/aws-sdk-go/service/s3" //nolint:staticcheck // Using v1 SDK, migration to v2 planned
+	"github.com/aws/aws-sdk-go/aws"         //nolint:staticcheck // Using v1 SDK, migration to v2 planned
+	"github.com/aws/aws-sdk-go/aws/awserr"  //nolint:staticcheck // Using v1 SDK, migration to v2 planned
+	"github.com/aws/aws-sdk-go/aws/request" //nolint:staticcheck // Using v1 SDK, migration to v2 planned
+	"github.com/aws/aws-sdk-go/service/s3"  //nolint:staticcheck // Using v1 SDK, migration to v2 planned
 )
 
 // PutWithContext stores an object in the backend with context support.
@@ -37,30 +44,149 @@ func (s *S3) PutWithMetadata(ctx context.Context, key string, data io.Reader, me
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
+	_, err := s.svc.PutObjectWithContext(ctx, s.putObjectInput(key, data, metadata))
+	return err
+}
+
+// putObjectInput builds the request of a put: the object, its content type and
+// encoding, and its custom metadata. metadata may be nil.
+func (s *S3) putObjectInput(key string, data io.Reader, metadata *common.Metadata) *s3.PutObjectInput {
 	input := &s3.PutObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 		Body:   aws.ReadSeekCloser(data),
 	}
-
-	// Add metadata if provided
-	if metadata != nil {
-		if metadata.ContentType != "" {
-			input.ContentType = aws.String(metadata.ContentType)
-		}
-		if metadata.ContentEncoding != "" {
-			input.ContentEncoding = aws.String(metadata.ContentEncoding)
-		}
-		if len(metadata.Custom) > 0 {
-			input.Metadata = make(map[string]*string)
-			for k, v := range metadata.Custom {
-				input.Metadata[k] = aws.String(v)
-			}
+	if metadata == nil {
+		return input
+	}
+	if metadata.ContentType != "" {
+		input.ContentType = aws.String(metadata.ContentType)
+	}
+	if metadata.ContentEncoding != "" {
+		input.ContentEncoding = aws.String(metadata.ContentEncoding)
+	}
+	if len(metadata.Custom) > 0 {
+		input.Metadata = make(map[string]*string, len(metadata.Custom))
+		for k, v := range metadata.Custom {
+			input.Metadata[k] = aws.String(v)
 		}
 	}
+	return input
+}
 
-	_, err := s.svc.PutObjectWithContext(ctx, input)
+// PutIfAbsent stores an object only if its key has none, as
+// common.ConditionalPutter describes it. It is one PutObject request with the
+// signed header If-None-Match: *, so the service decides.
+//
+// With a custom endpoint it returns an error that wraps common.ErrNotSupported,
+// without reading data or sending a request, unless ConditionalPutSetting is
+// "true". A conflict with another request for the key returns an error that
+// wraps common.ErrUnavailable: the key may still be free, and the caller may
+// try again.
+//
+// A body that cannot be rewound is first copied to a temporary file, which is
+// removed before the call returns.
+func (s *S3) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
+	if !s.putIfAbsentAllowed {
+		return fmt.Errorf("s3: PutIfAbsent refused: endpoint is set and %s is not \"true\": %w", ConditionalPutSetting, common.ErrNotSupported)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	body, release, err := rewindableBody(ctx, data)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	opts := []request.Option{request.WithSetRequestHeaders(map[string]string{"If-None-Match": "*"})}
+	if fips140.Enforced() {
+		// The SDK's Content-MD5 cannot be computed here. The signature still
+		// covers the SHA-256 of the body.
+		opts = append(opts, noContentMD5)
+	}
+	_, err = s.svc.PutObjectWithContext(ctx, s.putObjectInput(key, body, metadata), opts...)
+	switch {
+	case err == nil:
+		return nil
+	case body.err != nil:
+		// The SDK hides the error of a body from errors.Is.
+		return body.err
+	case body.mismatch:
+		return fmt.Errorf("%w: the size of the body changed during the put", common.ErrInvalidArgument)
+	}
+	return createError(ctx, err, key)
+}
+
+// createError maps the failure of a PutObject with If-None-Match: *. The SDK
+// error stays in the chain.
+func createError(ctx context.Context, err error, key string) error {
+	var rf awserr.RequestFailure
+	if errors.As(err, &rf) {
+		switch rf.StatusCode() {
+		case http.StatusPreconditionFailed:
+			return fmt.Errorf("%w: %s: %w", common.ErrAlreadyExists, key, err)
+		case http.StatusConflict:
+			return fmt.Errorf("%w: a conflicting request for %s was in flight: %w", common.ErrUnavailable, key, err)
+		case http.StatusNotImplemented:
+			return fmt.Errorf("%w: the service does not implement a conditional put: %w", common.ErrNotSupported, err)
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// The SDK hides the error of the context from errors.Is.
+		return fmt.Errorf("%w: %w", ctxErr, err)
+	}
 	return err
+}
+
+// rewindableBody returns data as a body the signer can hash and the SDK can
+// send again, and a function that releases it. PutObject needs the length and
+// the hash of the body before the first byte is sent, so a reader that cannot
+// seek is copied to a temporary file. An error of data, or of ctx, is returned
+// as it is.
+func rewindableBody(ctx context.Context, data io.Reader) (*sizedSeeker, func(), error) {
+	if rs, ok := data.(io.ReadSeeker); ok {
+		if start, end, ok := seekExtent(rs); ok {
+			return &sizedSeeker{sizedReader: sizedReader{r: rs, size: end - start}, rs: rs, start: start}, func() {}, nil
+		}
+	}
+	f, err := os.CreateTemp("", "objstore-s3-put-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	release := func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}
+	size, err := io.Copy(f, contextReader{ctx, data})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return &sizedSeeker{sizedReader: sizedReader{r: f, size: size}, rs: f}, release, nil
+}
+
+// contextReader reads from r until ctx is done, and then fails with the error
+// of ctx. It cannot interrupt a Read that is blocked.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // GetWithContext retrieves an object from the backend with context support.
