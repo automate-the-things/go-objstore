@@ -1096,8 +1096,8 @@ func TestHandleAddReplicationPolicyInvalidSchedule(t *testing.T) {
 	storage := NewMockReplicableStorage()
 	handler := createTestHandlerWithReplication(t, storage)
 
-	// An invalid duration string causes ParseDuration to fail; the policy is
-	// still created with a zero CheckInterval (no error returned to the client).
+	// A schedule that is not a duration is refused as an invalid parameter; no
+	// policy is created.
 	params, _ := json.Marshal(ReplicationPolicyParams{
 		ID:              "sched-policy",
 		SourcePrefix:    "src/",
@@ -1106,8 +1106,11 @@ func TestHandleAddReplicationPolicyInvalidSchedule(t *testing.T) {
 		Schedule:        "not-a-duration",
 	})
 	resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodAddReplPolicy, Params: params, ID: 1})
-	if resp.Error != nil {
-		t.Errorf("unexpected error for invalid schedule: %+v", resp.Error)
+	if resp.Error == nil {
+		t.Fatal("expected an error for invalid schedule")
+	}
+	if resp.Error.Code != ErrCodeInvalidParams {
+		t.Errorf("error code = %d, want %d", resp.Error.Code, ErrCodeInvalidParams)
 	}
 }
 
