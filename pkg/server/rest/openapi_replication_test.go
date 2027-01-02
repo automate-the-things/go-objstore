@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"maps"
@@ -30,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/cli"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
@@ -772,6 +775,82 @@ func TestApplyPolicies_ZeroRetentionReachesOnePage(t *testing.T) {
 		guide, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.NotContains(t, string(guide), "every object under the prefix", path)
+	}
+}
+
+// TestApplyPolicies_S3RuleFilters sends an apply request to a server on the s3
+// backend, for each way a bucket rule can select objects. The object on the
+// listing page is old and matches none of the rules, and yet only a plain
+// prefix protects it. The architecture page warns of this.
+func TestApplyPolicies_S3RuleFilters(t *testing.T) {
+	page, err := os.ReadFile("../../../docs/lifecycle/architecture.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(page), "send no apply request when the bucket has a rule whose filter is anything but a plain prefix")
+	cliPage, err := os.ReadFile("../../../docs/cli/cli.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(cliPage), "**Do not run `policy apply --server` against a server that your application embeds with the `s3` backend when the bucket has a rule whose filter is anything but a plain prefix.**")
+
+	const tag = "<Tag><Key>class</Key><Value>scratch</Value></Tag>"
+	for name, tt := range map[string]struct {
+		selection string
+		row       string
+		deleted   bool
+	}{
+		"prefix": {"<Filter><Prefix>logs/</Prefix></Filter>", "| `Filter.Prefix` | The same prefix |", false},
+		"tag":    {"<Filter>" + tag + "</Filter>", "| `Filter.Tag` | Empty |", true},
+		"larger than": {
+			"<Filter><ObjectSizeGreaterThan>1000</ObjectSizeGreaterThan></Filter>",
+			"| `Filter.ObjectSizeGreaterThan`, `Filter.ObjectSizeLessThan` | Empty |", true,
+		},
+		"smaller than": {
+			"<Filter><ObjectSizeLessThan>2</ObjectSizeLessThan></Filter>",
+			"| `Filter.ObjectSizeGreaterThan`, `Filter.ObjectSizeLessThan` | Empty |", true,
+		},
+		"and": {
+			"<Filter><And><Prefix>logs/</Prefix>" + tag + "</And></Filter>",
+			"| `Filter.And` | Empty, also when the `And` contains a prefix |", true,
+		},
+		"prefix without a filter": {
+			"<Prefix>logs/</Prefix>",
+			"| `Prefix` of the rule itself, the older form without a filter | Empty |", true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, string(page), tt.row)
+
+			var deleted atomic.Bool
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/xml")
+				switch {
+				case r.Method == http.MethodDelete:
+					deleted.Store(r.URL.Path == "/bucket/docs/keep")
+					w.WriteHeader(http.StatusNoContent)
+				case r.URL.Query().Has("lifecycle"):
+					_, _ = io.WriteString(w, "<LifecycleConfiguration><Rule><ID>rule</ID><Status>Enabled</Status>"+
+						tt.selection+"<Expiration><Days>30</Days></Expiration></Rule></LifecycleConfiguration>")
+				default:
+					_, _ = io.WriteString(w, "<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated><Contents>"+
+						"<Key>docs/keep</Key><LastModified>2025-01-01T00:00:00.000Z</LastModified><Size>4</Size></Contents></ListBucketResult>")
+				}
+			}))
+			defer service.Close()
+
+			t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "example-secret-access-key")
+			storage, err := factory.NewStorage("s3", map[string]string{
+				"bucket": "bucket", "region": "us-east-1", "endpoint": service.URL, "forcePathStyle": "true",
+			}, common.Credentials{})
+			if errors.Is(err, factory.ErrUnknownBackend) {
+				t.Skip("built without the s3 backend")
+			}
+			require.NoError(t, err)
+
+			router, _ := setupTestRouter(t, storage)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/policies/apply", http.NoBody))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Equal(t, tt.deleted, deleted.Load())
+		})
 	}
 }
 

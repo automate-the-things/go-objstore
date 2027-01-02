@@ -162,6 +162,8 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 **With a server, add policies over `grpc` or `quic`, not `rest`.** Over `rest` the CLI does not send the retention, so the server stores a retention of zero and the next `policy apply` acts on objects under the prefix however new they are. Check the retention with `policy list` before `policy apply`.
 
+**Do not run `policy apply --server` against a server that your application embeds with the `s3` backend when the bucket has a rule whose filter is anything but a plain prefix.** The server can then delete objects that the rule never matched. See [Applying policies](../lifecycle/architecture.md#applying-policies).
+
 `policy apply` examines only the first 1000 objects of the store, across all prefixes. When the action fails for a single object, it continues and still exits 0. Local mode prints the error to standard error; with `--server` the CLI does not show it.
 
 A local `archive` policy needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The policy file does not hold the destination, so a later `policy apply` skips the policy without an error and copies nothing. Use [`objstore archive`](#archive) to copy objects.
