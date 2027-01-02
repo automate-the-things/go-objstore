@@ -441,6 +441,52 @@ func TestCommandLines(t *testing.T) {
 	}
 }
 
+// TestHelpArgumentLimit gives the help command, which takes any number of
+// arguments, a maximum and compares it with the committed baseline.
+func TestHelpArgumentLimit(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("../..", CommandFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := parseLines(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	isHelp := func(line string) bool {
+		command, _, _ := strings.Cut(symbolOf(line), ".")
+		return command == "objstore/help"
+	}
+	help := func(lines []string) []string {
+		return slices.DeleteFunc(lines, func(line string) bool { return !isHelp(line) })
+	}
+	committed = help(committed)
+	for _, tc := range []struct {
+		name string
+		args cobra.PositionalArgs
+		same bool
+	}{
+		{"no maximum", nil, true},
+		{"at most 9", cobra.MaximumNArgs(9), false},
+		{"at most 10", cobra.MaximumNArgs(10), false},
+		{"at most 1000", cobra.MaximumNArgs(1000), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := &cobra.Command{Use: "objstore"}
+			root.AddCommand(&cobra.Command{Use: "get", Run: func(*cobra.Command, []string) {}})
+			root.InitDefaultHelpCmd()
+			for _, cmd := range root.Commands() {
+				if cmd.Name() == "help" {
+					cmd.Args = tc.args
+				}
+			}
+			d := CompareCommands(committed, help(Commands(root)))
+			if d.Empty() != tc.same || d.Incompatible() == tc.same {
+				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), !tc.same, d)
+			}
+		})
+	}
+}
+
 // TestCommandArgumentCounts changes what a command accepts and leaves its
 // usage text as it is.
 func TestCommandArgumentCounts(t *testing.T) {
@@ -457,12 +503,18 @@ func TestCommandArgumentCounts(t *testing.T) {
 		{"an optional argument refused", cobra.RangeArgs(1, 2), cobra.ExactArgs(1), true},
 		{"an optional argument required", cobra.RangeArgs(1, 2), cobra.ExactArgs(2), true},
 		{"any number limited", cobra.ArbitraryArgs, cobra.MaximumNArgs(maxArguments), true},
+		{"any number limited to one more", cobra.ArbitraryArgs, cobra.MaximumNArgs(maxArguments + 1), true},
+		{"any number limited to many", cobra.ArbitraryArgs, cobra.MaximumNArgs(1000), true},
 		{"no validator, then a limit", nil, cobra.RangeArgs(0, 2), true},
+		{"a large limit lowered", cobra.MaximumNArgs(12), cobra.MaximumNArgs(11), true},
+		{"a large limit raised", cobra.MaximumNArgs(11), cobra.MaximumNArgs(12), false},
+		{"a large limit lifted", cobra.MaximumNArgs(12), cobra.ArbitraryArgs, false},
+		{"a limit lifted and a minimum set", cobra.MaximumNArgs(12), cobra.MinimumNArgs(1), true},
 		{"one more accepted", cobra.RangeArgs(1, 2), cobra.RangeArgs(1, 3), false},
 		{"none accepted too", cobra.RangeArgs(1, 2), cobra.MaximumNArgs(2), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := CompareLines(list(tc.old), list(tc.current))
+			d := CompareCommands(list(tc.old), list(tc.current))
 			if d.Incompatible() != tc.incompatible || d.Empty() {
 				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
 			}

@@ -150,8 +150,8 @@ type Bag[T any] struct{ items []T }
 		"P.Pair.Right field T",
 		"P.Pairs alias = P.Pair[int]",
 		"P.Runner struct",
-		"P.Sealed sealed-interface",
-		"P.Sealed.Do sealed-interface-method func()",
+		"P.Sealed interface",
+		"P.Sealed.Do interface-method func()",
 		"P.Sealed.seal required-unexported-method func() of " + modulePath + "/p",
 		"P.Store interface",
 		"P.Store.Get interface-method func(string) error",
@@ -229,11 +229,41 @@ func TestGoAPIUnexportedMethod(t *testing.T) {
 		{"a second unexported method", "\tseal()\n", "\tseal()\n\tother()\n", true},
 		{"another signature", "\tseal()\n", "\tseal(int)\n", true},
 		{"another name", "\tseal()\n", "\tother()\n", true},
-		{"a second exported method", "\tDo()\n", "\tDo()\n\tGo()\n", false},
+		{"a second exported method", "\tDo()\n", "\tDo()\n\tGo()\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := strings.Replace(source, tc.old, tc.text, 1)
 			d := CompareLines(listSource(t, modulePath+"/p", source), listSource(t, modulePath+"/p", changed))
+			if d.Empty() || d.Incompatible() != tc.incompatible {
+				t.Errorf("incompatible is %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+		})
+	}
+}
+
+// TestGoAPIUnimplemented adds a method to an interface whose package gives a type to
+// embed, as the generated code of a gRPC server does.
+func TestGoAPIUnimplemented(t *testing.T) {
+	const (
+		server = "package p\n\ntype Server interface {\n\tDo()\n\tseal()\n}\n"
+		base   = "type UnimplementedServer struct{}\nfunc (UnimplementedServer) Do() {}\nfunc (UnimplementedServer) seal() {}\n"
+		added  = "func (UnimplementedServer) Go() {}\n"
+	)
+	wider := strings.Replace(server, "\tDo()\n", "\tDo()\n\tGo()\n", 1)
+	further := strings.Replace(server, "\tseal()\n", "\tseal()\n\tother()\n", 1)
+	for _, tc := range []struct {
+		name, old, current string
+		incompatible       bool
+	}{
+		{"a method that the type to embed gets", server + base, wider + base + added, false},
+		{"a method that the type to embed lacks", server + base, wider + base, true},
+		{"no type to embed", server, wider, true},
+		{"the type to embed is an interface", server + "type UnimplementedServer interface{ Server }\n",
+			wider + "type UnimplementedServer interface{ Server }\n", true},
+		{"an unexported method", server + base, further + base + "func (UnimplementedServer) other() {}\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := CompareLines(listSource(t, modulePath+"/p", tc.old), listSource(t, modulePath+"/p", tc.current))
 			if d.Empty() || d.Incompatible() != tc.incompatible {
 				t.Errorf("incompatible is %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
 			}
@@ -448,16 +478,16 @@ const protoPath = modulePath + "/api/proto"
 func TestGoAPIGenerated(t *testing.T) {
 	const (
 		client    = "package p\n\ntype Client interface { Get() }\n"
-		server    = "package p\n\ntype Server interface { Get(); mustEmbed() }\ntype Embedded struct{}\nfunc (Embedded) Get() {}\nfunc (Embedded) mustEmbed() {}\n"
+		server    = "package p\n\ntype Server interface { Get(); mustEmbed() }\ntype UnimplementedServer struct{}\nfunc (UnimplementedServer) Get() {}\nfunc (UnimplementedServer) mustEmbed() {}\n"
 		stub      = "type stub struct{}\nfunc (stub) Get() {}\nvar _ Client = stub{}\n"
-		embedding = "type own struct{ Embedded }\nfunc (own) Get() {}\nvar _ Server = own{}\n"
+		embedding = "type own struct{ UnimplementedServer }\nfunc (own) Get() {}\nvar _ Server = own{}\n"
 	)
 	for _, tc := range []struct {
 		name, source, user, old, text string
 		stops                         bool
 	}{
 		{"client", client, stub, "Get() }", "Get(); Put() }", true},
-		{"server", server, embedding, "mustEmbed() }\n", "mustEmbed(); Put() }\nfunc (Embedded) Put() {}\n", false},
+		{"server", server, embedding, "mustEmbed() }\n", "mustEmbed(); Put() }\nfunc (UnimplementedServer) Put() {}\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			added := strings.Replace(tc.source, tc.old, tc.text, 1)

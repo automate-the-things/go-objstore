@@ -117,13 +117,45 @@ func TestPutFlushesDirectoryThatWasCreatedAgain(t *testing.T) {
 	}
 }
 
+// A directory that moves keeps its identity. A put in it flushes the parent that it is
+// in now, also when that is one it has been in before, and the next put does not.
+func TestPutFlushesDirectoryThatWasMoved(t *testing.T) {
+	store, dir := newKeyedStorage(t)
+	t.Cleanup(store.Close)
+	makeForeignDirs(t, dir, "x", "a", "b")
+	makeForeignDirs(t, dir, "y")
+	require.NoError(t, store.Put("x/a/b/object", strings.NewReader("content")))
+	require.NoError(t, store.Put("y/object", strings.NewReader("content")))
+	root, err := store.fsRoot()
+	require.NoError(t, err)
+	_, known := nameOfDirectory(root, "x")
+
+	flushed, _ := recordFlushes(t)
+	from := "x/a"
+	for _, move := range []struct{ to, parent string }{{"y/a", "y"}, {"y/c", "y"}, {"x/a", "x"}} {
+		require.NoError(t, os.Rename(filepath.Join(dir, from), filepath.Join(dir, move.to)))
+		from = move.to
+		*flushed = nil
+		require.NoError(t, store.Put(move.to+"/b/object", strings.NewReader("content")))
+		assert.Contains(t, *flushed, filepath.FromSlash(move.parent), move.to)
+		if !known {
+			continue // the file system does not tell the directories apart
+		}
+		assert.Len(t, *flushed, 1, move.to)
+		*flushed = nil
+		require.NoError(t, store.Put(move.to+"/b/object", strings.NewReader("content")))
+		assert.Empty(t, *flushed, move.to)
+	}
+}
+
 // The memory of flushed names does not grow without a limit.
 func TestNameMemoryIsBounded(t *testing.T) {
 	memory := nameMemory{limit: 2}
+	place := directoryPlace{entry: "a"}
 	for i := range uint64(5) {
-		memory.add(directoryName{inode: i})
-		assert.True(t, memory.has(directoryName{inode: i}), fmt.Sprint(i))
+		memory.add(directoryName{inode: i}, place)
+		assert.True(t, memory.has(directoryName{inode: i}, place), fmt.Sprint(i))
 		assert.LessOrEqual(t, len(memory.names), 2)
 	}
-	assert.False(t, memory.has(directoryName{inode: 0}))
+	assert.False(t, memory.has(directoryName{inode: 0}, place))
 }

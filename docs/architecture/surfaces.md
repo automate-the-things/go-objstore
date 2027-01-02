@@ -113,6 +113,8 @@ The two `TestWireSurface` tests send requests that are written out in `wire_test
 
 The help flag has lines at every command like any other flag: its type, its shorthand and the value it takes when none is given. They describe the flag that `cobra` adds, or the one that the command defines itself.
 
+A command that runs has an `accepts N arguments` line for each number of positional arguments from 0 to 8 that it accepts. After them it has a line for each further number up to its maximum, or `accepts more arguments` when it has no maximum. A maximum for a command that had none is therefore an incompatible change, whatever the maximum is, and so is a lower maximum. A higher maximum is an addition, and so is the end of a maximum.
+
 A flag group is a rule about flags that a command takes together. `command.txt` has a line for each at every command that runs and has all the flags of the group:
 
 - `required-exclusion`: a call cannot have both flags.
@@ -138,6 +140,8 @@ After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` an
 The guard loads the packages for every platform that `release.yml` builds (`releaseTargets` in `internal/surface/goapi_snapshot.go`), so it also sees a change in a file for Windows alone. On each platform it loads them without a build tag (`no-tags`), with the tag of each backend alone, and with all of them (`all-backends`), so it also sees an export that moves to a file with a build tag. A line that every platform has in every build is written once. Any other line ends with the platforms or the builds that have it, such as `// linux/amd64, linux/arm64`, `// with awss3, all-backends` or `// windows/amd64 with awss3`. The comparison runs for each build on each platform: a symbol that one of them loses is an incompatible change.
 
 A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. A struct whose fields are all exported has the line `field-order`, because another package can write it without field names. Under the freeze it keeps exactly those fields in that order: an added field, exported or not, stops such a literal from compiling, and two fields of one type that change places exchange their values with no error. A new method of an interface that a type of another module can implement is an incompatible change, because that type stops compiling. This holds for the generated `ObjectStoreClient` too, so a new RPC is an addition in the gRPC contract and an incompatible change in the Go API. A type that implements `ObjectStoreServer` has to embed a generated type and gets the method from `UnimplementedObjectStoreServer`, so there the new method is an addition.
+
+Such an interface has the kind `sealed-interface`. An interface gets it only when it has an unexported method and its package has a type with its name after `Unimplemented` that has all its methods. Every other interface with an unexported method has the kind `interface`, and a new method is an incompatible change: a type of another module can embed a type of the package for the unexported method and write the exported methods itself. A new unexported method is an incompatible change for both kinds.
 
 `TestSDKs` reads the source of the SDKs, so it needs no other language tool. To record a change of an SDK, run `make surface-update`.
 
