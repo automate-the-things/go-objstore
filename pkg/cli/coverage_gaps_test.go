@@ -310,7 +310,7 @@ func TestExistsCommand_StorageError(t *testing.T) {
 
 func TestArchiveCommandWithSettings_EmptySettingsFallback(t *testing.T) {
 	// When destinationSettings is empty the function should fall back to
-	// cfg.GetStorageSettings(). Archiving to "invalid" still fails, but the
+	// cfg.StorageSettings(). Archiving to "invalid" still fails, but the
 	// fallback branch must have been executed.
 	st := newMockLifecycleStorage()
 	st.data["obj.txt"] = []byte("data")
@@ -895,10 +895,10 @@ func TestFormatReplicationStatusTable_Disabled(t *testing.T) {
 }
 
 // -------------------------------------------------------------------
-// Config.GetStorageSettings – encryption branches
+// Config.StorageSettings – encryption branches
 // -------------------------------------------------------------------
 
-func TestGetStorageSettings_EncryptionFields(t *testing.T) {
+func TestStorageSettings_EncryptionFields(t *testing.T) {
 	cfg := &Config{
 		Backend:               "local",
 		BackendPath:           "/tmp/data",
@@ -908,7 +908,7 @@ func TestGetStorageSettings_EncryptionFields(t *testing.T) {
 		EncryptionBackendPath: "/etc/vault",
 		EncryptionKMSPath:     "/etc/kms",
 	}
-	settings := cfg.GetStorageSettings()
+	settings := cfg.StorageSettings()
 
 	if settings["encryption_enabled"] != "true" {
 		t.Errorf("encryption_enabled = %q, want \"true\"", settings["encryption_enabled"])
@@ -1131,7 +1131,7 @@ func TestArchiveCommandWithSettings_NilSettings(t *testing.T) {
 		BackendPath: t.TempDir(),
 	}
 	cmdCtx := &CommandContext{Storage: st, Config: cfg}
-	// Use local archiver (non-nil settings produced by GetStorageSettings).
+	// Use local archiver (non-nil settings produced by StorageSettings).
 	err := cmdCtx.ArchiveCommandWithSettings("obj.txt", "local", nil)
 	if err != nil {
 		t.Errorf("ArchiveCommandWithSettings nil settings failed: %v", err)

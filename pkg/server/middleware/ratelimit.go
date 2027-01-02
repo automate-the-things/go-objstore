@@ -275,27 +275,3 @@ func (l *RateLimiter) StreamInterceptor() grpc.StreamServerInterceptor {
 		return handler(srv, ss)
 	}
 }
-
-// RateLimitMiddleware creates a Gin middleware for rate limiting HTTP requests.
-//
-// Deprecated: Use NewRateLimiter and GinMiddleware so the limiter can be
-// stopped during server shutdown.
-func RateLimitMiddleware(config *RateLimitConfig, logger adapters.Logger) gin.HandlerFunc {
-	return NewRateLimiter(config, logger).GinMiddleware()
-}
-
-// RateLimitUnaryInterceptor creates a gRPC unary interceptor for rate limiting.
-//
-// Deprecated: Use NewRateLimiter and UnaryInterceptor so unary and stream
-// interceptors share one limiter that can be stopped during server shutdown.
-func RateLimitUnaryInterceptor(config *RateLimitConfig, logger adapters.Logger) grpc.UnaryServerInterceptor {
-	return NewRateLimiter(config, logger).UnaryInterceptor()
-}
-
-// RateLimitStreamInterceptor creates a gRPC stream interceptor for rate limiting.
-//
-// Deprecated: Use NewRateLimiter and StreamInterceptor so unary and stream
-// interceptors share one limiter that can be stopped during server shutdown.
-func RateLimitStreamInterceptor(config *RateLimitConfig, logger adapters.Logger) grpc.StreamServerInterceptor {
-	return NewRateLimiter(config, logger).StreamInterceptor()
-}

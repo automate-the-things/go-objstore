@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -484,7 +485,6 @@ func TestServer_StartHTTP_TLSBuildError(t *testing.T) {
 	badTLS := &adapters.TLSConfig{
 		Mode:          adapters.TLSModeServer,
 		ServerCertPEM: nil,
-		ServerKeyPEM:  nil,
 	}
 
 	server, err := NewServer(&ServerConfig{
@@ -1562,7 +1562,16 @@ func TestServer_StartHTTP_TLS_MinVersion(t *testing.T) {
 	storage := NewMockStorage()
 	initTestFacade(t, storage)
 
-	tlsCfg := adapters.NewTLSConfig().WithServerCertPEM(certPEM, keyPEM)
+	keyEnclave, err := enclave.NewMemory(keyPEM)
+	if err != nil {
+		t.Fatalf("NewMemory: %v", err)
+	}
+	tlsCfg := adapters.NewTLSConfig().WithServerKeyEnclave(certPEM, keyEnclave)
+	t.Cleanup(func() {
+		if err := tlsCfg.Destroy(); err != nil {
+			t.Errorf("Destroy: %v", err)
+		}
+	})
 	// Force MinVersion below TLS 1.2 to trigger the production floor.
 	tlsCfg.MinVersion = tls.VersionSSL30 //nolint:gosec -- intentional for coverage
 

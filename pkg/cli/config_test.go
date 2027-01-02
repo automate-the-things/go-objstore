@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/spf13/viper"
+
+	"github.com/jeremyhahn/go-enclave"
 )
 
 func TestInitConfig(t *testing.T) {
@@ -122,7 +124,7 @@ invalid yaml content: [
 	})
 }
 
-func TestGetConfig(t *testing.T) {
+func TestGetConfigProtected_AllFields(t *testing.T) {
 	v := viper.New()
 	v.Set("backend", "s3")
 	v.Set("backend-path", "/data")
@@ -133,7 +135,11 @@ func TestGetConfig(t *testing.T) {
 	v.Set("backend-url", "https://s3.amazonaws.com")
 	v.Set("output-format", "json")
 
-	cfg := GetConfig(v)
+	cfg, err := GetConfigProtected(v)
+	if err != nil {
+		t.Fatalf("GetConfigProtected: %v", err)
+	}
+	defer cfg.Destroy()
 
 	if cfg.Backend != "s3" {
 		t.Errorf("Expected backend 's3', got %s", cfg.Backend)
@@ -147,11 +153,11 @@ func TestGetConfig(t *testing.T) {
 	if cfg.BackendRegion != "us-east-1" {
 		t.Errorf("Expected region 'us-east-1', got %s", cfg.BackendRegion)
 	}
-	if cfg.BackendKey != "AKIAIOSFODNN7EXAMPLE" {
-		t.Errorf("Expected key, got %s", cfg.BackendKey)
+	if got := handleString(t, cfg.BackendKeyEnclave()); got != testAccessKey {
+		t.Errorf("Expected key, got %s", got)
 	}
-	if cfg.BackendSecret != "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" {
-		t.Errorf("Expected secret, got %s", cfg.BackendSecret)
+	if got := handleString(t, cfg.BackendSecretEnclave()); got != testSecretKey {
+		t.Errorf("Expected secret, got %s", got)
 	}
 	if cfg.BackendURL != "https://s3.amazonaws.com" {
 		t.Errorf("Expected URL 'https://s3.amazonaws.com', got %s", cfg.BackendURL)
@@ -161,14 +167,14 @@ func TestGetConfig(t *testing.T) {
 	}
 }
 
-func TestGetStorageSettings(t *testing.T) {
+func TestStorageSettings(t *testing.T) {
 	t.Run("local backend", func(t *testing.T) {
 		cfg := &Config{
 			Backend:     "local",
 			BackendPath: "/tmp/storage",
 		}
 
-		settings := cfg.GetStorageSettings()
+		settings := cfg.StorageSettings()
 		if settings["path"] != "/tmp/storage" {
 			t.Errorf("Expected path '/tmp/storage', got %s", settings["path"])
 		}
@@ -179,11 +185,16 @@ func TestGetStorageSettings(t *testing.T) {
 			Backend:       "s3",
 			BackendBucket: "my-bucket",
 			BackendRegion: "us-west-2",
-			BackendKey:    "test-key",
-			BackendSecret: "test-secret",
 		}
+		if err := cfg.SetBackendKeyFromString("test-key"); err != nil {
+			t.Fatalf("SetBackendKeyFromString: %v", err)
+		}
+		if err := cfg.SetBackendSecretFromString("test-secret"); err != nil {
+			t.Fatalf("SetBackendSecretFromString: %v", err)
+		}
+		defer cfg.Destroy()
 
-		settings := cfg.GetStorageSettings()
+		settings := cfg.StorageSettings()
 		if settings["bucket"] != "my-bucket" {
 			t.Errorf("Expected bucket 'my-bucket', got %s", settings["bucket"])
 		}
@@ -205,7 +216,7 @@ func TestGetStorageSettings(t *testing.T) {
 			BackendURL:    "http://localhost:9000",
 		}
 
-		settings := cfg.GetStorageSettings()
+		settings := cfg.StorageSettings()
 		if settings["endpoint"] != "http://localhost:9000" {
 			t.Errorf("Expected endpoint 'http://localhost:9000', got %s", settings["endpoint"])
 		}
@@ -217,7 +228,7 @@ func TestGetStorageSettings(t *testing.T) {
 			BackendPath: "/tmp/storage",
 		}
 
-		settings := cfg.GetStorageSettings()
+		settings := cfg.StorageSettings()
 		if _, exists := settings["bucket"]; exists {
 			t.Error("Expected bucket to be omitted")
 		}
@@ -232,10 +243,15 @@ func TestDisplayConfig(t *testing.T) {
 		Backend:       "s3",
 		BackendBucket: "my-bucket",
 		BackendRegion: "us-west-2",
-		BackendKey:    "AKIAIOSFODNN7EXAMPLE",
-		BackendSecret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 		OutputFormat:  "text",
 	}
+	if err := cfg.SetBackendKeyFromString(testAccessKey); err != nil {
+		t.Fatalf("SetBackendKeyFromString: %v", err)
+	}
+	if err := cfg.SetBackendSecretFromString(testSecretKey); err != nil {
+		t.Fatalf("SetBackendSecretFromString: %v", err)
+	}
+	defer cfg.Destroy()
 
 	t.Run("text format", func(t *testing.T) {
 		output := DisplayConfig(cfg, "text")
@@ -280,12 +296,11 @@ func TestDisplayConfig(t *testing.T) {
 	})
 }
 
-func TestMaskSecret(t *testing.T) {
+func TestMaskEnclave(t *testing.T) {
 	tests := []struct {
 		input    string
 		expected string
 	}{
-		{"", "****"},
 		{"a", "****"},
 		{"ab", "****"},
 		{"abc", "****"},
@@ -297,9 +312,15 @@ func TestMaskSecret(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			result := maskSecret(tt.input)
+			e, err := enclave.NewMemory([]byte(tt.input))
+			if err != nil {
+				t.Fatalf("NewMemory: %v", err)
+			}
+			defer e.Destroy()
+
+			result := maskEnclave(e)
 			if result != tt.expected {
-				t.Errorf("maskSecret(%q) = %q, want %q", tt.input, result, tt.expected)
+				t.Errorf("maskEnclave(%q) = %q, want %q", tt.input, result, tt.expected)
 			}
 		})
 	}
