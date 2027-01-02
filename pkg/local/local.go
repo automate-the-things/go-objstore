@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"log"
@@ -58,6 +59,12 @@ type Local struct {
 	// temporary file exists in it; pruneEmptyDirs holds the write side while
 	// it removes directories. Writers never block one another.
 	pruneMu sync.RWMutex
+
+	// objectMu keeps an object and its sidecar together: a writer holds the
+	// lock of the key from the rename of the object to that of the sidecar, so
+	// metadata read under it is that of the current object. It is taken after
+	// the data has been read from the caller, and before pruneMu.
+	objectMu [64]sync.RWMutex
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -349,46 +356,16 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		dataToWrite = encryptedData
 	}
 
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, dataToWrite)
-		size = n
-		return werr
-	}); err != nil {
+	if metadata == nil {
+		metadata = &common.Metadata{}
+	}
+	if err := l.storeObject(root, key, dataToWrite, metadata, encrypter); err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
 
-	// Create or update metadata
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
-	metadata.Size = size
-	metadata.LastModified = time.Now()
-
-	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
-	if err == nil {
-		metadata.ETag = objectETag(info.ModTime(), size)
-	}
-
-	// Add at-rest encryption metadata if encrypted
-	// Use separate field names to avoid conflict with client-side DEK encryption
-	if encrypter != nil {
-		if metadata.Custom == nil {
-			metadata.Custom = make(map[string]string)
-		}
-		metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
-		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
-	}
-
-	if err := l.saveMetadata(key, metadata); err != nil {
-		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
-		return err
-	}
-
 	// Log successful operation with details
-	sizeStr := formatBytes(size)
+	sizeStr := formatBytes(metadata.Size)
 	log.Printf("[LOCAL] ✓ PUT '%s' → %s (%s)", key, path, sizeStr)
 	if metadata.ContentType != "" {
 		log.Printf("        Content-Type: %s", metadata.ContentType)
@@ -411,6 +388,59 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		})
 	}
 
+	return nil
+}
+
+// objectLock returns the lock of the object at name.
+func (l *Local) objectLock(name string) *sync.RWMutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(name))
+	return &l.objectMu[h.Sum32()%uint32(len(l.objectMu))]
+}
+
+// storeObject writes the object key from data, which enc has encrypted when it
+// is not nil, and then its sidecar. It fills in the size, the time, the ETag
+// and the encryption fields of metadata.
+func (l *Local) storeObject(
+	root *os.Root, key string, data io.Reader, metadata *common.Metadata, enc common.Encrypter,
+) error {
+	name := rootName(key)
+	mu, locked := l.objectLock(name), false
+	defer func() {
+		if locked {
+			mu.Unlock()
+		}
+	}()
+	var size int64
+	err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+		n, werr := io.Copy(w, data)
+		size = n
+		return werr
+	}, func() {
+		mu.Lock()
+		locked = true
+	})
+	if err != nil {
+		return err
+	}
+
+	metadata.Size = size
+	metadata.LastModified = time.Now()
+	// The modification time serves as a simple ETag.
+	if info, err := root.Stat(name); err == nil {
+		metadata.ETag = objectETag(info.ModTime(), size)
+	}
+	// These field names differ from those of client-side DEK encryption.
+	if enc != nil {
+		if metadata.Custom == nil {
+			metadata.Custom = make(map[string]string)
+		}
+		metadata.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
+		metadata.Custom["at_rest_encryption_key_id"] = enc.KeyID()
+	}
+	if err := l.saveMetadata(key, metadata); err != nil {
+		return fmt.Errorf("save the metadata: %w", err)
+	}
 	return nil
 }
 
@@ -523,7 +553,11 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err != nil {
 		return err
 	}
-	info, err := root.Stat(rootName(key))
+	name := rootName(key)
+	mu := l.objectLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+	info, err := root.Stat(name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
@@ -579,9 +613,11 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	}
 
 	// Delete metadata file if it exists
+	mu := l.objectLock(name)
+	mu.Lock()
 	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
-
 	err = root.Remove(name)
+	mu.Unlock()
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -839,7 +875,8 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
-// saveMetadata saves metadata to a sidecar file.
+// saveMetadata saves metadata to a sidecar file. The caller holds the lock of
+// the object.
 func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -873,7 +910,7 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	return writeObjectAtomic(root, &l.pruneMu, metadataName, 0600, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
-	})
+	}, nil)
 }
 
 // loadMetadata loads metadata from a sidecar file.
@@ -886,7 +923,11 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := root.ReadFile(rootName(key) + metadataSuffix)
+	name := rootName(key)
+	mu := l.objectLock(name)
+	mu.RLock()
+	data, err := root.ReadFile(name + metadataSuffix)
+	mu.RUnlock()
 	if err != nil {
 		if os.IsNotExist(err) {
 			// If metadata file doesn't exist, return error
@@ -960,15 +1001,18 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
 func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, nil, name, mode, false, write)
+	return writeAtomic(root, nil, name, mode, false, write, nil)
 }
 
 // writeObjectAtomic is writeFileAtomic for a file whose directory may not exist
 // yet. Deleting an object prunes the directories it leaves empty, so the
 // directory is created, and the temp file made in it, while holding off the
-// prune of mu's store (see createObjectTemp).
-func writeObjectAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, mu, name, mode, true, write)
+// prune of mu's store (see createObjectTemp). beforeRename, when not nil, is
+// called once the file is written and durable, right before its rename.
+func writeObjectAtomic(
+	root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, write func(io.Writer) error, beforeRename func(),
+) error {
+	return writeAtomic(root, mu, name, mode, true, write, beforeRename)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1076,7 +1120,10 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 	}
 }
 
-func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
+func writeAtomic(
+	root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool,
+	write func(io.Writer) error, beforeRename func(),
+) error {
 	// A target that is a symlink leading out of the root is refused. The
 	// rename below would only replace the link, but the caller asked to
 	// write through it, which the root forbids.
@@ -1124,6 +1171,9 @@ func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode,
 		return err
 	}
 
+	if beforeRename != nil {
+		beforeRename()
+	}
 	if err := root.Rename(tmpName, name); err != nil {
 		return err
 	}
