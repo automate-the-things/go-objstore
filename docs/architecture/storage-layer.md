@@ -42,7 +42,7 @@ Context-aware versions of basic operations that support cancellation and timeout
 
 All backends implement the complete interface, ensuring consistent behavior across different storage systems.
 
-The atomic create `PutIfAbsent`, which stores an object only when its key is free, is not part of `Storage` but the optional interface `common.ConditionalPutter`, found by a type assertion. The `local` and `memory` backends have it, and so does the encrypting wrapper over them; for any other backend the facade returns `common.ErrNotSupported`.
+The atomic create `PutIfAbsent`, which stores an object only when its key is free, is not part of `Storage` but the optional interface `common.ConditionalPutter`, found by a type assertion. The `local`, `memory` and `s3` backends have it, and so does the encrypting wrapper over them; for any other backend the facade returns `common.ErrNotSupported`. `s3` refuses the call with the same error when a custom `endpoint` is set and [`endpointConditionalPut`](../configuration/storage-backends.md#conditional-puts-on-a-custom-endpoint) is not `"true"`.
 
 ## Backend Implementations
 
