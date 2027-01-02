@@ -477,9 +477,13 @@ func (s *Syncer) Close() error {
 // counts as failed and stays pending, until MarkProcessed is called for its key.
 // v0.9.2-alpha and earlier recorded the key of the caller. When such a key goes through a
 // link to a directory, the links in the store tell the object. When they do not, as when
-// a link leads out of the store, a deleted object is still there, or the destination has
-// an object under the recorded name and one under the name that the link leads to, the
-// change counts as failed and stays pending in the same way.
+// a link leads out of the store, a deleted object is still there, the destination has
+// an object under the recorded name and one under the name that the link leads to, or has
+// neither and cannot be listed, the change counts as failed and stays pending in the same
+// way. This also holds when the source prefix covers only one of the two names. A delete
+// whose only copy has a name outside the source prefix removes nothing and is marked as
+// processed. No later change replaces one whose object is not told: a later change with
+// the same key is applied, and stays pending as long as the earlier one does.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -512,34 +516,34 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		adapters.Field{Key: "unprocessed_changes", Value: len(changes)})
 
 	// Process each change
-	unsettled := map[string][]pendingEvent{}
+	unsettled := newUnsettledChanges()
 	for i, change := range changes {
 		if err := s.validateRecordedKey(ctx, change.Key); err != nil {
+			unsettled.addUnknown(change)
 			s.reportFailed(ctx, result, change, "Change has an invalid key", err)
 			continue
 		}
 		name, err := s.listedName(change.Key)
 		if err != nil {
+			unsettled.addUnknown(change)
 			s.reportFailed(ctx, result, change, "The object of a change cannot be told", err)
 			continue
 		}
 		if name != change.Key { // a link can lead to a name that the source refuses
 			if err := s.validateRecordedKey(ctx, name); err != nil {
+				unsettled.addUnknown(change)
 				s.reportFailed(ctx, result, change, "Change leads to an invalid key", err)
 				continue
 			}
 		}
-		covered := s.coveredNames(change, name)
-		if len(covered) == 0 {
-			_ = s.settle(ctx, result, change, "outside the source prefix", acknowledge)
+		names := s.possibleNames(change, name)
+		if !slices.ContainsFunc(names, s.inScope) {
+			s.settleOutside(ctx, result, unsettled, change, acknowledge)
 			continue
 		}
-		err = s.checkLinkedDelete(ctx, change, name, covered, changes[i+1:])
-		if err == nil {
-			covered, err = s.oneCopy(ctx, covered)
-		}
+		about, err := s.objectOf(ctx, change, names, changes[i+1:])
 		if err != nil {
-			unsettled[name] = append(unsettled[name], change)
+			unsettled.addUnknown(change)
 			s.reportFailed(ctx, result, change, "The object of a change cannot be told", err)
 			continue
 		}
@@ -549,9 +553,9 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		switch change.Operation {
 		case operationPut:
 			// Sync the object
-			size, err = s.SyncObject(ctx, name)
+			size, err = s.SyncObject(ctx, about.name)
 			if err != nil {
-				unsettled[name] = append(unsettled[name], change)
+				unsettled.add(about.name, change)
 				result.Failed++
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 				s.logger.Error(ctx, "Object sync failed",
@@ -561,16 +565,18 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			} else {
 				result.Synced++
 				result.BytesTotal += size
-				unsettled[name] = s.settleApplied(ctx, result, unsettled[name], change, acknowledge)
+				s.settleApplied(ctx, result, unsettled, about.name, change, acknowledge)
 			}
 
 		case operationDelete:
 			// Delete from destination. An object that is not there needs no
 			// delete: an earlier sync can have deleted it without marking the
 			// change as processed.
-			err = s.deleteCovered(ctx, covered)
+			if !about.absent {
+				err = s.deleteCopy(ctx, about.name)
+			}
 			if err != nil {
-				unsettled[name] = append(unsettled[name], change)
+				unsettled.add(about.name, change)
 				result.Failed++
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 				s.logger.Error(ctx, "Object delete failed",
@@ -578,14 +584,16 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 					adapters.Field{Key: fieldOperation, Value: operationDelete},
 					adapters.Field{Key: fieldError, Value: err.Error()})
 			} else {
-				result.Deleted++
-				unsettled[name] = s.settleApplied(ctx, result, unsettled[name], change, acknowledge)
+				if !about.outside {
+					result.Deleted++
+				}
+				s.settleApplied(ctx, result, unsettled, about.name, change, acknowledge)
 			}
 
 		default:
 			// Only a change log of another type hands one out. The change stays
 			// pending, and a later change of the object replaces it.
-			unsettled[name] = append(unsettled[name], change)
+			unsettled.add(about.name, change)
 			result.Failed++
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v: %q", change.Key, errOperationUnsupported, change.Operation))
 			s.logger.Error(ctx, "Unknown operation in change log",
@@ -739,26 +747,65 @@ func linkTarget(root *os.Root, name string) (string, error) {
 	return root.Readlink(filepath.FromSlash(name))
 }
 
-// coveredNames returns the names at the destination that a change is about and that the
-// policy covers: the listed name of the object, and for a delete also the recorded name
-// when it goes through a link. The directory can have become a link after the delete was
-// recorded, and the source lists no object under such a name.
-func (s *Syncer) coveredNames(change pendingEvent, name string) []string {
+// possibleNames returns the names that the object of a change can have at the destination:
+// the listed name, and for a delete also the recorded name when it goes through a link.
+// The directory can have become a link after the delete was recorded, and the source lists
+// no object under such a name.
+func (s *Syncer) possibleNames(change pendingEvent, name string) []string {
 	names := []string{name}
 	if spelled := s.spelledName(change.Key); change.Operation == operationDelete && spelled != name {
 		names = append(names, spelled)
 	}
-	return slices.DeleteFunc(names, func(name string) bool { return !s.inScope(name) })
+	return names
+}
+
+// changedObject is the object that a change is about.
+type changedObject struct {
+	// name is the name of the object at the destination, which the policy covers.
+	name string
+	// absent tells that the destination has no such object, so a delete has nothing to do.
+	absent bool
+	// outside tells that the policy does not cover the copy of a deleted object. Then name
+	// is the other name that the delete can be about, and nothing is there.
+	outside bool
+}
+
+// objectOf returns which object a change is about. The names are those of possibleNames,
+// and the policy covers at least one of them. A delete with two names is about the one
+// object that the destination has, and the source prefix of the policy applies only after
+// both names were looked up: a copy that the policy does not cover counts as well. An
+// error means that the log and the stores do not tell the object.
+func (s *Syncer) objectOf(ctx context.Context, change pendingEvent, names []string, later []pendingEvent) (changedObject, error) {
+	if len(names) < 2 {
+		return changedObject{name: names[0]}, nil
+	}
+	if err := s.checkLinkedDelete(ctx, change, names[0], later); err != nil {
+		return changedObject{}, err
+	}
+	copies, err := s.copiesOf(ctx, names)
+	if err != nil {
+		return changedObject{}, err
+	}
+	if len(copies) > 1 {
+		return changedObject{}, errTwoCopies
+	}
+	if len(copies) == 1 && s.inScope(copies[0]) {
+		return changedObject{name: copies[0]}, nil
+	}
+	covered := names[slices.IndexFunc(names, s.inScope)]
+	if len(copies) == 0 {
+		if err := s.checkDestination(ctx, covered); err != nil {
+			return changedObject{}, err
+		}
+	}
+	return changedObject{name: covered, absent: true, outside: len(copies) == 1}, nil
 }
 
 // checkLinkedDelete returns an error for a delete that was recorded through a link while
 // the source has the object that the link leads to. The link can lead to another
 // directory than at the time of the delete, so the delete may be about another object. A
 // put of the same key later in the log tells that the object is a new one.
-func (s *Syncer) checkLinkedDelete(ctx context.Context, change pendingEvent, name string, covered []string, later []pendingEvent) error {
-	if change.Operation != operationDelete || name == s.spelledName(change.Key) || !slices.Contains(covered, name) {
-		return nil
-	}
+func (s *Syncer) checkLinkedDelete(ctx context.Context, change pendingEvent, name string, later []pendingEvent) error {
 	if slices.ContainsFunc(later, func(other pendingEvent) bool {
 		return other.Key == change.Key && other.Operation == operationPut
 	}) {
@@ -774,15 +821,10 @@ func (s *Syncer) checkLinkedDelete(ctx context.Context, change pendingEvent, nam
 	return nil
 }
 
-// oneCopy returns which of the names that a delete covers is at the destination. The
-// delete is about one object, so with an object under each of two names it cannot tell
-// which one to remove, and returns an error.
-func (s *Syncer) oneCopy(ctx context.Context, covered []string) ([]string, error) {
-	if len(covered) < 2 {
-		return covered, nil
-	}
+// copiesOf returns which of the names are at the destination.
+func (s *Syncer) copiesOf(ctx context.Context, names []string) ([]string, error) {
 	var copies []string
-	for _, name := range covered {
+	for _, name := range names {
 		stored, err := s.dest.Exists(ctx, name)
 		if err != nil && !errors.Is(err, syscall.ENOTDIR) { // a file in place of its directory
 			return nil, fmt.Errorf("failed to look for the copies of a deleted object: %w", err)
@@ -791,27 +833,31 @@ func (s *Syncer) oneCopy(ctx context.Context, covered []string) ([]string, error
 			copies = append(copies, name)
 		}
 	}
-	if len(copies) > 1 {
-		return nil, errTwoCopies
-	}
 	return copies, nil
 }
 
-// deleteCovered deletes the names at the destination. A name that is not there needs no
-// delete.
-func (s *Syncer) deleteCovered(ctx context.Context, names []string) error {
-	for _, name := range names {
-		err := s.dest.DeleteWithContext(ctx, name)
-		if errors.Is(err, common.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		// Audit log
-		_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
-			"", "", "", name, "", "", 0, "success", nil)
+// checkDestination returns an error when the destination cannot be listed. Exists of some
+// backends also answers that an object is not there when its bucket is missing, so that
+// answer alone does not tell that the destination has no copy.
+func (s *Syncer) checkDestination(ctx context.Context, name string) error {
+	if _, err := s.dest.ListWithOptions(ctx, &common.ListOptions{Prefix: name, MaxResults: 1}); err != nil {
+		return fmt.Errorf("failed to list the destination of a deleted object: %w", err)
 	}
+	return nil
+}
+
+// deleteCopy deletes an object at the destination. One that is not there needs no delete.
+func (s *Syncer) deleteCopy(ctx context.Context, name string) error {
+	err := s.dest.DeleteWithContext(ctx, name)
+	if errors.Is(err, common.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Audit log
+	_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
+		"", "", "", name, "", "", 0, "success", nil)
 	return nil
 }
 
@@ -835,30 +881,96 @@ func (s *Syncer) inScope(name string) bool {
 	return strings.HasPrefix(name, prefix)
 }
 
-// errEarlierChangePending is the error for a change that was applied and stays pending
-// because an earlier one of the same object does.
+// errEarlierChangePending is the error for a change that was handled and stays pending
+// because an earlier one of the same object, or with the same key, does.
 var errEarlierChangePending = errors.New("an earlier change of the same object is still pending")
 
-// settleApplied acknowledges a change that was applied, after the earlier changes of the
-// same object that are not acknowledged yet. An acknowledgement goes by the key, so it
-// leaves out an earlier change with another spelling of it, and a delete that ran again
-// later would remove the object that a newer put has copied. It returns the changes that
-// stay pending. While an earlier one does, so does the new one: the next sync then
-// applies all of them in their order.
-func (s *Syncer) settleApplied(ctx context.Context, result *common.SyncResult, earlier []pendingEvent, change pendingEvent, acknowledge func(pendingEvent) error) []pendingEvent {
+// unsettledChanges are the changes of one sync that were read and stay pending.
+type unsettledChanges struct {
+	// byObject has the changes of each known object, in the order of the log.
+	byObject map[string][]pendingEvent
+	// byKey has the object that the changes with a recorded key are about.
+	byKey map[string]keyObject
+}
+
+// keyObject is the object of the unsettled changes with one key.
+type keyObject struct {
+	name string
+	// unknown tells that the object of one of the changes cannot be told, or that they are
+	// about different objects.
+	unknown bool
+}
+
+func newUnsettledChanges() *unsettledChanges {
+	return &unsettledChanges{byObject: map[string][]pendingEvent{}, byKey: map[string]keyObject{}}
+}
+
+// add keeps a change of a known object whose operation failed or that could not be
+// acknowledged.
+func (u *unsettledChanges) add(name string, change pendingEvent) {
+	u.byObject[name] = append(u.byObject[name], change)
+	known, ok := u.byKey[change.Key]
+	u.byKey[change.Key] = keyObject{name: name, unknown: ok && (known.unknown || known.name != name)}
+}
+
+// addUnknown keeps a change whose object cannot be told. No later change replaces it.
+func (u *unsettledChanges) addUnknown(change pendingEvent) {
+	u.byKey[change.Key] = keyObject{unknown: true}
+}
+
+// replaceable tells whether a change of the object name replaces every unsettled change
+// with the key. An acknowledgement goes by the key, so without this check it would also
+// mark a change of another object, or one whose object cannot be told.
+func (u *unsettledChanges) replaceable(key, name string) bool {
+	known, ok := u.byKey[key]
+	return !ok || !known.unknown && known.name == name
+}
+
+// settleApplied acknowledges a change of the object name that was applied, after the
+// earlier changes of the same object that are not acknowledged yet. An acknowledgement
+// goes by the key, so it leaves out an earlier change with another spelling of it, and a
+// delete that ran again later would remove the object that a newer put has copied. While
+// an earlier change of the object or with the same key stays pending, so does the new one:
+// the next sync then applies all of them in their order.
+func (s *Syncer) settleApplied(ctx context.Context, result *common.SyncResult, unsettled *unsettledChanges, name string, change pendingEvent, acknowledge func(pendingEvent) error) {
+	wait := func(pendingEvent) error { return errEarlierChangePending }
+	if !unsettled.replaceable(change.Key, name) {
+		_ = s.settle(ctx, result, change, "applied", wait)
+		unsettled.add(name, change)
+		return
+	}
+	earlier := unsettled.byObject[name]
 	for i, event := range earlier {
 		if event.Key == change.Key {
 			continue // acknowledged together with the change
 		}
-		if !s.settle(ctx, result, event, "replaced by a later change", acknowledge) {
-			_ = s.settle(ctx, result, change, "applied", func(pendingEvent) error { return errEarlierChangePending })
-			return append(earlier[i:], change)
+		replace := acknowledge
+		if !unsettled.replaceable(event.Key, name) {
+			replace = wait
+		}
+		if !s.settle(ctx, result, event, "replaced by a later change", replace) {
+			_ = s.settle(ctx, result, change, "applied", wait)
+			unsettled.byObject[name] = earlier[i:]
+			unsettled.add(name, change)
+			return
 		}
 	}
-	if !s.settle(ctx, result, change, "applied", acknowledge) {
-		return []pendingEvent{change}
+	for _, event := range earlier {
+		delete(unsettled.byKey, event.Key)
 	}
-	return nil
+	delete(unsettled.byObject, name)
+	if !s.settle(ctx, result, change, "applied", acknowledge) {
+		unsettled.add(name, change)
+	}
+}
+
+// settleOutside acknowledges a change that the policy does not cover. It stays pending
+// while an earlier change with the same key does, which is about another object.
+func (s *Syncer) settleOutside(ctx context.Context, result *common.SyncResult, unsettled *unsettledChanges, change pendingEvent, acknowledge func(pendingEvent) error) {
+	if _, ok := unsettled.byKey[change.Key]; ok {
+		acknowledge = func(pendingEvent) error { return errEarlierChangePending }
+	}
+	_ = s.settle(ctx, result, change, "outside the source prefix", acknowledge)
 }
 
 // settle acknowledges a change that was applied or that the policy does not cover, as

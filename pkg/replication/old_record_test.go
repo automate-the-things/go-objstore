@@ -15,6 +15,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -49,6 +50,8 @@ type linkedStores struct {
 	stored []string
 	copied []string
 	log    []string
+	// dest replaces the destination of the sync, when it is set.
+	dest func(common.Storage) common.Storage
 }
 
 // sync applies the log and returns the result, the keys at the destination and the keys
@@ -94,6 +97,9 @@ func (l linkedStores) sync(t *testing.T) (result *common.SyncResult, copied, pen
 	require.NoError(t, err)
 	if l.moved != nil {
 		l.moved()
+	}
+	if l.dest != nil {
+		syncer.dest = l.dest(syncer.dest)
 	}
 	result, err = syncer.SyncIncremental(context.Background(), changes)
 	require.NoError(t, err)
@@ -246,10 +252,10 @@ func TestOldDeleteIsAboutOneObject(t *testing.T) {
 		"recorded name": {before: []string{"reports/x", "archive/y"}, log: deleted, copied: []string{"archive/y"}},
 		"listed name":   {before: []string{"reports/y", "archive/x"}, log: deleted, copied: []string{"reports/y"}},
 		"no copy":       {before: []string{"reports", "archive/y"}, log: deleted, copied: []string{"reports", "archive/y"}},
-		"both names and a new put, which replaces the delete": {
+		"both names and a new put, which does not tell the object of the delete": {
 			stored: []string{"archive/x"},
 			before: []string{"reports/x", "archive/x"}, log: append(deleted, oldRecord("put", "reports/x")),
-			copied: []string{"reports/x", "archive/x"}, failed: 1,
+			copied: []string{"reports/x", "archive/x"}, pending: []string{"reports/x", "reports/x"}, failed: 1,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -261,7 +267,8 @@ func TestOldDeleteIsAboutOneObject(t *testing.T) {
 			}.sync(t)
 			require.Equal(t, test.failed, result.Failed)
 			if test.failed > 0 {
-				require.Equal(t, []string{"reports/x: " + errTwoCopies.Error()}, result.Errors)
+				require.Equal(t, "reports/x: "+errTwoCopies.Error(), result.Errors[0])
+				require.Len(t, result.Errors, len(test.pending))
 				require.Zero(t, result.Deleted)
 			} else {
 				require.Equal(t, 1, result.Deleted)
@@ -270,6 +277,136 @@ func TestOldDeleteIsAboutOneObject(t *testing.T) {
 			require.Equal(t, test.pending, pending)
 		})
 	}
+}
+
+// The source prefix applies after both names of a deleted object were looked up. So a copy
+// outside the prefix keeps the delete from removing another object, and is never removed.
+func TestOldDeleteAndSourcePrefix(t *testing.T) {
+	for name, test := range map[string]struct {
+		prefix                 string
+		stored, before, copied []string
+		deleted                int
+		want                   error
+	}{
+		"both names, listed name covered":     {prefix: "live/", before: []string{"old/x", "live/x"}, copied: []string{"old/x", "live/x"}, want: errTwoCopies},
+		"both names, recorded name covered":   {prefix: "old/", before: []string{"old/x", "live/x"}, copied: []string{"old/x", "live/x"}, want: errTwoCopies},
+		"recorded name, listed name covered":  {prefix: "live/", before: []string{"old/x"}, copied: []string{"old/x"}},
+		"listed name, recorded name covered":  {prefix: "old/", before: []string{"live/x"}, copied: []string{"live/x"}},
+		"listed name, covered":                {prefix: "live/", before: []string{"live/x", "live/y"}, copied: []string{"live/y"}, deleted: 1},
+		"recorded name, covered":              {prefix: "old/", before: []string{"old/x", "live/y"}, copied: []string{"live/y"}, deleted: 1},
+		"both names, none covered":            {prefix: "other/", before: []string{"old/x", "live/x"}, copied: []string{"old/x", "live/x"}},
+		"object is present, recorded covered": {prefix: "old/", stored: []string{"live/x"}, before: []string{"old/x"}, copied: []string{"old/x"}, want: errLinkedObjectStored},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, copied, pending := linkedStores{
+				prefix: test.prefix,
+				links:  map[string]string{"old": "live"},
+				stored: append([]string{"live/z"}, test.stored...),
+				copied: test.before,
+				log:    []string{oldRecord("delete", "old/x")},
+			}.sync(t)
+			require.ElementsMatch(t, test.copied, copied)
+			require.Equal(t, test.deleted, result.Deleted)
+			if test.want == nil {
+				require.Empty(t, result.Errors)
+				require.Empty(t, pending)
+				return
+			}
+			require.Equal(t, []string{"old/x: " + test.want.Error()}, result.Errors)
+			require.Equal(t, 1, result.Failed)
+			require.Equal(t, []string{"old/x"}, pending)
+		})
+	}
+}
+
+// failingDeletes is a destination that refuses each delete.
+type failingDeletes struct{ common.Storage }
+
+func (failingDeletes) DeleteWithContext(context.Context, string) error {
+	return errors.New("delete failed")
+}
+
+// A later change acknowledges only the earlier ones that are about its object. A delete
+// whose object is not told, or is another one with the same key, stays pending, and a
+// change with its key waits for it.
+func TestOldDeleteIsNotReplacedByOtherObject(t *testing.T) {
+	for name, test := range map[string]struct {
+		prefix              string
+		before, log, copied []string
+		dest                func(common.Storage) common.Storage
+		pending             []string
+		synced              int
+	}{
+		"put of the listed name": {
+			before:  []string{"old/x", "live/x"},
+			log:     []string{oldRecord("delete", "old/x"), oldRecord("put", "live/x")},
+			copied:  []string{"old/x", "live/x"},
+			pending: []string{"old/x"}, synced: 1,
+		},
+		"put with the recorded key, outside the prefix": {
+			prefix:  "old/",
+			before:  []string{"old/x", "live/x"},
+			log:     []string{oldRecord("delete", "old/x"), oldRecord("put", "old/x")},
+			copied:  []string{"old/x", "live/x"},
+			pending: []string{"old/x", "old/x"},
+		},
+		"failed delete of the recorded name": {
+			before: []string{"old/x"},
+			log:    []string{oldRecord("delete", "old/x"), oldRecord("put", "old/x"), oldRecord("put", "live/x")},
+			dest:   func(store common.Storage) common.Storage { return failingDeletes{store} },
+			copied: []string{"old/x", "live/x"}, synced: 2,
+			pending: []string{"old/x", "old/x", "live/x"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, copied, pending := linkedStores{
+				prefix: test.prefix,
+				links:  map[string]string{"old": "live"},
+				stored: []string{"live/x"},
+				copied: test.before,
+				log:    test.log,
+				dest:   test.dest,
+			}.sync(t)
+			require.Equal(t, 1, result.Failed)
+			require.Zero(t, result.Deleted)
+			require.Equal(t, test.synced, result.Synced)
+			require.ElementsMatch(t, test.copied, copied)
+			require.Equal(t, test.pending, pending)
+		})
+	}
+}
+
+// errNoBucket is the error of missingBucket.
+var errNoBucket = errors.New("the bucket does not exist")
+
+// missingBucket is a destination without its bucket. As in a cloud backend, Exists then
+// answers that an object is not there.
+type missingBucket struct{ common.Storage }
+
+func (missingBucket) Exists(context.Context, string) (bool, error) { return false, nil }
+
+func (missingBucket) DeleteWithContext(context.Context, string) error { return errNoBucket }
+
+func (missingBucket) ListWithOptions(context.Context, *common.ListOptions) (*common.ListResult, error) {
+	return nil, errNoBucket
+}
+
+// A delete without a copy under either name stays pending when the destination cannot be
+// read.
+func TestOldDeleteWithoutDestination(t *testing.T) {
+	result, copied, pending := linkedStores{
+		links:  map[string]string{"old": "live"},
+		stored: []string{"live/z"},
+		copied: []string{"live/x"},
+		log:    []string{oldRecord("delete", "old/x")},
+		dest:   func(store common.Storage) common.Storage { return missingBucket{store} },
+	}.sync(t)
+	require.Equal(t, 1, result.Failed)
+	require.Zero(t, result.Deleted)
+	require.Len(t, result.Errors, 1)
+	require.Contains(t, result.Errors[0], errNoBucket.Error())
+	require.Equal(t, []string{"live/x"}, copied)
+	require.Equal(t, []string{"old/x"}, pending)
 }
 
 // A key that the configured source refuses names no object of it, so its delete stays
