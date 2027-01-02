@@ -42,6 +42,18 @@ func openLocal(t *testing.T, dir string) *local.Local {
 	return store
 }
 
+// openPersistent opens a store that keeps its policies in a file. Its manager
+// accepts an archive policy without a destination, the in-memory one does not.
+func openPersistent(t *testing.T) *local.Local {
+	t.Helper()
+	needsStoreLock(t)
+	store := new(local.Local)
+	if err := store.Configure(map[string]string{"path": t.TempDir(), "lifecycleManagerType": "persistent"}, common.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 // fill stores the policies and the keys, each with its own name as content and
 // older than a retention of 1.
 func fill(t *testing.T, store common.Storage, policies []common.LifecyclePolicy, keys ...string) {
@@ -191,7 +203,7 @@ func TestApplyPolicies_ArchiveWithoutDestination(t *testing.T) {
 	needsStoreLock(t)
 	for name, retention := range map[string]time.Duration{"objects due": 1, "no object due": time.Hour} {
 		t.Run(name, func(t *testing.T) {
-			store := &countingLocal{Local: openLocal(t, t.TempDir())}
+			store := &countingLocal{Local: openPersistent(t)}
 			fill(t, store, []common.LifecyclePolicy{
 				{ID: "keep-copy", Prefix: "data/", Retention: retention, Action: "archive"},
 				{ID: "expire", Prefix: "logs/", Retention: 1, Action: "delete"},
@@ -216,7 +228,7 @@ func TestApplyPolicies_ArchiveWithoutDestination(t *testing.T) {
 // TestApplyPolicies_DestinationLostDuringPass: a policy added again without its
 // destination while the pass lists ends there. The next pass names it.
 func TestApplyPolicies_DestinationLostDuringPass(t *testing.T) {
-	store, archiver := openLocal(t, t.TempDir()), newRecordingArchiver(t)
+	store, archiver := openPersistent(t), newRecordingArchiver(t)
 	policy := common.LifecyclePolicy{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver}
 	fill(t, store, []common.LifecyclePolicy{policy}, "data/a", "data/b")
 

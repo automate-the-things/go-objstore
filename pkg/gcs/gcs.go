@@ -294,12 +294,6 @@ const archiveStorageClass = "ARCHIVE"
 // It changes nothing and returns an error that wraps common.ErrObjectChanged when
 // another client changed the bucket's metadata during the call.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
-	if policy.ID == "" {
-		return common.ErrInvalidPolicy
-	}
-	if policy.Action != actionDelete && policy.Action != lifecycleActionArchive {
-		return common.ErrInvalidPolicy
-	}
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
