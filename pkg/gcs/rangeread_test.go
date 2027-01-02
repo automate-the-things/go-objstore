@@ -39,6 +39,30 @@ func TestRangeRead(t *testing.T) {
 	})
 }
 
+func TestGetRange_NotConfigured(t *testing.T) {
+	manager, err := NewManager(map[string]string{"project": "proj", "skip_client": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// skip_client leaves the manager without the client it has in use.
+	manager.client = newSvcStore("bucket-one").client()
+	tests := []struct {
+		name  string
+		store common.Storage
+		want  error
+	}{
+		{"New", New(), common.ErrNotConfigured},
+		{"NewManager", manager, common.ErrBucketNotSet},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := common.ReadRange(context.Background(), tt.store, "k", common.ByteRange{}); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
 // TestGetRange_PinsGeneration checks the requests the SDK client sends: the
 // bytes are asked for under both conditions, and compressed as they are
 // stored.
