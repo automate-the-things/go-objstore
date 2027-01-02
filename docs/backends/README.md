@@ -180,9 +180,13 @@ The table covers the methods of the `Storage` interface:
 The bucket and multipart methods are not in the table. On every backend, `s3`
 included, they return an error that matches `context.Canceled` when the context
 is already cancelled at the call and the configuration and the arguments passed
-validation. A validation error comes first: `ListBuckets` of `local` without the
-`bucketRoot` setting and of `gcs` without the `project` setting return their own
-error, whatever the context.
+validation. Some checks run before the context is looked at and return their own
+error, whatever the context: those of the key, the prefix, the bucket name, the
+part number and the metadata of a new upload, and of the `bucketRoot` setting of
+`local` and the `project` setting of `gcs` in `ListBuckets`. Others run later:
+`CompleteMultipartUpload` looks at the context before it checks the parts and
+the upload ID, so with a cancelled context it returns the context error for
+invalid ones too.
 
 On `gcs` and `azure`, call `UpdateMetadata` after the write to store metadata.
 [Context Support](../architecture/storage-layer.md#context-support) and
