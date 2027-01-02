@@ -50,6 +50,10 @@ func (m *mockBlobAPI) Delete(ctx context.Context) error {
 	return nil
 }
 
+func (m *mockBlobAPI) DeleteIfMatch(ctx context.Context, _ string) error {
+	return m.Delete(ctx)
+}
+
 func (m *mockBlobAPI) GetProperties(ctx context.Context) (*BlobProperties, error) {
 	return &BlobProperties{Size: int64(len(m.data))}, nil
 }
