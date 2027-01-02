@@ -1,0 +1,8 @@
+{
+  "success": true,
+  "message": "Object 'reports/2026.txt' exists: true",
+  "data": {
+    "exists": true,
+    "key": "reports/2026.txt"
+  }
+}

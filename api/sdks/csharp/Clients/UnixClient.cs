@@ -348,10 +348,8 @@ public class UnixClient : IObjectStoreClient
         if (result == null)
             return (true, 0, 0);
 
-        // ApplyPoliciesResult: { policies_count, objects_processed } — no explicit success field.
-        // Reaching here without an exception means success.
         return (
-            true,
+            JsonHelpers.RunSucceeded(result),
             result["policies_count"]?.GetValue<int>() ?? 0,
             result["objects_processed"]?.GetValue<int>() ?? 0
         );
@@ -457,10 +455,10 @@ public class UnixClient : IObjectStoreClient
             return new TriggerReplicationResult { Success = false };
 
         // Unix protocol returns: objects_synced, objects_failed, bytes_transferred, errors
-        // There is no explicit "success" field; infer success from objects_failed == 0 and no errors.
+        // A server without a "success" field reports a failed run by objects_failed and errors.
         var objectsFailed = result["objects_failed"]?.GetValue<int>() ?? 0;
         var errors = result["errors"] as JsonArray;
-        var success = objectsFailed == 0 && (errors == null || errors.Count == 0);
+        var success = JsonHelpers.RunSucceeded(result) && objectsFailed == 0 && (errors == null || errors.Count == 0);
 
         return new TriggerReplicationResult
         {

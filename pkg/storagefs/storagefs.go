@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -230,56 +231,50 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	// Update the name in metadata
 	meta.Name = path.Base(newpath)
 
+	oldKey, newKey := oldpath, newpath
 	if isDir {
 		// For directories, move the marker
-		oldMarker := path.Join(oldpath, dirMarker)
-		newMarker := path.Join(newpath, dirMarker)
-
-		// Read old marker
-		data, err := fs.storage.Get(oldMarker)
-		if err != nil {
-			return err
-		}
-		_ = data.Close() // #nosec G104 -- Closing read-only resource, error not actionable
-
-		// Write new marker
-		if err := fs.storage.Put(newMarker, bytes.NewReader([]byte{})); err != nil {
-			return err
-		}
-
-		// Delete old marker
-		if err := fs.storage.Delete(oldMarker); err != nil {
-			_ = fs.storage.Delete(newMarker) // Cleanup
-			return err
-		}
-	} else {
-		// For files, move the data
-		data, err := fs.storage.Get(oldpath)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = data.Close() }()
-
-		// Write to new location
-		if err := fs.storage.Put(newpath, data); err != nil {
-			return err
-		}
-
-		// Delete old location
-		if err := fs.storage.Delete(oldpath); err != nil {
-			_ = fs.storage.Delete(newpath) // Cleanup
-			return err
-		}
+		oldKey, newKey = path.Join(oldpath, dirMarker), path.Join(newpath, dirMarker)
+	}
+	if err := fs.copyRenamed(oldKey, newKey); err != nil {
+		return err
 	}
 
-	// Move metadata
+	// The metadata moves only when the storage has confirmed the delete. A storage
+	// can return an error for a delete that it has made, for example when the change
+	// was not recorded. Until then another writer can have replaced the copy or
+	// created the old name again, and a lookup cannot tell: the metadata under each
+	// name can be the one of its object. So both stay as they are. The copy stays
+	// too, because it can be the only one.
+	if err := fs.storage.Delete(oldKey); err != nil {
+		return fmt.Errorf("the old name may still hold the object, the new name may hold it without its metadata, and the metadata of the old name stays: %w", err)
+	}
+
+	// The same holds for the metadata: a storage can return an error for a write
+	// that it has made. A lookup that finds the record under the new name says
+	// nothing about the old name, which another writer can have created again since
+	// the delete. So the metadata of the old name stays.
 	if err := fs.putMetadataInternal(newpath, meta); err != nil {
-		return err
+		return fmt.Errorf("the new name holds the object and may hold its metadata, and the metadata of the old name stays: %w", err)
 	}
-	if err := fs.deleteMetadata(oldpath); err != nil {
-		return err
-	}
+	return fs.deleteMetadata(oldpath)
+}
 
+// copyRenamed copies the object of oldKey to newKey. A storage can return an
+// error for a write that it has made, for example when the change was not
+// recorded, so the error says that newKey may hold the copy. The caller must not
+// write the metadata of the new name after an error: another writer can replace
+// the object at any time, also right after a check that found the copy there.
+func (fs *StorageFS) copyRenamed(oldKey, newKey string) error {
+	data, err := fs.storage.Get(oldKey)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = data.Close() }()
+
+	if err := fs.storage.Put(newKey, data); err != nil {
+		return fmt.Errorf("the new name may hold the copy: %w", err)
+	}
 	return nil
 }
 

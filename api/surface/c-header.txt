@@ -1,0 +1,11 @@
+<stdlib.h> include
+<string.h> include
+ObjstoreClose function void (int)
+ObjstoreDelete function int (int, char*)
+ObjstoreFreeString function void (char*)
+ObjstoreGet function int (int, char*, char*, int)
+ObjstoreGetLastError function char* (void)
+ObjstoreNewStorage function int (char*, char**, char**, int)
+ObjstoreNewStorageWithCredentials function int (char*, char**, char**, int, char*, int, char*, int)
+ObjstorePut function int (int, char*, char*, int)
+ObjstoreVersion function char* (void)

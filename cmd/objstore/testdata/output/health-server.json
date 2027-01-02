@@ -1,0 +1,7 @@
+{
+  "mode": "remote",
+  "protocol": "grpc",
+  "server": "ADDRESS",
+  "status": "healthy",
+  "version": "VERSION"
+}

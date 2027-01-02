@@ -619,7 +619,7 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 			wantMessage:    "Lifecycle policies applied successfully",
 		},
 		{
-			name: "skip archive without destination",
+			name: "archive without destination",
 			policies: []common.LifecyclePolicy{
 				{
 					ID:          "archive-no-dest",
@@ -639,7 +639,7 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 			},
 			wantStatusCode: http.StatusOK,
 			wantProcessed:  0,
-			wantMessage:    "Lifecycle policies applied successfully",
+			wantMessage:    "Lifecycle policies applied with errors, failed actions: 1",
 		},
 		{
 			name: "error listing objects",

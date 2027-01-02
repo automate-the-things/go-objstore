@@ -1,0 +1,13 @@
+Policy ID: mirror
+Source Backend: local
+Destination Backend: s3
+Enabled: true
+
+Statistics:
+  Total Objects Synced: 3
+  Total Objects Deleted: 1
+  Total Bytes Synced: 2048
+  Total Errors: 0
+  Sync Count: 2
+  Last Sync: 2026-01-02T03:04:05Z
+  Average Sync Duration: 1s

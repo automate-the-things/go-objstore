@@ -609,10 +609,11 @@ func TestSyncIncremental_UnknownOperation_Gap(t *testing.T) {
 
 	result, err := syncer.SyncIncremental(context.Background(), cl)
 	require.NoError(t, err)
-	// No synced, no deleted, no failed – unknown op is just logged.
 	assert.Equal(t, 0, result.Synced)
 	assert.Equal(t, 0, result.Deleted)
-	assert.Equal(t, 0, result.Failed)
+	assert.Equal(t, 1, result.Failed)
+	require.Len(t, result.Errors, 1)
+	assert.Contains(t, result.Errors[0], `file.txt: `+errOperationUnsupported.Error()+`: "unknown-op"`)
 }
 
 // SyncIncremental: GetUnprocessed error path.

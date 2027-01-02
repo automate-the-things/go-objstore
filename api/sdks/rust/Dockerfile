@@ -1,6 +1,34 @@
 # Dockerfile for Rust SDK testing
-# Needs a toolchain new enough for edition2024 transitive deps (Cargo >= 1.85).
-FROM rust:1-slim
+
+# The lowest Rust version that the crate supports, the rust-version of Cargo.toml.
+ARG LOWEST_RUST=1.85
+
+# Build the library with the lowest Rust version. The dependencies are resolved as
+# README.md says for an older compiler.
+FROM rust:${LOWEST_RUST}-slim AS lowest-rust
+ARG LOWEST_RUST
+
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    pkg-config \
+    protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY api/proto /proto
+COPY api/sdks/rust/Cargo.toml api/sdks/rust/build.rs ./
+COPY api/sdks/rust/src ./src
+COPY api/sdks/rust/examples ./examples
+
+RUN grep -qx "rust-version = \"${LOWEST_RUST}\"" Cargo.toml || \
+    { echo "LOWEST_RUST=${LOWEST_RUST} is not the rust-version of Cargo.toml" >&2; exit 1; }
+RUN CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update
+RUN cargo build --locked --lib && rustc --version > /lowest-rust-built
+
+# The SDK with its tests, on the current Rust version. The integration tests use this
+# stage.
+FROM rust:1-slim AS sdk
 
 # Install system dependencies (build-essential provides the C linker `cc`
 # that rustc needs to link test/bin artifacts).
@@ -40,3 +68,7 @@ COPY api/sdks/rust/examples ./examples
 
 # Default command runs unit tests
 CMD ["cargo", "test", "--lib", "--bins"]
+
+# The unit tests. The copy makes this stage need the build with the lowest Rust version.
+FROM sdk AS unit-tests
+COPY --from=lowest-rust /lowest-rust-built /lowest-rust-built

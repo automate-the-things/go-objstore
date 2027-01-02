@@ -1,0 +1,835 @@
+/archive.post no-security
+/archive.post operation
+/archive.post operation-id archiveObject
+/archive.post server 0 http://localhost:8080
+/archive.post server 1 http://localhost:8080/api/v1
+/archive.post tag archive
+/archive.post.request required-body
+/archive.post.request.application/json media
+/archive.post.request.application/json.schema ref ArchiveRequest
+/archive.post.request.application/json.schema schema object
+/archive.post.request.application/json.schema.destination_settings property object additionalProperties=schema
+/archive.post.request.application/json.schema.destination_settings.{} values string
+/archive.post.request.application/json.schema.destination_type required-property string
+/archive.post.request.application/json.schema.key required-property string
+/archive.post.responses.200 response
+/archive.post.responses.200.application/json media
+/archive.post.responses.200.application/json.schema ref SuccessResponse
+/archive.post.responses.200.application/json.schema schema object
+/archive.post.responses.200.application/json.schema.data property object additionalProperties=true
+/archive.post.responses.200.application/json.schema.message present
+/archive.post.responses.200.application/json.schema.message property string
+/archive.post.responses.400 response
+/archive.post.responses.400.application/json media
+/archive.post.responses.400.application/json.schema ref ErrorResponse
+/archive.post.responses.400.application/json.schema schema object
+/archive.post.responses.400.application/json.schema.code present
+/archive.post.responses.400.application/json.schema.code property integer
+/archive.post.responses.400.application/json.schema.error present
+/archive.post.responses.400.application/json.schema.error property string
+/archive.post.responses.400.application/json.schema.message property string
+/archive.post.responses.500 response
+/archive.post.responses.500.application/json media
+/archive.post.responses.500.application/json.schema ref ErrorResponse
+/archive.post.responses.500.application/json.schema schema object
+/archive.post.responses.500.application/json.schema.code present
+/archive.post.responses.500.application/json.schema.code property integer
+/archive.post.responses.500.application/json.schema.error present
+/archive.post.responses.500.application/json.schema.error property string
+/archive.post.responses.500.application/json.schema.message property string
+/exists/{key}.head no-security
+/exists/{key}.head operation
+/exists/{key}.head operation-id existsObject
+/exists/{key}.head server 0 http://localhost:8080
+/exists/{key}.head server 1 http://localhost:8080/api/v1
+/exists/{key}.head tag objects
+/exists/{key}.head.path:key required-parameter string
+/exists/{key}.head.responses.200 response
+/exists/{key}.head.responses.404 response
+/exists/{key}.head.responses.500 response
+/exists/{key}.head.responses.500.application/json media
+/exists/{key}.head.responses.500.application/json.schema ref ErrorResponse
+/exists/{key}.head.responses.500.application/json.schema schema object
+/exists/{key}.head.responses.500.application/json.schema.code present
+/exists/{key}.head.responses.500.application/json.schema.code property integer
+/exists/{key}.head.responses.500.application/json.schema.error present
+/exists/{key}.head.responses.500.application/json.schema.error property string
+/exists/{key}.head.responses.500.application/json.schema.message property string
+/health.get no-security
+/health.get operation
+/health.get operation-id healthCheck
+/health.get server 0 http://localhost:8080
+/health.get tag health
+/health.get.responses.200 response
+/health.get.responses.200.application/json media
+/health.get.responses.200.application/json.schema ref HealthResponse
+/health.get.responses.200.application/json.schema schema object
+/health.get.responses.200.application/json.schema.status present
+/health.get.responses.200.application/json.schema.status property string
+/health.get.responses.200.application/json.schema.version property string
+/metadata/{key}.get no-security
+/metadata/{key}.get operation
+/metadata/{key}.get operation-id getObjectMetadata
+/metadata/{key}.get server 0 http://localhost:8080
+/metadata/{key}.get server 1 http://localhost:8080/api/v1
+/metadata/{key}.get tag metadata
+/metadata/{key}.get.path:key required-parameter string
+/metadata/{key}.get.responses.200 response
+/metadata/{key}.get.responses.200.application/json media
+/metadata/{key}.get.responses.200.application/json.schema ref ObjectResponse
+/metadata/{key}.get.responses.200.application/json.schema schema object
+/metadata/{key}.get.responses.200.application/json.schema.content_type property string
+/metadata/{key}.get.responses.200.application/json.schema.etag property string
+/metadata/{key}.get.responses.200.application/json.schema.key present
+/metadata/{key}.get.responses.200.application/json.schema.key property string
+/metadata/{key}.get.responses.200.application/json.schema.metadata property object
+/metadata/{key}.get.responses.200.application/json.schema.metadata.{} values string
+/metadata/{key}.get.responses.200.application/json.schema.modified property string:date-time
+/metadata/{key}.get.responses.200.application/json.schema.size present
+/metadata/{key}.get.responses.200.application/json.schema.size property integer:int64
+/metadata/{key}.get.responses.404 response
+/metadata/{key}.get.responses.404.application/json media
+/metadata/{key}.get.responses.404.application/json.schema ref ErrorResponse
+/metadata/{key}.get.responses.404.application/json.schema schema object
+/metadata/{key}.get.responses.404.application/json.schema.code present
+/metadata/{key}.get.responses.404.application/json.schema.code property integer
+/metadata/{key}.get.responses.404.application/json.schema.error present
+/metadata/{key}.get.responses.404.application/json.schema.error property string
+/metadata/{key}.get.responses.404.application/json.schema.message property string
+/metadata/{key}.put no-security
+/metadata/{key}.put operation
+/metadata/{key}.put operation-id updateObjectMetadata
+/metadata/{key}.put server 0 http://localhost:8080
+/metadata/{key}.put server 1 http://localhost:8080/api/v1
+/metadata/{key}.put tag metadata
+/metadata/{key}.put.path:key required-parameter string
+/metadata/{key}.put.request required-body
+/metadata/{key}.put.request.application/json media
+/metadata/{key}.put.request.application/json.schema ref Metadata
+/metadata/{key}.put.request.application/json.schema schema object
+/metadata/{key}.put.request.application/json.schema.content_encoding property string
+/metadata/{key}.put.request.application/json.schema.content_type property string
+/metadata/{key}.put.request.application/json.schema.custom property object additionalProperties=schema
+/metadata/{key}.put.request.application/json.schema.custom.{} values string
+/metadata/{key}.put.request.application/json.schema.etag property string
+/metadata/{key}.put.request.application/json.schema.last_modified property string:date-time
+/metadata/{key}.put.request.application/json.schema.size property integer:int64
+/metadata/{key}.put.responses.200 response
+/metadata/{key}.put.responses.200.application/json media
+/metadata/{key}.put.responses.200.application/json.schema ref SuccessResponse
+/metadata/{key}.put.responses.200.application/json.schema schema object
+/metadata/{key}.put.responses.200.application/json.schema.data property object additionalProperties=true
+/metadata/{key}.put.responses.200.application/json.schema.message present
+/metadata/{key}.put.responses.200.application/json.schema.message property string
+/metadata/{key}.put.responses.400 response
+/metadata/{key}.put.responses.400.application/json media
+/metadata/{key}.put.responses.400.application/json.schema ref ErrorResponse
+/metadata/{key}.put.responses.400.application/json.schema schema object
+/metadata/{key}.put.responses.400.application/json.schema.code present
+/metadata/{key}.put.responses.400.application/json.schema.code property integer
+/metadata/{key}.put.responses.400.application/json.schema.error present
+/metadata/{key}.put.responses.400.application/json.schema.error property string
+/metadata/{key}.put.responses.400.application/json.schema.message property string
+/metadata/{key}.put.responses.404 response
+/metadata/{key}.put.responses.404.application/json media
+/metadata/{key}.put.responses.404.application/json.schema ref ErrorResponse
+/metadata/{key}.put.responses.404.application/json.schema schema object
+/metadata/{key}.put.responses.404.application/json.schema.code present
+/metadata/{key}.put.responses.404.application/json.schema.code property integer
+/metadata/{key}.put.responses.404.application/json.schema.error present
+/metadata/{key}.put.responses.404.application/json.schema.error property string
+/metadata/{key}.put.responses.404.application/json.schema.message property string
+/metadata/{key}.put.responses.500 response
+/metadata/{key}.put.responses.500.application/json media
+/metadata/{key}.put.responses.500.application/json.schema ref ErrorResponse
+/metadata/{key}.put.responses.500.application/json.schema schema object
+/metadata/{key}.put.responses.500.application/json.schema.code present
+/metadata/{key}.put.responses.500.application/json.schema.code property integer
+/metadata/{key}.put.responses.500.application/json.schema.error present
+/metadata/{key}.put.responses.500.application/json.schema.error property string
+/metadata/{key}.put.responses.500.application/json.schema.message property string
+/metrics.get no-security
+/metrics.get operation
+/metrics.get operation-id metrics
+/metrics.get server 0 http://localhost:8080
+/metrics.get tag health
+/metrics.get.responses.200 response
+/metrics.get.responses.200.text/plain media
+/metrics.get.responses.200.text/plain.schema schema string
+/metrics.get.responses.401 response
+/metrics.get.responses.403 response
+/objects.get no-security
+/objects.get operation
+/objects.get operation-id listObjects
+/objects.get server 0 http://localhost:8080
+/objects.get server 1 http://localhost:8080/api/v1
+/objects.get tag objects
+/objects.get.query:delimiter parameter string
+/objects.get.query:limit default 100
+/objects.get.query:limit parameter integer minimum=0
+/objects.get.query:max_results parameter integer minimum=0
+/objects.get.query:prefix parameter string
+/objects.get.query:token parameter string
+/objects.get.responses.200 response
+/objects.get.responses.200.application/json media
+/objects.get.responses.200.application/json.schema ref ListObjectsResponse
+/objects.get.responses.200.application/json.schema schema object
+/objects.get.responses.200.application/json.schema.common_prefixes property array
+/objects.get.responses.200.application/json.schema.common_prefixes.[] items string
+/objects.get.responses.200.application/json.schema.next_token property string
+/objects.get.responses.200.application/json.schema.objects present
+/objects.get.responses.200.application/json.schema.objects property array
+/objects.get.responses.200.application/json.schema.objects.[] items object
+/objects.get.responses.200.application/json.schema.objects.[] ref ObjectResponse
+/objects.get.responses.200.application/json.schema.objects.[].content_type property string
+/objects.get.responses.200.application/json.schema.objects.[].etag property string
+/objects.get.responses.200.application/json.schema.objects.[].key present
+/objects.get.responses.200.application/json.schema.objects.[].key property string
+/objects.get.responses.200.application/json.schema.objects.[].metadata property object
+/objects.get.responses.200.application/json.schema.objects.[].metadata.{} values string
+/objects.get.responses.200.application/json.schema.objects.[].modified property string:date-time
+/objects.get.responses.200.application/json.schema.objects.[].size present
+/objects.get.responses.200.application/json.schema.objects.[].size property integer:int64
+/objects.get.responses.200.application/json.schema.truncated present
+/objects.get.responses.200.application/json.schema.truncated property boolean
+/objects.get.responses.500 response
+/objects.get.responses.500.application/json media
+/objects.get.responses.500.application/json.schema ref ErrorResponse
+/objects.get.responses.500.application/json.schema schema object
+/objects.get.responses.500.application/json.schema.code present
+/objects.get.responses.500.application/json.schema.code property integer
+/objects.get.responses.500.application/json.schema.error present
+/objects.get.responses.500.application/json.schema.error property string
+/objects.get.responses.500.application/json.schema.message property string
+/objects/{key}.delete no-security
+/objects/{key}.delete operation
+/objects/{key}.delete operation-id deleteObject
+/objects/{key}.delete server 0 http://localhost:8080
+/objects/{key}.delete server 1 http://localhost:8080/api/v1
+/objects/{key}.delete tag objects
+/objects/{key}.delete.path:key required-parameter string
+/objects/{key}.delete.responses.204 response
+/objects/{key}.delete.responses.404 response
+/objects/{key}.delete.responses.404.application/json media
+/objects/{key}.delete.responses.404.application/json.schema ref ErrorResponse
+/objects/{key}.delete.responses.404.application/json.schema schema object
+/objects/{key}.delete.responses.404.application/json.schema.code present
+/objects/{key}.delete.responses.404.application/json.schema.code property integer
+/objects/{key}.delete.responses.404.application/json.schema.error present
+/objects/{key}.delete.responses.404.application/json.schema.error property string
+/objects/{key}.delete.responses.404.application/json.schema.message property string
+/objects/{key}.delete.responses.500 response
+/objects/{key}.delete.responses.500.application/json media
+/objects/{key}.delete.responses.500.application/json.schema ref ErrorResponse
+/objects/{key}.delete.responses.500.application/json.schema schema object
+/objects/{key}.delete.responses.500.application/json.schema.code present
+/objects/{key}.delete.responses.500.application/json.schema.code property integer
+/objects/{key}.delete.responses.500.application/json.schema.error present
+/objects/{key}.delete.responses.500.application/json.schema.error property string
+/objects/{key}.delete.responses.500.application/json.schema.message property string
+/objects/{key}.get no-security
+/objects/{key}.get operation
+/objects/{key}.get operation-id getObject
+/objects/{key}.get server 0 http://localhost:8080
+/objects/{key}.get server 1 http://localhost:8080/api/v1
+/objects/{key}.get tag objects
+/objects/{key}.get.path:key required-parameter string
+/objects/{key}.get.responses.200 response
+/objects/{key}.get.responses.200.application/octet-stream media
+/objects/{key}.get.responses.200.application/octet-stream.schema schema string:binary
+/objects/{key}.get.responses.200.header:Content-Encoding header string
+/objects/{key}.get.responses.200.header:Content-Length header integer
+/objects/{key}.get.responses.200.header:Content-Type header string
+/objects/{key}.get.responses.200.header:ETag header string
+/objects/{key}.get.responses.200.header:Last-Modified header string
+/objects/{key}.get.responses.200.header:X-Object-Metadata header string
+/objects/{key}.get.responses.404 response
+/objects/{key}.get.responses.404.application/json media
+/objects/{key}.get.responses.404.application/json.schema ref ErrorResponse
+/objects/{key}.get.responses.404.application/json.schema schema object
+/objects/{key}.get.responses.404.application/json.schema.code present
+/objects/{key}.get.responses.404.application/json.schema.code property integer
+/objects/{key}.get.responses.404.application/json.schema.error present
+/objects/{key}.get.responses.404.application/json.schema.error property string
+/objects/{key}.get.responses.404.application/json.schema.message property string
+/objects/{key}.get.responses.500 response
+/objects/{key}.get.responses.500.application/json media
+/objects/{key}.get.responses.500.application/json.schema ref ErrorResponse
+/objects/{key}.get.responses.500.application/json.schema schema object
+/objects/{key}.get.responses.500.application/json.schema.code present
+/objects/{key}.get.responses.500.application/json.schema.code property integer
+/objects/{key}.get.responses.500.application/json.schema.error present
+/objects/{key}.get.responses.500.application/json.schema.error property string
+/objects/{key}.get.responses.500.application/json.schema.message property string
+/objects/{key}.head no-security
+/objects/{key}.head operation
+/objects/{key}.head operation-id headObject
+/objects/{key}.head server 0 http://localhost:8080
+/objects/{key}.head server 1 http://localhost:8080/api/v1
+/objects/{key}.head tag objects
+/objects/{key}.head.path:key required-parameter string
+/objects/{key}.head.responses.200 response
+/objects/{key}.head.responses.200.header:Content-Encoding header string
+/objects/{key}.head.responses.200.header:Content-Length header integer
+/objects/{key}.head.responses.200.header:Content-Type header string
+/objects/{key}.head.responses.200.header:ETag header string
+/objects/{key}.head.responses.200.header:Last-Modified header string
+/objects/{key}.head.responses.200.header:X-Object-Metadata header string
+/objects/{key}.head.responses.404 response
+/objects/{key}.put no-security
+/objects/{key}.put operation
+/objects/{key}.put operation-id putObject
+/objects/{key}.put server 0 http://localhost:8080
+/objects/{key}.put server 1 http://localhost:8080/api/v1
+/objects/{key}.put tag objects
+/objects/{key}.put.header:Content-Encoding parameter string
+/objects/{key}.put.header:X-Object-Metadata parameter string
+/objects/{key}.put.path:key required-parameter string
+/objects/{key}.put.request body
+/objects/{key}.put.request.application/octet-stream media
+/objects/{key}.put.request.application/octet-stream.schema schema string:binary
+/objects/{key}.put.request.multipart/form-data media
+/objects/{key}.put.request.multipart/form-data.schema schema object
+/objects/{key}.put.request.multipart/form-data.schema.file required-property string:binary
+/objects/{key}.put.request.multipart/form-data.schema.metadata property string
+/objects/{key}.put.responses.201 response
+/objects/{key}.put.responses.201.application/json media
+/objects/{key}.put.responses.201.application/json.schema ref SuccessResponse
+/objects/{key}.put.responses.201.application/json.schema schema object
+/objects/{key}.put.responses.201.application/json.schema.data property object additionalProperties=true
+/objects/{key}.put.responses.201.application/json.schema.message present
+/objects/{key}.put.responses.201.application/json.schema.message property string
+/objects/{key}.put.responses.201.header:ETag header string
+/objects/{key}.put.responses.400 response
+/objects/{key}.put.responses.400.application/json media
+/objects/{key}.put.responses.400.application/json.schema ref ErrorResponse
+/objects/{key}.put.responses.400.application/json.schema schema object
+/objects/{key}.put.responses.400.application/json.schema.code present
+/objects/{key}.put.responses.400.application/json.schema.code property integer
+/objects/{key}.put.responses.400.application/json.schema.error present
+/objects/{key}.put.responses.400.application/json.schema.error property string
+/objects/{key}.put.responses.400.application/json.schema.message property string
+/objects/{key}.put.responses.413 response
+/objects/{key}.put.responses.413.application/json media
+/objects/{key}.put.responses.413.application/json.schema ref ErrorResponse
+/objects/{key}.put.responses.413.application/json.schema schema object
+/objects/{key}.put.responses.413.application/json.schema.code present
+/objects/{key}.put.responses.413.application/json.schema.code property integer
+/objects/{key}.put.responses.413.application/json.schema.error present
+/objects/{key}.put.responses.413.application/json.schema.error property string
+/objects/{key}.put.responses.413.application/json.schema.message property string
+/objects/{key}.put.responses.500 response
+/objects/{key}.put.responses.500.application/json media
+/objects/{key}.put.responses.500.application/json.schema ref ErrorResponse
+/objects/{key}.put.responses.500.application/json.schema schema object
+/objects/{key}.put.responses.500.application/json.schema.code present
+/objects/{key}.put.responses.500.application/json.schema.code property integer
+/objects/{key}.put.responses.500.application/json.schema.error present
+/objects/{key}.put.responses.500.application/json.schema.error property string
+/objects/{key}.put.responses.500.application/json.schema.message property string
+/policies.get no-security
+/policies.get operation
+/policies.get operation-id getPolicies
+/policies.get server 0 http://localhost:8080
+/policies.get server 1 http://localhost:8080/api/v1
+/policies.get tag lifecycle
+/policies.get.query:prefix parameter string
+/policies.get.responses.200 response
+/policies.get.responses.200.application/json media
+/policies.get.responses.200.application/json.schema ref PolicyListResponse
+/policies.get.responses.200.application/json.schema schema object
+/policies.get.responses.200.application/json.schema.count property integer
+/policies.get.responses.200.application/json.schema.policies property array
+/policies.get.responses.200.application/json.schema.policies.[] items object
+/policies.get.responses.200.application/json.schema.policies.[] ref PolicyResponse
+/policies.get.responses.200.application/json.schema.policies.[].action property string
+/policies.get.responses.200.application/json.schema.policies.[].id property string
+/policies.get.responses.200.application/json.schema.policies.[].prefix property string
+/policies.get.responses.200.application/json.schema.policies.[].retention_seconds property integer:int64
+/policies.get.responses.500 response
+/policies.get.responses.500.application/json media
+/policies.get.responses.500.application/json.schema ref ErrorResponse
+/policies.get.responses.500.application/json.schema schema object
+/policies.get.responses.500.application/json.schema.code present
+/policies.get.responses.500.application/json.schema.code property integer
+/policies.get.responses.500.application/json.schema.error present
+/policies.get.responses.500.application/json.schema.error property string
+/policies.get.responses.500.application/json.schema.message property string
+/policies.post no-security
+/policies.post operation
+/policies.post operation-id addPolicy
+/policies.post server 0 http://localhost:8080
+/policies.post server 1 http://localhost:8080/api/v1
+/policies.post tag lifecycle
+/policies.post.request required-body
+/policies.post.request.application/json media
+/policies.post.request.application/json.schema ref PolicyRequest
+/policies.post.request.application/json.schema schema object
+/policies.post.request.application/json.schema.action accepts "archive"
+/policies.post.request.application/json.schema.action accepts "delete"
+/policies.post.request.application/json.schema.action required-property string enum
+/policies.post.request.application/json.schema.destination_settings property object additionalProperties=schema
+/policies.post.request.application/json.schema.destination_settings.{} values string
+/policies.post.request.application/json.schema.destination_type property string
+/policies.post.request.application/json.schema.id required-property string
+/policies.post.request.application/json.schema.prefix property string
+/policies.post.request.application/json.schema.retention_seconds required-property integer:int64
+/policies.post.responses.201 response
+/policies.post.responses.201.application/json media
+/policies.post.responses.201.application/json.schema ref SuccessResponse
+/policies.post.responses.201.application/json.schema schema object
+/policies.post.responses.201.application/json.schema.data property object additionalProperties=true
+/policies.post.responses.201.application/json.schema.message present
+/policies.post.responses.201.application/json.schema.message property string
+/policies.post.responses.400 response
+/policies.post.responses.400.application/json media
+/policies.post.responses.400.application/json.schema ref ErrorResponse
+/policies.post.responses.400.application/json.schema schema object
+/policies.post.responses.400.application/json.schema.code present
+/policies.post.responses.400.application/json.schema.code property integer
+/policies.post.responses.400.application/json.schema.error present
+/policies.post.responses.400.application/json.schema.error property string
+/policies.post.responses.400.application/json.schema.message property string
+/policies.post.responses.409 response
+/policies.post.responses.409.application/json media
+/policies.post.responses.409.application/json.schema ref ErrorResponse
+/policies.post.responses.409.application/json.schema schema object
+/policies.post.responses.409.application/json.schema.code present
+/policies.post.responses.409.application/json.schema.code property integer
+/policies.post.responses.409.application/json.schema.error present
+/policies.post.responses.409.application/json.schema.error property string
+/policies.post.responses.409.application/json.schema.message property string
+/policies.post.responses.500 response
+/policies.post.responses.500.application/json media
+/policies.post.responses.500.application/json.schema ref ErrorResponse
+/policies.post.responses.500.application/json.schema schema object
+/policies.post.responses.500.application/json.schema.code present
+/policies.post.responses.500.application/json.schema.code property integer
+/policies.post.responses.500.application/json.schema.error present
+/policies.post.responses.500.application/json.schema.error property string
+/policies.post.responses.500.application/json.schema.message property string
+/policies/apply.post no-security
+/policies/apply.post operation
+/policies/apply.post operation-id applyPolicies
+/policies/apply.post server 0 http://localhost:8080
+/policies/apply.post server 1 http://localhost:8080/api/v1
+/policies/apply.post tag lifecycle
+/policies/apply.post.responses.200 response
+/policies/apply.post.responses.200.application/json media
+/policies/apply.post.responses.200.application/json.schema ref ApplyPoliciesResponse
+/policies/apply.post.responses.200.application/json.schema schema object
+/policies/apply.post.responses.200.application/json.schema.failed_actions property integer
+/policies/apply.post.responses.200.application/json.schema.message property string
+/policies/apply.post.responses.200.application/json.schema.objects_processed property integer
+/policies/apply.post.responses.200.application/json.schema.policies_count property integer
+/policies/apply.post.responses.200.application/json.schema.success property boolean
+/policies/apply.post.responses.500 response
+/policies/apply.post.responses.500.application/json media
+/policies/apply.post.responses.500.application/json.schema ref ErrorResponse
+/policies/apply.post.responses.500.application/json.schema schema object
+/policies/apply.post.responses.500.application/json.schema.code present
+/policies/apply.post.responses.500.application/json.schema.code property integer
+/policies/apply.post.responses.500.application/json.schema.error present
+/policies/apply.post.responses.500.application/json.schema.error property string
+/policies/apply.post.responses.500.application/json.schema.message property string
+/policies/{id}.delete no-security
+/policies/{id}.delete operation
+/policies/{id}.delete operation-id removePolicy
+/policies/{id}.delete server 0 http://localhost:8080
+/policies/{id}.delete server 1 http://localhost:8080/api/v1
+/policies/{id}.delete tag lifecycle
+/policies/{id}.delete.path:id required-parameter string
+/policies/{id}.delete.responses.200 response
+/policies/{id}.delete.responses.200.application/json media
+/policies/{id}.delete.responses.200.application/json.schema ref SuccessResponse
+/policies/{id}.delete.responses.200.application/json.schema schema object
+/policies/{id}.delete.responses.200.application/json.schema.data property object additionalProperties=true
+/policies/{id}.delete.responses.200.application/json.schema.message present
+/policies/{id}.delete.responses.200.application/json.schema.message property string
+/policies/{id}.delete.responses.404 response
+/policies/{id}.delete.responses.404.application/json media
+/policies/{id}.delete.responses.404.application/json.schema ref ErrorResponse
+/policies/{id}.delete.responses.404.application/json.schema schema object
+/policies/{id}.delete.responses.404.application/json.schema.code present
+/policies/{id}.delete.responses.404.application/json.schema.code property integer
+/policies/{id}.delete.responses.404.application/json.schema.error present
+/policies/{id}.delete.responses.404.application/json.schema.error property string
+/policies/{id}.delete.responses.404.application/json.schema.message property string
+/policies/{id}.delete.responses.500 response
+/policies/{id}.delete.responses.500.application/json media
+/policies/{id}.delete.responses.500.application/json.schema ref ErrorResponse
+/policies/{id}.delete.responses.500.application/json.schema schema object
+/policies/{id}.delete.responses.500.application/json.schema.code present
+/policies/{id}.delete.responses.500.application/json.schema.code property integer
+/policies/{id}.delete.responses.500.application/json.schema.error present
+/policies/{id}.delete.responses.500.application/json.schema.error property string
+/policies/{id}.delete.responses.500.application/json.schema.message property string
+/replication/policies.get no-security
+/replication/policies.get operation
+/replication/policies.get operation-id getReplicationPolicies
+/replication/policies.get server 0 http://localhost:8080
+/replication/policies.get server 1 http://localhost:8080/api/v1
+/replication/policies.get tag replication
+/replication/policies.get.responses.200 response
+/replication/policies.get.responses.200.application/json media
+/replication/policies.get.responses.200.application/json.schema ref ReplicationPolicyListResponse
+/replication/policies.get.responses.200.application/json.schema schema object
+/replication/policies.get.responses.200.application/json.schema.count present
+/replication/policies.get.responses.200.application/json.schema.count property integer
+/replication/policies.get.responses.200.application/json.schema.policies present
+/replication/policies.get.responses.200.application/json.schema.policies property array
+/replication/policies.get.responses.200.application/json.schema.policies.[] items object
+/replication/policies.get.responses.200.application/json.schema.policies.[] ref ReplicationPolicyResponse
+/replication/policies.get.responses.200.application/json.schema.policies.[].check_interval_seconds present
+/replication/policies.get.responses.200.application/json.schema.policies.[].check_interval_seconds property integer:int64
+/replication/policies.get.responses.200.application/json.schema.policies.[].destination_backend present
+/replication/policies.get.responses.200.application/json.schema.policies.[].destination_backend property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].destination_settings property object
+/replication/policies.get.responses.200.application/json.schema.policies.[].destination_settings.{} values string
+/replication/policies.get.responses.200.application/json.schema.policies.[].enabled present
+/replication/policies.get.responses.200.application/json.schema.policies.[].enabled property boolean
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption property object
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption ref ReplicationEncryption
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.backend property object
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.backend ref ReplicationEncryptionConfig
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.backend.default_key property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.backend.enabled property boolean
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.backend.provider property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.destination property object
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.destination ref ReplicationEncryptionConfig
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.destination.default_key property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.destination.enabled property boolean
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.destination.provider property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.source property object
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.source ref ReplicationEncryptionConfig
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.source.default_key property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.source.enabled property boolean
+/replication/policies.get.responses.200.application/json.schema.policies.[].encryption.source.provider property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].id present
+/replication/policies.get.responses.200.application/json.schema.policies.[].id property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].last_sync_time property string:date-time
+/replication/policies.get.responses.200.application/json.schema.policies.[].replication_mode present
+/replication/policies.get.responses.200.application/json.schema.policies.[].replication_mode property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].source_backend present
+/replication/policies.get.responses.200.application/json.schema.policies.[].source_backend property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].source_prefix property string
+/replication/policies.get.responses.200.application/json.schema.policies.[].source_settings property object
+/replication/policies.get.responses.200.application/json.schema.policies.[].source_settings.{} values string
+/replication/policies.get.responses.500 response
+/replication/policies.get.responses.500.application/json media
+/replication/policies.get.responses.500.application/json.schema ref ErrorResponse
+/replication/policies.get.responses.500.application/json.schema schema object
+/replication/policies.get.responses.500.application/json.schema.code present
+/replication/policies.get.responses.500.application/json.schema.code property integer
+/replication/policies.get.responses.500.application/json.schema.error present
+/replication/policies.get.responses.500.application/json.schema.error property string
+/replication/policies.get.responses.500.application/json.schema.message property string
+/replication/policies.post no-security
+/replication/policies.post operation
+/replication/policies.post operation-id addReplicationPolicy
+/replication/policies.post server 0 http://localhost:8080
+/replication/policies.post server 1 http://localhost:8080/api/v1
+/replication/policies.post tag replication
+/replication/policies.post.request required-body
+/replication/policies.post.request.application/json media
+/replication/policies.post.request.application/json.schema ref ReplicationPolicyRequest
+/replication/policies.post.request.application/json.schema schema object
+/replication/policies.post.request.application/json.schema.check_interval_seconds required-property integer:int64 maximum=9223372036 minimum=1
+/replication/policies.post.request.application/json.schema.destination_backend required-property string
+/replication/policies.post.request.application/json.schema.destination_settings property object additionalProperties=schema
+/replication/policies.post.request.application/json.schema.destination_settings.{} values string
+/replication/policies.post.request.application/json.schema.enabled default false
+/replication/policies.post.request.application/json.schema.enabled property boolean
+/replication/policies.post.request.application/json.schema.encryption property object
+/replication/policies.post.request.application/json.schema.encryption ref ReplicationEncryption
+/replication/policies.post.request.application/json.schema.encryption.backend property object
+/replication/policies.post.request.application/json.schema.encryption.backend ref ReplicationEncryptionConfig
+/replication/policies.post.request.application/json.schema.encryption.backend.default_key property string
+/replication/policies.post.request.application/json.schema.encryption.backend.enabled property boolean
+/replication/policies.post.request.application/json.schema.encryption.backend.provider property string
+/replication/policies.post.request.application/json.schema.encryption.destination property object
+/replication/policies.post.request.application/json.schema.encryption.destination ref ReplicationEncryptionConfig
+/replication/policies.post.request.application/json.schema.encryption.destination.default_key property string
+/replication/policies.post.request.application/json.schema.encryption.destination.enabled property boolean
+/replication/policies.post.request.application/json.schema.encryption.destination.provider property string
+/replication/policies.post.request.application/json.schema.encryption.source property object
+/replication/policies.post.request.application/json.schema.encryption.source ref ReplicationEncryptionConfig
+/replication/policies.post.request.application/json.schema.encryption.source.default_key property string
+/replication/policies.post.request.application/json.schema.encryption.source.enabled property boolean
+/replication/policies.post.request.application/json.schema.encryption.source.provider property string
+/replication/policies.post.request.application/json.schema.id required-property string
+/replication/policies.post.request.application/json.schema.replication_mode accepts "opaque"
+/replication/policies.post.request.application/json.schema.replication_mode accepts "transparent"
+/replication/policies.post.request.application/json.schema.replication_mode default "transparent"
+/replication/policies.post.request.application/json.schema.replication_mode property string enum
+/replication/policies.post.request.application/json.schema.source_backend required-property string
+/replication/policies.post.request.application/json.schema.source_prefix property string
+/replication/policies.post.request.application/json.schema.source_settings property object additionalProperties=schema
+/replication/policies.post.request.application/json.schema.source_settings.{} values string
+/replication/policies.post.responses.201 response
+/replication/policies.post.responses.201.application/json media
+/replication/policies.post.responses.201.application/json.schema ref SuccessResponse
+/replication/policies.post.responses.201.application/json.schema schema object
+/replication/policies.post.responses.201.application/json.schema.data property object additionalProperties=true
+/replication/policies.post.responses.201.application/json.schema.message present
+/replication/policies.post.responses.201.application/json.schema.message property string
+/replication/policies.post.responses.400 response
+/replication/policies.post.responses.400.application/json media
+/replication/policies.post.responses.400.application/json.schema ref ErrorResponse
+/replication/policies.post.responses.400.application/json.schema schema object
+/replication/policies.post.responses.400.application/json.schema.code present
+/replication/policies.post.responses.400.application/json.schema.code property integer
+/replication/policies.post.responses.400.application/json.schema.error present
+/replication/policies.post.responses.400.application/json.schema.error property string
+/replication/policies.post.responses.400.application/json.schema.message property string
+/replication/policies.post.responses.409 response
+/replication/policies.post.responses.409.application/json media
+/replication/policies.post.responses.409.application/json.schema ref ErrorResponse
+/replication/policies.post.responses.409.application/json.schema schema object
+/replication/policies.post.responses.409.application/json.schema.code present
+/replication/policies.post.responses.409.application/json.schema.code property integer
+/replication/policies.post.responses.409.application/json.schema.error present
+/replication/policies.post.responses.409.application/json.schema.error property string
+/replication/policies.post.responses.409.application/json.schema.message property string
+/replication/policies.post.responses.500 response
+/replication/policies.post.responses.500.application/json media
+/replication/policies.post.responses.500.application/json.schema ref ErrorResponse
+/replication/policies.post.responses.500.application/json.schema schema object
+/replication/policies.post.responses.500.application/json.schema.code present
+/replication/policies.post.responses.500.application/json.schema.code property integer
+/replication/policies.post.responses.500.application/json.schema.error present
+/replication/policies.post.responses.500.application/json.schema.error property string
+/replication/policies.post.responses.500.application/json.schema.message property string
+/replication/policies/{id}.delete no-security
+/replication/policies/{id}.delete operation
+/replication/policies/{id}.delete operation-id removeReplicationPolicy
+/replication/policies/{id}.delete server 0 http://localhost:8080
+/replication/policies/{id}.delete server 1 http://localhost:8080/api/v1
+/replication/policies/{id}.delete tag replication
+/replication/policies/{id}.delete.path:id required-parameter string
+/replication/policies/{id}.delete.responses.200 response
+/replication/policies/{id}.delete.responses.200.application/json media
+/replication/policies/{id}.delete.responses.200.application/json.schema ref SuccessResponse
+/replication/policies/{id}.delete.responses.200.application/json.schema schema object
+/replication/policies/{id}.delete.responses.200.application/json.schema.data property object additionalProperties=true
+/replication/policies/{id}.delete.responses.200.application/json.schema.message present
+/replication/policies/{id}.delete.responses.200.application/json.schema.message property string
+/replication/policies/{id}.delete.responses.404 response
+/replication/policies/{id}.delete.responses.404.application/json media
+/replication/policies/{id}.delete.responses.404.application/json.schema ref ErrorResponse
+/replication/policies/{id}.delete.responses.404.application/json.schema schema object
+/replication/policies/{id}.delete.responses.404.application/json.schema.code present
+/replication/policies/{id}.delete.responses.404.application/json.schema.code property integer
+/replication/policies/{id}.delete.responses.404.application/json.schema.error present
+/replication/policies/{id}.delete.responses.404.application/json.schema.error property string
+/replication/policies/{id}.delete.responses.404.application/json.schema.message property string
+/replication/policies/{id}.delete.responses.500 response
+/replication/policies/{id}.delete.responses.500.application/json media
+/replication/policies/{id}.delete.responses.500.application/json.schema ref ErrorResponse
+/replication/policies/{id}.delete.responses.500.application/json.schema schema object
+/replication/policies/{id}.delete.responses.500.application/json.schema.code present
+/replication/policies/{id}.delete.responses.500.application/json.schema.code property integer
+/replication/policies/{id}.delete.responses.500.application/json.schema.error present
+/replication/policies/{id}.delete.responses.500.application/json.schema.error property string
+/replication/policies/{id}.delete.responses.500.application/json.schema.message property string
+/replication/policies/{id}.get no-security
+/replication/policies/{id}.get operation
+/replication/policies/{id}.get operation-id getReplicationPolicy
+/replication/policies/{id}.get server 0 http://localhost:8080
+/replication/policies/{id}.get server 1 http://localhost:8080/api/v1
+/replication/policies/{id}.get tag replication
+/replication/policies/{id}.get.path:id required-parameter string
+/replication/policies/{id}.get.responses.200 response
+/replication/policies/{id}.get.responses.200.application/json media
+/replication/policies/{id}.get.responses.200.application/json.schema ref ReplicationPolicyResponse
+/replication/policies/{id}.get.responses.200.application/json.schema schema object
+/replication/policies/{id}.get.responses.200.application/json.schema.check_interval_seconds present
+/replication/policies/{id}.get.responses.200.application/json.schema.check_interval_seconds property integer:int64
+/replication/policies/{id}.get.responses.200.application/json.schema.destination_backend present
+/replication/policies/{id}.get.responses.200.application/json.schema.destination_backend property string
+/replication/policies/{id}.get.responses.200.application/json.schema.destination_settings property object
+/replication/policies/{id}.get.responses.200.application/json.schema.destination_settings.{} values string
+/replication/policies/{id}.get.responses.200.application/json.schema.enabled present
+/replication/policies/{id}.get.responses.200.application/json.schema.enabled property boolean
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption property object
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption ref ReplicationEncryption
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.backend property object
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.backend ref ReplicationEncryptionConfig
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.backend.default_key property string
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.backend.enabled property boolean
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.backend.provider property string
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.destination property object
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.destination ref ReplicationEncryptionConfig
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.destination.default_key property string
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.destination.enabled property boolean
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.destination.provider property string
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.source property object
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.source ref ReplicationEncryptionConfig
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.source.default_key property string
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.source.enabled property boolean
+/replication/policies/{id}.get.responses.200.application/json.schema.encryption.source.provider property string
+/replication/policies/{id}.get.responses.200.application/json.schema.id present
+/replication/policies/{id}.get.responses.200.application/json.schema.id property string
+/replication/policies/{id}.get.responses.200.application/json.schema.last_sync_time property string:date-time
+/replication/policies/{id}.get.responses.200.application/json.schema.replication_mode present
+/replication/policies/{id}.get.responses.200.application/json.schema.replication_mode property string
+/replication/policies/{id}.get.responses.200.application/json.schema.source_backend present
+/replication/policies/{id}.get.responses.200.application/json.schema.source_backend property string
+/replication/policies/{id}.get.responses.200.application/json.schema.source_prefix property string
+/replication/policies/{id}.get.responses.200.application/json.schema.source_settings property object
+/replication/policies/{id}.get.responses.200.application/json.schema.source_settings.{} values string
+/replication/policies/{id}.get.responses.404 response
+/replication/policies/{id}.get.responses.404.application/json media
+/replication/policies/{id}.get.responses.404.application/json.schema ref ErrorResponse
+/replication/policies/{id}.get.responses.404.application/json.schema schema object
+/replication/policies/{id}.get.responses.404.application/json.schema.code present
+/replication/policies/{id}.get.responses.404.application/json.schema.code property integer
+/replication/policies/{id}.get.responses.404.application/json.schema.error present
+/replication/policies/{id}.get.responses.404.application/json.schema.error property string
+/replication/policies/{id}.get.responses.404.application/json.schema.message property string
+/replication/policies/{id}.get.responses.500 response
+/replication/policies/{id}.get.responses.500.application/json media
+/replication/policies/{id}.get.responses.500.application/json.schema ref ErrorResponse
+/replication/policies/{id}.get.responses.500.application/json.schema schema object
+/replication/policies/{id}.get.responses.500.application/json.schema.code present
+/replication/policies/{id}.get.responses.500.application/json.schema.code property integer
+/replication/policies/{id}.get.responses.500.application/json.schema.error present
+/replication/policies/{id}.get.responses.500.application/json.schema.error property string
+/replication/policies/{id}.get.responses.500.application/json.schema.message property string
+/replication/status/{id}.get no-security
+/replication/status/{id}.get operation
+/replication/status/{id}.get operation-id getReplicationStatus
+/replication/status/{id}.get server 0 http://localhost:8080
+/replication/status/{id}.get server 1 http://localhost:8080/api/v1
+/replication/status/{id}.get tag replication
+/replication/status/{id}.get.path:id required-parameter string
+/replication/status/{id}.get.responses.200 response
+/replication/status/{id}.get.responses.200.application/json media
+/replication/status/{id}.get.responses.200.application/json.schema ref ReplicationStatusResponse
+/replication/status/{id}.get.responses.200.application/json.schema schema object
+/replication/status/{id}.get.responses.200.application/json.schema.average_sync_duration present
+/replication/status/{id}.get.responses.200.application/json.schema.average_sync_duration property string
+/replication/status/{id}.get.responses.200.application/json.schema.destination_backend present
+/replication/status/{id}.get.responses.200.application/json.schema.destination_backend property string
+/replication/status/{id}.get.responses.200.application/json.schema.enabled present
+/replication/status/{id}.get.responses.200.application/json.schema.enabled property boolean
+/replication/status/{id}.get.responses.200.application/json.schema.last_sync_time property string:date-time
+/replication/status/{id}.get.responses.200.application/json.schema.policy_id present
+/replication/status/{id}.get.responses.200.application/json.schema.policy_id property string
+/replication/status/{id}.get.responses.200.application/json.schema.source_backend present
+/replication/status/{id}.get.responses.200.application/json.schema.source_backend property string
+/replication/status/{id}.get.responses.200.application/json.schema.sync_count present
+/replication/status/{id}.get.responses.200.application/json.schema.sync_count property integer:int64
+/replication/status/{id}.get.responses.200.application/json.schema.total_bytes_synced present
+/replication/status/{id}.get.responses.200.application/json.schema.total_bytes_synced property integer:int64
+/replication/status/{id}.get.responses.200.application/json.schema.total_errors present
+/replication/status/{id}.get.responses.200.application/json.schema.total_errors property integer:int64
+/replication/status/{id}.get.responses.200.application/json.schema.total_objects_deleted present
+/replication/status/{id}.get.responses.200.application/json.schema.total_objects_deleted property integer:int64
+/replication/status/{id}.get.responses.200.application/json.schema.total_objects_synced present
+/replication/status/{id}.get.responses.200.application/json.schema.total_objects_synced property integer:int64
+/replication/status/{id}.get.responses.404 response
+/replication/status/{id}.get.responses.404.application/json media
+/replication/status/{id}.get.responses.404.application/json.schema ref ErrorResponse
+/replication/status/{id}.get.responses.404.application/json.schema schema object
+/replication/status/{id}.get.responses.404.application/json.schema.code present
+/replication/status/{id}.get.responses.404.application/json.schema.code property integer
+/replication/status/{id}.get.responses.404.application/json.schema.error present
+/replication/status/{id}.get.responses.404.application/json.schema.error property string
+/replication/status/{id}.get.responses.404.application/json.schema.message property string
+/replication/status/{id}.get.responses.500 response
+/replication/status/{id}.get.responses.500.application/json media
+/replication/status/{id}.get.responses.500.application/json.schema ref ErrorResponse
+/replication/status/{id}.get.responses.500.application/json.schema schema object
+/replication/status/{id}.get.responses.500.application/json.schema.code present
+/replication/status/{id}.get.responses.500.application/json.schema.code property integer
+/replication/status/{id}.get.responses.500.application/json.schema.error present
+/replication/status/{id}.get.responses.500.application/json.schema.error property string
+/replication/status/{id}.get.responses.500.application/json.schema.message property string
+/replication/trigger.post no-security
+/replication/trigger.post operation
+/replication/trigger.post operation-id triggerReplication
+/replication/trigger.post server 0 http://localhost:8080
+/replication/trigger.post server 1 http://localhost:8080/api/v1
+/replication/trigger.post tag replication
+/replication/trigger.post.query:policy_id parameter string
+/replication/trigger.post.request body
+/replication/trigger.post.request.application/json media
+/replication/trigger.post.request.application/json.schema ref TriggerReplicationRequest
+/replication/trigger.post.request.application/json.schema schema object
+/replication/trigger.post.request.application/json.schema.parallel default false
+/replication/trigger.post.request.application/json.schema.parallel property boolean
+/replication/trigger.post.request.application/json.schema.policy_id property string
+/replication/trigger.post.request.application/json.schema.worker_count property integer
+/replication/trigger.post.responses.200 response
+/replication/trigger.post.responses.200.application/json media
+/replication/trigger.post.responses.200.application/json.schema ref TriggerReplicationResponse
+/replication/trigger.post.responses.200.application/json.schema schema object
+/replication/trigger.post.responses.200.application/json.schema.message present
+/replication/trigger.post.responses.200.application/json.schema.message property string
+/replication/trigger.post.responses.200.application/json.schema.result present
+/replication/trigger.post.responses.200.application/json.schema.result property object
+/replication/trigger.post.responses.200.application/json.schema.result ref ReplicationSyncResult
+/replication/trigger.post.responses.200.application/json.schema.result.bytes_total present
+/replication/trigger.post.responses.200.application/json.schema.result.bytes_total property integer:int64
+/replication/trigger.post.responses.200.application/json.schema.result.deleted present
+/replication/trigger.post.responses.200.application/json.schema.result.deleted property integer
+/replication/trigger.post.responses.200.application/json.schema.result.duration present
+/replication/trigger.post.responses.200.application/json.schema.result.duration property string
+/replication/trigger.post.responses.200.application/json.schema.result.errors property array
+/replication/trigger.post.responses.200.application/json.schema.result.errors.[] items string
+/replication/trigger.post.responses.200.application/json.schema.result.failed present
+/replication/trigger.post.responses.200.application/json.schema.result.failed property integer
+/replication/trigger.post.responses.200.application/json.schema.result.policy_id present
+/replication/trigger.post.responses.200.application/json.schema.result.policy_id property string
+/replication/trigger.post.responses.200.application/json.schema.result.synced present
+/replication/trigger.post.responses.200.application/json.schema.result.synced property integer
+/replication/trigger.post.responses.200.application/json.schema.success present
+/replication/trigger.post.responses.200.application/json.schema.success property boolean
+/replication/trigger.post.responses.400 response
+/replication/trigger.post.responses.400.application/json media
+/replication/trigger.post.responses.400.application/json.schema ref ErrorResponse
+/replication/trigger.post.responses.400.application/json.schema schema object
+/replication/trigger.post.responses.400.application/json.schema.code present
+/replication/trigger.post.responses.400.application/json.schema.code property integer
+/replication/trigger.post.responses.400.application/json.schema.error present
+/replication/trigger.post.responses.400.application/json.schema.error property string
+/replication/trigger.post.responses.400.application/json.schema.message property string
+/replication/trigger.post.responses.404 response
+/replication/trigger.post.responses.404.application/json media
+/replication/trigger.post.responses.404.application/json.schema ref ErrorResponse
+/replication/trigger.post.responses.404.application/json.schema schema object
+/replication/trigger.post.responses.404.application/json.schema.code present
+/replication/trigger.post.responses.404.application/json.schema.code property integer
+/replication/trigger.post.responses.404.application/json.schema.error present
+/replication/trigger.post.responses.404.application/json.schema.error property string
+/replication/trigger.post.responses.404.application/json.schema.message property string
+/replication/trigger.post.responses.500 response
+/replication/trigger.post.responses.500.application/json media
+/replication/trigger.post.responses.500.application/json.schema ref ErrorResponse
+/replication/trigger.post.responses.500.application/json.schema schema object
+/replication/trigger.post.responses.500.application/json.schema.code present
+/replication/trigger.post.responses.500.application/json.schema.code property integer
+/replication/trigger.post.responses.500.application/json.schema.error present
+/replication/trigger.post.responses.500.application/json.schema.error property string
+/replication/trigger.post.responses.500.application/json.schema.message property string
+components.schemas.ApplyPoliciesResponse component
+components.schemas.ArchiveRequest component
+components.schemas.ErrorResponse component
+components.schemas.HealthResponse component
+components.schemas.ListObjectsResponse component
+components.schemas.Metadata component
+components.schemas.ObjectResponse component
+components.schemas.PolicyListResponse component
+components.schemas.PolicyRequest component
+components.schemas.PolicyResponse component
+components.schemas.ReplicationEncryption component
+components.schemas.ReplicationEncryptionConfig component
+components.schemas.ReplicationPolicyListResponse component
+components.schemas.ReplicationPolicyRequest component
+components.schemas.ReplicationPolicyResponse component
+components.schemas.ReplicationStatusResponse component
+components.schemas.ReplicationSyncResult component
+components.schemas.SuccessResponse component
+components.schemas.TriggerReplicationRequest component
+components.schemas.TriggerReplicationResponse component

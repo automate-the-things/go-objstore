@@ -15,9 +15,11 @@ package replication
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +27,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// rewriteFile replaces the content of the log with the given events.
+func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent) error {
+	var content []byte
+	for _, event := range events {
+		data, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		content = append(append(content, data...), '\n')
+	}
+	return cl.replaceFile(content)
+}
 
 func TestNewJSONLChangeLog(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -37,7 +52,7 @@ func TestNewJSONLChangeLog(t *testing.T) {
 
 	assert.Equal(t, logPath, cl.filePath)
 	assert.Equal(t, int64(1024*1024), cl.maxSize)
-	assert.NotNil(t, cl.file)
+	assert.Equal(t, runtime.GOOS == "windows", cl.file == nil, "only Windows closes an idle file")
 }
 
 func TestNewJSONLChangeLog_InvalidPath(t *testing.T) {
@@ -287,7 +302,7 @@ func TestRotate(t *testing.T) {
 
 	foundBackup := false
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			foundBackup = true
 			break
 		}
@@ -316,6 +331,7 @@ func TestRotate_AutomaticOnMaxSize(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 100)
 	require.NoError(t, err)
 	defer cl.Close()
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 
 	// Record events until rotation
 	for i := 0; i < 10; i++ {
@@ -327,6 +343,7 @@ func TestRotate_AutomaticOnMaxSize(t *testing.T) {
 		}
 		err := cl.RecordChange(event)
 		require.NoError(t, err)
+		require.NoError(t, cl.MarkProcessed(event.Key, "p"))
 	}
 
 	// Check for backup files
@@ -335,13 +352,127 @@ func TestRotate_AutomaticOnMaxSize(t *testing.T) {
 
 	backupCount := 0
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupCount++
 		}
 	}
 
 	// Should have at least one backup due to rotation
 	assert.Greater(t, backupCount, 0, "should have created backup files")
+}
+
+// pendingKeys returns the keys that the policy has not processed.
+func pendingKeys(t *testing.T, cl *JSONLChangeLog, policyID string) []string {
+	t.Helper()
+	events, err := cl.GetUnprocessed(policyID)
+	require.NoError(t, err)
+	var keys []string
+	for _, event := range events {
+		keys = append(keys, event.Key)
+	}
+	return keys
+}
+
+// A log that has reached its size stays in place until each policy that was named
+// has processed all its events, also when the log was opened again since.
+func TestRotationWaitsForEachPolicy(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		open := func() *JSONLChangeLog {
+			cl, err := newJSONLChangeLog(path, 1, closeIdle)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			return cl
+		}
+		cl := open()
+		require.NoError(t, cl.SetPolicies([]string{"p", "q", "p"}))
+		assertContent(t, path+".policy", `["p","q"]`+"\n")
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
+		assert.Equal(t, []string{"a", "b"}, pendingKeys(t, cl, "p"))
+		assert.Equal(t, []string{"a", "b"}, pendingKeys(t, cl, "q"))
+
+		require.NoError(t, cl.MarkProcessed("a", "p"))
+		require.NoError(t, cl.MarkProcessed("b", "p"))
+		cl = open()
+		require.NoError(t, cl.MarkProcessed("a", "q"))
+		assert.Empty(t, backupsOf(t, path))
+		assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "q"))
+
+		require.NoError(t, cl.MarkProcessed("b", "q"))
+		assert.Len(t, backupsOf(t, path), 1)
+		assertContent(t, path, "")
+
+		// The new log says nothing about q, which has not read it yet.
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "c", Operation: "put"}))
+		require.NoError(t, cl.MarkProcessed("c", "p"))
+		assert.Len(t, backupsOf(t, path), 1)
+		assert.Equal(t, []string{"c"}, pendingKeys(t, cl, "q"))
+	})
+}
+
+// A policy that is no longer named does not hold up the rotation. Its sync that is
+// still running does not bring it back.
+func TestRotationWithoutRemovedPolicy(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n"+lineB+"\n", 1)
+	require.NoError(t, cl.SetPolicies([]string{"old", "p"}))
+	event := pendingOf(t, cl, "a")
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	require.NoError(t, cl.MarkProcessed("b", "p"))
+	assert.Empty(t, backupsOf(t, path))
+
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
+	require.NoError(t, cl.acknowledge(t.Context(), event, "old"))
+	assertContent(t, path+".policy", `["p"]`+"\n")
+	assert.Empty(t, backupsOf(t, path), "old has not processed b")
+	require.NoError(t, cl.MarkProcessed("b", "p"))
+	assert.Len(t, backupsOf(t, path), 1)
+}
+
+// A read alone does not hold up the rotation: a poll under a new id adds nothing
+// to the policies that the rotation waits for.
+func TestReadHoldsNoRotation(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	require.NoError(t, os.WriteFile(path+".policy", []byte(`["p"]`), 0o600))
+	assert.Equal(t, []string{"a"}, pendingKeys(t, cl, "poll"))
+	assertContent(t, path+".policy", `["p"]`)
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	assert.Len(t, backupsOf(t, path), 1)
+}
+
+// A list with an id that the log could not read back is refused as a whole.
+func TestSetPoliciesInvalid(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	_, err := cl.GetUnprocessed("\xff")
+	require.ErrorIs(t, err, errPolicyIDInvalid)
+	require.ErrorIs(t, cl.MarkProcessed("a", "\xff"), errPolicyIDInvalid)
+	require.ErrorIs(t, cl.SetPolicies([]string{"p", "\xff"}), errPolicyIDInvalid)
+	assert.NoFileExists(t, path+".policy")
+	assertNoTempFile(t, path)
+
+	require.NoError(t, cl.Close())
+	require.ErrorIs(t, cl.SetPolicies([]string{"p"}), ErrChangeLogClosed)
+}
+
+// An event stays marked when the rotation after it fails, and the next mark
+// tries the rotation again.
+func TestRotationFailsAfterMark(t *testing.T) {
+	logged := captureLog(t)
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
+	setRename(t, func(oldPath, newPath string) error {
+		if newPath != path {
+			return errors.New("no rename")
+		}
+		return os.Rename(oldPath, newPath)
+	})
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	assert.Contains(t, logged.String(), "not rotated")
+	assert.Empty(t, pendingKeys(t, cl, "p"))
+
+	setRename(t, os.Rename)
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	assert.Len(t, backupsOf(t, path), 1)
 }
 
 func TestConcurrency(t *testing.T) {

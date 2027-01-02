@@ -308,7 +308,8 @@ func TestGetFactories_AllNil(t *testing.T) {
 	}
 
 	// Get factories without setting any - should return noop factories
-	backend, source, dest := mgr.getFactories("policy1")
+	registered, _ := mgr.getFactories("policy1")
+	backend, source, dest := registered.orNoop()
 
 	if backend == nil {
 		t.Error("Expected non-nil backend factory")
@@ -371,7 +372,8 @@ func TestGetFactories_Mixed(t *testing.T) {
 	}
 
 	// Get factories - backend should be set, others should be noop
-	backend, source, dest := mgr.getFactories("policy1")
+	registered, _ := mgr.getFactories("policy1")
+	backend, source, dest := registered.orNoop()
 
 	if backend == nil {
 		t.Error("Expected non-nil backend factory")

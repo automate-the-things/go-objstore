@@ -62,6 +62,7 @@ import {
 } from '../validation';
 import { errorFromJsonRpc } from './jsonrpc';
 import type { JsonRpcRequest, JsonRpcResponse } from './jsonrpc';
+import { succeeded } from './outcome';
 
 // JSON-RPC 2.0 envelope types shared with the Unix client (see ./jsonrpc),
 // specialized for the MCP tools/call shape.
@@ -309,11 +310,13 @@ export class McpClient implements IObjectStoreClient {
 
   async applyPolicies(_request: ApplyPoliciesRequest = {}): Promise<ApplyPoliciesResponse> {
     const result = (await this.callTool('objstore_apply_policies', {})) as {
+      success?: boolean;
+      failed_actions?: number;
       policies_count?: number;
       objects_processed?: number;
     };
     return {
-      success: true,
+      success: succeeded(result),
       policiesCount: result.policies_count ?? 0,
       objectsProcessed: result.objects_processed ?? 0,
     };
@@ -419,6 +422,7 @@ export class McpClient implements IObjectStoreClient {
     const args: Record<string, unknown> = {};
     if (request.policyId) args.policy_id = request.policyId;
     const result = (await this.callTool('objstore_trigger_replication', args)) as {
+      success?: boolean;
       result?: {
         policy_id?: string;
         synced?: number;
@@ -431,7 +435,7 @@ export class McpClient implements IObjectStoreClient {
     };
     const r = result.result;
     return {
-      success: true,
+      success: succeeded(result),
       result: r
         ? {
             policyId: r.policy_id ?? request.policyId ?? '',

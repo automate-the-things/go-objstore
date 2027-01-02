@@ -9,20 +9,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - server: an `auth` section turns on mutual TLS (client certificates verified against `auth.client_ca`) and role-based access control on gRPC, REST, QUIC, MCP HTTP, MCP stdio and the Unix socket; identities are the certificate common name or `uid:N` of the local user; invalid or incomplete settings refuse to start; without `auth` behaviour is unchanged and each listener logs a warning; `rest.tls_cert`/`rest.tls_key` and `mcp.tls_cert`/`mcp.tls_key` serve TLS. See `docs/configuration/auth.md` (#216)
+- build: the unit tests compare the public API of the Python, Ruby, Rust, TypeScript and C# SDKs with a baseline in `api/surface`, and fail when a public name or parameter is removed or renamed (#325)
+- build: the unit tests compare the QUIC requests and the Unix socket messages with a baseline in `api/surface`, and compare `api/proto/objstore.proto` with the generated code without `protoc`; the baselines also hold Go package names, OpenAPI operation IDs, Python instance attributes and Rust error conversions (#325)
+- build: the baselines also hold the fields of the MCP tool results, the names of the OpenAPI components, the type of each Python model field and the Python stub class and method of each RPC; the gRPC guard compares the request and response types of the generated server (#325)
+- build: the surface guards refuse a `VERSION` of an earlier major version than the main branch has, and find the previous release, whose data an upgrade must read, from the release tags (#325)
 
 ### Changed
 
+- ci: a pull request without code changes also checks that the list of public surfaces agrees with the SPEC, the SDK directories and the baseline files (#325)
+- build: `make surface-update` records every baseline in `api/surface`, the client SDK, REST route, QUIC and Unix socket baselines included (#325)
+- build: the Go API baseline covers the declarations of every platform that is released, not only linux/amd64 (#325)
 - deps: the TypeScript, C#, Rust, Ruby and Python SDK dependencies move to newer releases (Ruby `google-protobuf >= 3.25, < 5.0`, Python `pytest-timeout >=2.4.0`, C# `Microsoft.Extensions.*` and `System.Text.Json` 10.0.15), and every `uses:` in `release.yml` is pinned by full commit SHA at its latest release; new majors taken include TypeScript `@types/node` 26, `@grpc/proto-loader` 0.8 and `google-protobuf` 4, and Rust `reqwest` 0.13, `thiserror` 2, `base64` 0.23, `wiremock` 0.6 and `testcontainers` 0.28; the .NET 11 packages and Rust `tonic`, `prost`, `tonic-build` and `rcgen` are held back (#214)
 - **Upgrade:** replication: a replication policy file that holds a `local` source or destination now fails to load at start, so replication stays off until `replication.allow_client_local_backends: true` is set or the policy is removed (#230)
-- build: every go.mod states go 1.27.4, toolchain go1.27.5; the devcontainer and integration images build on 1.27.5. Go 1.27.4 is the minimum version, for GO-2026-6859 in `net/http` (#233)
-- ci: the labstrings gate reads the RELEASABILITY_PATTERNS secret as a 0600 runner temp file and fails on a push to main without it; the loader takes the file's class set (#212)
-- ci: the SDK Tests (go) and Integration jobs grant buildx bake the fs read of the out-of-tree module-auth secret (BUILDX_BAKE_ENTITLEMENTS_FS=0 in the job env; the Makefile never sets it); deps: cel.dev/expr v0.26.0
-- labstrings: the releasability rules load from the LABSTRINGS_PATTERNS file at test time; no rule or match is printed (IS-31)
-- deps: `golang.org/x/mod` v0.43.0 and `golang.org/x/text` v0.44.0 in the root module; `golang.org/x/text` v0.44.0 and the in-repo `go-objstore` require at v0.9.1-alpha (still replaced locally) in `backup` and `api/sdks/go`, so `make deps-check` passes
+- build: every go.mod states toolchain go1.27.5, and the devcontainer and integration images build on it; Go 1.27.4 stays the minimum version (#293)
 - **Upgrade:** build: the module credential file (`MODULE_ENV_FILE`, the BuildKit secret `gomodauth`) accepts only a rewrite with https addresses; an earlier release documented a base with `http://`, which sends the token in clear text. Change the base of `GIT_CONFIG_KEY_0` to `https://`, end it with the path of the same owner, set `GIT_CONFIG_VALUE_0` to `https://github.com/jeremyhahn/`, and check that the server answers on https. `GIT_CONFIG_VALUE_0` must be exactly this prefix, the one the Dockerfiles rewrite: with another one `make stage-gomodauth-secret` stops and leaves no staged secret. For example: `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/jeremyhahn/.insteadOf`, `GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/`, one per line. Without the change the build stops with the message `gomodauth: GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base> that starts with https://[<user>:<key>@]<host>/ and has no control character` (#293)
 
 ### Fixed
 
+- replication: a damaged line in the change log is an error that names the file and the line number, and is no longer skipped and then deleted; a last line that a crash cut off is logged, and the next change is no longer written onto it (#325)
+- replication: a line in the change log without a key, an operation, a time or the `processed` field is reported as damaged, and `RecordChange` refuses an event without a key or an operation (#325)
+- replication: several handles and processes can use one change log at the same time; a lock file `<log>.lock` is made beside it and stays there. File locks need Windows or a Unix system with `flock`; where the lock cannot be taken, `NewJSONLChangeLog` returns an error, and `NewSingleProcessJSONLChangeLog` opens a log that only one process uses (#325)
+- replication: a rotation of the change log never replaces an earlier backup from the same second (#325)
+- replication: marking a change as processed keeps the fields of a later version in the change log, and the log file is closed before it is renamed, as Windows needs (#325)
+- replication: a change log opened with a relative path keeps its file when the process changes its working directory; a rewrite or a rotation then looked for the log in the new directory (#325)
+- openapi: the replication requests and responses have the fields that the server uses, `source_backend` and `check_interval_seconds` as required ones included; clients generated from the document change (#325)
+- openapi: `/health` and `/metrics` name the server root as their only server; the document also offered them under `/api/v1`, where they are not served (#325)
 - s3: `GetMetadata` returns user metadata keys lowercased, as they were written; the SDK returned them in header case (`Encryption_key_id`), so the encrypted storage missed `encryption_key_id` on S3 and decrypted with the default key. The encrypted storage's `UpdateMetadata` matches `encryption_*` entries whatever their case (#245)
 - encryption: `Put` and `PutWithContext` on the encrypted storage now record `encryption_key_id` (and `encryption_algorithm`) like `PutWithMetadata`, so an object still decrypts after the default key changes; `PutWithMetadata` accepts nil metadata. `UpdateMetadata` keeps the stored `encryption_*` entries, so a metadata update no longer drops the key id; caller-supplied `encryption_*` entries are ignored. Objects stored earlier without `encryption_key_id` still decrypt with the default key only (#226)
 - **Upgrade:** encryption: objects written by `Put` or `PutWithContext` before this release carry no `encryption_key_id`; if the default key was already rotated, set the old key as the default again to read or rewrite them (#226)
@@ -32,6 +43,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - server: gRPC, REST, QUIC, MCP and the Unix socket refuse a client-supplied `local` archiver destination (archive calls and lifecycle policies) by default; `archive.allow_client_local_destinations` (`OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS`, `-allow-client-local-archive`) turns it back on (#236)
 - **Upgrade:** archive: clients and lifecycle policies that archive to a `local` destination now get an invalid-argument error until the server sets `archive.allow_client_local_destinations: true` (or `OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS=true`, or `-allow-client-local-archive`) (#236)
+
+## [0.9.2-alpha] - 2026-12-07
+
+The `VERSION` file of this tag still says 0.9.0-alpha.
+
+### Changed
+
+- build: the Go toolchain moves to 1.27.4 (go.mod files, devcontainer and integration images, docs) for GO-2026-6859 in `net/http` (#233)
+- **Upgrade:** server: `objstore-server` has no default storage path and refuses the `local` backend without one; gRPC, REST, QUIC and MCP listen on 127.0.0.1 by default, and QUIC and MCP are off by default (#217, #218)
+- ci: the labstrings gate reads the RELEASABILITY_PATTERNS secret as a 0600 runner temp file and fails on a push to main without it; the loader takes the file's class set (#212)
+- ci: the SDK Tests (go) and Integration jobs grant buildx bake the fs read of the out-of-tree module-auth secret (BUILDX_BAKE_ENTITLEMENTS_FS=0 in the job env); deps: cel.dev/expr v0.26.0
+- labstrings: the releasability rules load from the LABSTRINGS_PATTERNS file at test time; no rule or match is printed (IS-31)
+- deps: `golang.org/x/mod` v0.43.0 and `golang.org/x/text` v0.44.0 in the root module; `golang.org/x/text` v0.44.0 and the in-repo `go-objstore` require at v0.9.1-alpha (still replaced locally) in `backup` and `api/sdks/go`, so `make deps-check` passes
+
+### Fixed
+
+- s3, gcs, azure: reading an object that does not exist returns an error that wraps `common.ErrKeyNotFound`; on S3 a missing bucket gives `common.ErrBucketNotFound` (#228)
+- replication: a chmod of a watched file no longer drops a write that follows it (#128)
+
+### Security
+
+- local: every file operation stays inside the storage root, so a symlink that leads out of it is neither read nor written through; keys that name a metadata sidecar, a temporary file or a policy file are refused on every backend (#217, #218)
+
+## [0.9.1-alpha] - 2026-11-07
+
+The tag is on the release commit of 0.9.0-alpha. It contains what the section 0.9.0-alpha lists and nothing more.
 
 ## [0.9.0-alpha] - 2026-10-27
 

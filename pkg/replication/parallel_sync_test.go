@@ -707,7 +707,8 @@ func TestGetFactories(t *testing.T) {
 	}
 
 	// Get factories without setting any (should return noops)
-	backend, source, dest := mgr.getFactories("factory-test")
+	registered, _ := mgr.getFactories("factory-test")
+	backend, source, dest := registered.orNoop()
 	if backend == nil {
 		t.Error("Expected non-nil backend factory")
 	}
@@ -728,7 +729,8 @@ func TestGetFactories(t *testing.T) {
 	mgr.SetDestinationEncrypterFactory("factory-test", customDest)
 
 	// Get factories again - should return custom ones
-	backend2, source2, dest2 := mgr.getFactories("factory-test")
+	registered2, _ := mgr.getFactories("factory-test")
+	backend2, source2, dest2 := registered2.orNoop()
 	if backend2 != customBackend {
 		t.Error("Expected custom backend factory")
 	}

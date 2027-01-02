@@ -1,6 +1,7 @@
 require "faraday"
 require "faraday/multipart"
 require "json"
+require_relative "run_outcome"
 
 module ObjectStore
   module Clients
@@ -9,6 +10,8 @@ module ObjectStore
     #
     # @api private
     class RestClient
+      include RunOutcome
+
       attr_reader :host, :port, :use_ssl, :timeout
 
       # Initialize a new REST client
@@ -335,7 +338,7 @@ module ObjectStore
 
         handle_response(response) do |body|
           {
-            success: true,
+            success: run_succeeded?(body),
             policies_count: body["policies_count"] || 0,
             objects_processed: body["objects_processed"] || 0,
             message: body["message"]
@@ -395,7 +398,7 @@ module ObjectStore
 
         handle_response(response) do |body|
           {
-            success: true,
+            success: run_succeeded?(body),
             result: body["result"]&.transform_keys(&:to_sym),
             message: body["message"]
           }

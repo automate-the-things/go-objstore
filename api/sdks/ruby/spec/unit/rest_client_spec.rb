@@ -267,6 +267,25 @@ RSpec.describe ObjectStore::Clients::RestClient do
       expect(res[:objects_processed]).to eq(3)
     end
 
+    {
+      { success: false, policies_count: 1, objects_processed: 2, failed_actions: 3 } => false,
+      { success: false, policies_count: 1, objects_processed: 2 } => false,
+      { policies_count: 1, objects_processed: 2, failed_actions: 3 } => false,
+      { success: true, policies_count: 1, objects_processed: 2, failed_actions: 0 } => true,
+      { policies_count: 1, objects_processed: 2 } => true
+    }.each do |answer, expected|
+      it "rest_apply_policies returns #{expected} for #{answer}" do
+        stub_request(:post, "#{base}/policies/apply")
+          .to_return(status: 200, body: answer.to_json, headers: json)
+
+        res = client.apply_policies
+
+        expect(res[:success]).to be(expected)
+        expect(res[:policies_count]).to eq(1)
+        expect(res[:objects_processed]).to eq(2)
+      end
+    end
+
     it "rest_apply_policies_error" do
       stub_error(:post, "/policies/apply")
       expect { client.apply_policies }.to raise_error(ObjectStore::ServerError)
@@ -345,6 +364,24 @@ RSpec.describe ObjectStore::Clients::RestClient do
         .to_return(status: 200, body: { message: "triggered" }.to_json, headers: json)
 
       expect(client.trigger_replication[:success]).to be(true)
+    end
+
+    {
+      { success: false } => false,
+      { success: true } => true,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 1, bytes_total: 8, duration: "5s",
+                                 errors: ["a: refused"] } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 1, bytes_total: 8, duration: "5s" } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 0, bytes_total: 8, duration: "5s",
+                                 errors: ["refused"] } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 0, bytes_total: 8, duration: "5s" } } => true
+    }.each do |answer, expected|
+      it "rest_trigger_replication returns #{expected} for #{answer}" do
+        stub_request(:post, "#{base}/replication/trigger")
+          .to_return(status: 200, body: answer.to_json, headers: json)
+
+        expect(client.trigger_replication[:success]).to be(expected)
+      end
     end
 
     it "rest_trigger_replication_error" do

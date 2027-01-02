@@ -429,6 +429,26 @@ RSpec.describe ObjectStore::Clients::UnixClient do
       expect(res[:policies_count]).to eq(2)
     end
 
+    {
+      { success: false, policies_count: 1, objects_processed: 2, failed_actions: 3 } => false,
+      { success: false, policies_count: 1, objects_processed: 2 } => false,
+      { policies_count: 1, objects_processed: 2, failed_actions: 3 } => false,
+      { success: true, policies_count: 1, objects_processed: 2, failed_actions: 0 } => true,
+      { policies_count: 1, objects_processed: 2 } => true
+    }.each do |answer, expected|
+      it "unix_apply_policies returns #{expected} for #{answer}" do
+        t, path = with_fake_server(ok_response(**answer))
+        client = described_class.new(socket_path: path)
+
+        res = client.apply_policies
+        t.join
+
+        expect(res[:success]).to be(expected)
+        expect(res[:policies_count]).to eq(1)
+        expect(res[:objects_processed]).to eq(2)
+      end
+    end
+
     it "unix_apply_policies_error raises ServerError" do
       t, path = with_error_server(code: -32603, message: "boom")
       client = described_class.new(socket_path: path)
@@ -560,6 +580,25 @@ RSpec.describe ObjectStore::Clients::UnixClient do
 
       expect(res[:success]).to be(true)
       expect(res[:result][:objects_synced]).to eq(3)
+    end
+
+    {
+      { success: false, objects_synced: 1, objects_failed: 0 } => false,
+      { objects_synced: 1, objects_failed: 2 } => false,
+      { objects_synced: 1, objects_failed: 0, errors: ["refused"] } => false,
+      { objects_synced: 1, objects_failed: 0 } => true,
+      { success: true, objects_synced: 1, objects_failed: 2 } => false
+    }.each do |answer, expected|
+      it "unix_trigger_replication returns #{expected} for #{answer}" do
+        t, path = with_fake_server(ok_response(**answer))
+        client = described_class.new(socket_path: path)
+
+        res = client.trigger_replication
+        t.join
+
+        expect(res[:success]).to be(expected)
+        expect(res[:result][:objects_synced]).to eq(1)
+      end
     end
 
     it "unix_trigger_replication_error raises ServerError" do

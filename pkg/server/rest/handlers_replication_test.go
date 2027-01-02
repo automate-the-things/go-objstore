@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,7 @@ type MockReplicationManager struct {
 	syncAllResult    *common.SyncResult
 	syncPolicyResult *common.SyncResult
 	// Parallel-path tracking
+	syncCalls                int // calls of every sync method
 	syncAllParallelCalled    bool
 	syncPolicyParallelCalled bool
 	lastWorkerCount          int
@@ -114,6 +116,7 @@ func (m *MockReplicationManager) GetPolicies() ([]common.ReplicationPolicy, erro
 }
 
 func (m *MockReplicationManager) SyncAll(ctx context.Context) (*common.SyncResult, error) {
+	m.syncCalls++
 	if m.syncAllErr != nil {
 		return nil, m.syncAllErr
 	}
@@ -130,6 +133,7 @@ func (m *MockReplicationManager) SyncAll(ctx context.Context) (*common.SyncResul
 }
 
 func (m *MockReplicationManager) SyncPolicy(ctx context.Context, policyID string) (*common.SyncResult, error) {
+	m.syncCalls++
 	if m.syncPolicyErr != nil {
 		return nil, m.syncPolicyErr
 	}
@@ -149,6 +153,7 @@ func (m *MockReplicationManager) SyncPolicy(ctx context.Context, policyID string
 }
 
 func (m *MockReplicationManager) SyncAllParallel(ctx context.Context, workerCount int) (*common.SyncResult, error) {
+	m.syncCalls++
 	m.syncAllParallelCalled = true
 	m.lastWorkerCount = workerCount
 	if m.syncAllErr != nil {
@@ -161,6 +166,7 @@ func (m *MockReplicationManager) SyncAllParallel(ctx context.Context, workerCoun
 }
 
 func (m *MockReplicationManager) SyncPolicyParallel(ctx context.Context, policyID string, workerCount int) (*common.SyncResult, error) {
+	m.syncCalls++
 	m.syncPolicyParallelCalled = true
 	m.lastWorkerCount = workerCount
 	if m.syncPolicyErr != nil {
@@ -605,6 +611,28 @@ func TestTriggerReplication_SpecificPolicy(t *testing.T) {
 	assert.NotNil(t, response.Result)
 	assert.Equal(t, "test-policy", response.Result.PolicyID)
 	assert.Equal(t, 5, response.Result.Synced)
+}
+
+// The policy_id of the body wins over the one of the query.
+func TestTriggerReplication_PolicyInBodyAndQuery(t *testing.T) {
+	storage := NewMockStorageWithReplication()
+	router, _ := setupTestRouter(t, storage)
+	for _, id := range []string{"body-policy", "query-policy"} {
+		storage.replicationMgr.policies[id] = common.ReplicationPolicy{ID: id, Enabled: true}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/replication/trigger?policy_id=query-policy",
+		strings.NewReader(`{"policy_id":"body-policy"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var response TriggerReplicationResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.NotNil(t, response.Result)
+	assert.Equal(t, "body-policy", response.Result.PolicyID)
 }
 
 func TestTriggerReplication_PolicyNotFound(t *testing.T) {

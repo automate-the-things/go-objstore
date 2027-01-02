@@ -22,6 +22,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -509,6 +510,46 @@ func TestHeadObjectWithMetadata(t *testing.T) {
 
 	if w.Header().Get("Content-Length") != "12" {
 		t.Errorf("HeadObject() Content-Length = %v, want 12", w.Header().Get("Content-Length"))
+	}
+}
+
+// TestHeadObjectSendsTheHeadersOfGet compares the headers of the two answers for
+// one object.
+func TestHeadObjectSendsTheHeadersOfGet(t *testing.T) {
+	for name, metadata := range map[string]*common.Metadata{
+		"all fields": {
+			ContentType:     "text/plain",
+			ContentEncoding: "gzip",
+			Custom:          map[string]string{"author": "me"},
+		},
+		"no fields": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := NewMockStorage()
+			handler := newTestHandler(t, storage)
+			if err := storage.PutWithMetadata(t.Context(), "test.txt", strings.NewReader("test content"), metadata); err != nil {
+				t.Fatal(err)
+			}
+			router := gin.New()
+			router.GET("/objects/*key", handler.GetObject)
+			router.HEAD("/objects/*key", handler.HeadObject)
+
+			headers := map[string]http.Header{}
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(method, "/objects/test.txt", nil))
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s status = %d, want %d", method, w.Code, http.StatusOK)
+				}
+				headers[method] = w.Header()
+			}
+			if !reflect.DeepEqual(headers[http.MethodHead], headers[http.MethodGet]) {
+				t.Errorf("headers of HEAD = %v, want those of GET: %v", headers[http.MethodHead], headers[http.MethodGet])
+			}
+			if got := headers[http.MethodHead].Get("Content-Encoding"); got != metadata.ContentEncoding {
+				t.Errorf("Content-Encoding = %q, want %q", got, metadata.ContentEncoding)
+			}
+		})
 	}
 }
 

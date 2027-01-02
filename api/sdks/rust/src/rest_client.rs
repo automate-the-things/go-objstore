@@ -1,5 +1,5 @@
 use crate::duration::parse_go_duration_ms;
-use crate::error::{error_from_http_status, Error, Result};
+use crate::error::{check_apply_outcome, error_from_http_status, Error, Result};
 use crate::types::*;
 use bytes::Bytes;
 use reqwest::{Client, StatusCode};
@@ -496,9 +496,18 @@ impl RestClient {
             policies_count: i32,
             #[serde(default)]
             objects_processed: i32,
+            success: Option<bool>,
+            failed_actions: Option<i64>,
+            message: Option<String>,
         }
 
         let parsed: ApplyResponse = response.json().await?;
+        check_apply_outcome(
+            parsed.success,
+            parsed.failed_actions,
+            parsed.objects_processed,
+            parsed.message.as_deref(),
+        )?;
         Ok((parsed.policies_count, parsed.objects_processed))
     }
 
@@ -1580,6 +1589,47 @@ mod tests {
         mock.assert_async().await;
         assert_eq!(count, 3);
         assert_eq!(processed, 42);
+    }
+
+    #[tokio::test]
+    async fn rest_apply_policies_failed_actions() {
+        // The first body is the answer of the server, the others name one field.
+        for body in [
+            r#"{"message":"Lifecycle policies applied with errors, failed actions: 1","policies_count":2,"objects_processed":4,"success":false,"failed_actions":1}"#,
+            r#"{"policies_count":2,"objects_processed":4,"failed_actions":1}"#,
+            r#"{"policies_count":2,"objects_processed":4,"success":false}"#,
+        ] {
+            let mut server = Server::new_async().await;
+            let mock = server
+                .mock("POST", "/policies/apply")
+                .with_status(200)
+                .with_body(body)
+                .create_async()
+                .await;
+            let client = RestClient::new(server.url()).unwrap();
+            let result = client.apply_policies().await;
+            mock.assert_async().await;
+            assert!(
+                matches!(&result, Err(Error::OperationFailed(m)) if m.contains("objects processed: 4")),
+                "{body}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rest_apply_policies_no_failed_actions() {
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("POST", "/policies/apply")
+            .with_status(200)
+            .with_body(
+                r#"{"message":"Lifecycle policies applied successfully","policies_count":2,"objects_processed":4,"success":true,"failed_actions":0}"#,
+            )
+            .create_async()
+            .await;
+        let client = RestClient::new(server.url()).unwrap();
+        assert_eq!(client.apply_policies().await.unwrap(), (2, 4));
+        mock.assert_async().await;
     }
 
     #[tokio::test]

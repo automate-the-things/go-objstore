@@ -323,7 +323,7 @@ module ObjectStore
       def apply_policies
         rpc_call("apply_policies", {}) do |result|
           {
-            success: result.fetch("success", true),
+            success: run_succeeded?(result),
             policies_count: result["policies_count"] || 0,
             objects_processed: result["objects_processed"] || 0,
             message: result["message"]
@@ -408,7 +408,7 @@ module ObjectStore
 
         rpc_call("trigger_replication", params) do |result|
           {
-            success: result.fetch("success", true),
+            success: run_succeeded?(result),
             result: {
               objects_synced: result["objects_synced"] || 0,
               objects_failed: result["objects_failed"] || 0,

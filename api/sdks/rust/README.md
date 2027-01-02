@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: constructors, methods, transports and errors of the `go-objstore` crate · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Async client for the go-objstore server. The crate is `go-objstore` (imported as `go_objstore`), version 0.9.0-alpha, edition 2021.
+Async client for the go-objstore server. The crate is `go-objstore` (imported as `go_objstore`), version 0.9.0-alpha, edition 2021. It needs Rust 1.85 or later (`rust-version` in `Cargo.toml`).
 
 ## Install
 
@@ -16,6 +16,14 @@ tokio = { version = "1.35", features = ["full"] }
 bytes = "1"
 futures = "0.3"   # only for streaming
 ```
+
+The newest releases of some dependencies need a later Rust version than the crate does. With an older compiler, let Cargo choose releases that fit it:
+
+```bash
+CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update
+```
+
+Cargo fits them to the `rust-version` of your own package, or to the installed compiler when your package declares none.
 
 The build generates the gRPC code and needs `protoc` on the `PATH`. See [INSTALL.md](INSTALL.md).
 
@@ -154,7 +162,8 @@ client.add_policy(LifecyclePolicy {
 let (policies, objects) = client.apply_policies().await?;
 ```
 
-The server runs policies only when `apply_policies` is called.
+The server runs policies only when `apply_policies` is called. When the server reports that some actions
+failed, the call returns `Error::OperationFailed` with the number of failed actions and of processed objects.
 
 ### Archive
 

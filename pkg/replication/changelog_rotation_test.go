@@ -14,9 +14,12 @@
 package replication
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,6 +233,311 @@ func TestRewriteFile_ReopenFailureRecovers(t *testing.T) {
 	require.Len(t, events, 2)
 }
 
+// inBothModes runs the test with a log that stays open between operations and
+// with one that is closed after each of them, as on Windows.
+func inBothModes(t *testing.T, test func(t *testing.T, closeIdle bool)) {
+	t.Helper()
+	for _, closeIdle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closeIdle=%t", closeIdle), func(t *testing.T) { test(t, closeIdle) })
+	}
+}
+
+// appendRaw writes to the end of the log through a file of its own, because a
+// change log can close its file after each operation.
+func appendRaw(t *testing.T, path, content string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteString(content)
+	require.NoError(t, errors.Join(err, file.Close()))
+}
+
+// breakFile leaves the change log with a file that is already closed, so its
+// next operation fails.
+func breakFile(t *testing.T, cl *JSONLChangeLog) {
+	t.Helper()
+	cl.mutex.Lock()
+	defer cl.mutex.Unlock()
+	require.NoError(t, cl.ensureFile())
+	require.NoError(t, cl.file.Close())
+}
+
+// isBackup tells whether the file is a rotated changes.jsonl, and not the log
+// itself or its lock file.
+func isBackup(name string) bool {
+	ok, err := filepath.Match("changes.jsonl.[0-9]*", name)
+	return err == nil && ok
+}
+
+// backupsOf returns the backups of the log.
+func backupsOf(t *testing.T, path string) []string {
+	t.Helper()
+	backups, err := filepath.Glob(path + ".[0-9]*")
+	require.NoError(t, err)
+	return backups
+}
+
+func recordKeys(t *testing.T, cl *JSONLChangeLog, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "put"}))
+	}
+}
+
+// Without SetPolicies the active log stays small, also while nobody syncs, and a
+// policy that lags or is new finds every event, the oldest first. So does a change log
+// that is opened after a restart.
+func TestSegmentsKeepLogBounded(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		open := func() *JSONLChangeLog {
+			cl, err := newJSONLChangeLog(path, 300, closeIdle)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			return cl
+		}
+		cl := open()
+		var keys []string
+		sync, lagging, added := newChangeLogSync(), newChangeLogSync(), newChangeLogSync()
+		lagging.policy.ID, added.policy.ID = "lagging", "added"
+		for i := range 20 {
+			key := fmt.Sprintf("key%02d", i)
+			keys = append(keys, key)
+			for _, to := range []changeLogSync{sync, lagging, added} {
+				to.store(key, "content")
+			}
+			recordKeys(t, cl, key)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Less(t, info.Size(), int64(600))
+			if i%5 == 4 {
+				assert.Equal(t, 5, sync.run(t, cl).Synced)
+			}
+		}
+		assert.Empty(t, backupsOf(t, path))
+		assert.NoFileExists(t, path+".policy")
+		assert.Empty(t, pendingKeys(t, cl, "p"))
+
+		assert.Equal(t, keys, pendingKeys(t, cl, "lagging"))
+		assert.Equal(t, 20, lagging.run(t, cl).Synced)
+		require.NoError(t, cl.Close())
+
+		cl = open()
+		assert.Empty(t, pendingKeys(t, cl, "p"))
+		assert.Empty(t, pendingKeys(t, cl, "lagging"))
+		assert.Equal(t, keys, pendingKeys(t, cl, "added"))
+		result := added.run(t, cl)
+		assert.Equal(t, 20, result.Synced)
+		assert.Empty(t, result.Errors)
+		assert.Empty(t, pendingKeys(t, cl, "added"))
+	})
+}
+
+// An event is found in the segment to which the log has moved since the event was
+// read. The earlier events of its key are marked in the older files, and a later one
+// stays pending.
+func TestAcknowledgeAfterMoveToSegment(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	recordKeys(t, cl, "a") // moves lineA to the first segment
+	events, err := cl.pending(t.Context(), "p")
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	other := openLog(t, path, 1)
+	recordKeys(t, other, "a", "b")
+	assert.FileExists(t, cl.segmentPath(2))
+
+	require.NoError(t, cl.acknowledge(t.Context(), events[1], "p"))
+	assert.Equal(t, []string{"a", "b"}, pendingKeys(t, cl, "p"))
+	assert.Equal(t, []string{"a", "b"}, pendingKeys(t, other, "p"))
+	assert.Equal(t, []string{"a", "a", "a", "b"}, pendingKeys(t, other, "q"))
+
+	require.NoError(t, other.MarkProcessed("a", "p"))
+	assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "p"))
+
+	require.NoError(t, cl.Rotate())
+	require.ErrorIs(t, cl.acknowledge(t.Context(), events[0], "p"), errChangeEventRotated)
+	assertNoTempFile(t, path)
+}
+
+// Backups of an earlier version are not read again: an old delete in one of them would
+// remove an object that was written since. The events of the old log, which have no
+// id, are kept.
+func TestSegmentsAfterUpgrade(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n"+lineB+"\n", 1)
+	require.NoError(t, os.WriteFile(path+".1700000000", []byte(strings.Replace(lineA, "put", "delete", 1)+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(path+".seg1", []byte("another file"), 0o600))
+	events, err := cl.pending(t.Context(), "p")
+	require.NoError(t, err)
+	recordKeys(t, cl, "c")
+	assertContent(t, cl.segmentPath(1), lineA+"\n"+lineB+"\n")
+
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
+	for _, event := range events {
+		require.NoError(t, cl.acknowledge(t.Context(), event, "p"))
+	}
+	assert.Equal(t, []string{"c"}, pendingKeys(t, cl, "p"))
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "q"))
+}
+
+// Once the policies are named, a segment moves to a backup when all of them have
+// processed it and the older ones. A newer file waits, or a policy could find an old
+// delete without the later put.
+func TestSegmentsRetire(t *testing.T) {
+	cl, path := openLogWith(t, "", 1)
+	recordKeys(t, cl, "a", "b", "c")
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	require.NoError(t, cl.SetPolicies([]string{"p", "q"}))
+	require.NoError(t, cl.MarkProcessed("b", "p"))
+	require.NoError(t, cl.MarkProcessed("b", "q"))
+	require.NoError(t, cl.MarkProcessed("c", "p"))
+	require.NoError(t, cl.MarkProcessed("c", "q"))
+	assert.Empty(t, backupsOf(t, path), "q has not processed a")
+	assert.Equal(t, []string{"a"}, pendingKeys(t, cl, "q"))
+
+	require.NoError(t, cl.MarkProcessed("a", "q"))
+	assert.Len(t, backupsOf(t, path), 3)
+	segments, err := cl.segments()
+	require.NoError(t, err)
+	assert.Empty(t, segments)
+}
+
+// After the last policy is retired, the active log stays bounded as it does before the
+// first one is named, also when it was full by then. A policy that is added later begins
+// after these events, and the segments retire when it is added.
+func TestSegmentsWithoutPolicies(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		cl, err := newJSONLChangeLog(path, 300, closeIdle)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = cl.Close() })
+		added := newChangeLogSync()
+		var keys []string
+		record := func(count int) {
+			for range count {
+				key := fmt.Sprintf("key%02d", len(keys))
+				keys = append(keys, key)
+				added.store(key, "content")
+				recordKeys(t, cl, key)
+			}
+		}
+		require.NoError(t, cl.SetPolicies([]string{"retired"}))
+		record(5)
+		segments, err := cl.segments()
+		require.NoError(t, err)
+		assert.Empty(t, segments, "the full log waits for the policy")
+
+		require.NoError(t, cl.SetPolicies(nil))
+		for range 20 {
+			record(1)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Less(t, info.Size(), int64(600))
+		}
+		assert.Empty(t, backupsOf(t, path))
+
+		assert.Equal(t, keys, pendingKeys(t, cl, "p"))
+		assert.Zero(t, added.run(t, cl).Synced)
+		assert.Empty(t, pendingKeys(t, cl, "p"))
+		segments, err = cl.segments()
+		require.NoError(t, err)
+		assert.Empty(t, segments)
+		assert.NotEmpty(t, backupsOf(t, path))
+		record(1)
+		assert.Equal(t, 1, added.run(t, cl).Synced)
+	})
+}
+
+// While the list of policies is empty, an acknowledgement moves no event to a backup,
+// neither from the full log nor from a segment, also after the log is opened again. A
+// policy that is added later begins after these events.
+func TestMarkProcessedWithoutPolicies(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		open := func() *JSONLChangeLog {
+			cl, err := newJSONLChangeLog(path, 1, closeIdle)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			return cl
+		}
+		cl := open()
+		require.NoError(t, cl.SetPolicies([]string{"retired"}))
+		recordKeys(t, cl, "a")
+		require.NoError(t, cl.SetPolicies(nil))
+
+		require.NoError(t, cl.MarkProcessed("a", "retired"))
+		assert.Empty(t, backupsOf(t, path), "the full log")
+		assert.FileExists(t, cl.segmentPath(1))
+		assert.Equal(t, []string{"a"}, pendingKeys(t, cl, "added"))
+
+		recordKeys(t, cl, "b", "c")
+		for _, key := range []string{"a", "b", "c"} {
+			require.NoError(t, cl.MarkProcessed(key, "retired"))
+		}
+		assert.Empty(t, backupsOf(t, path), "the segments")
+		assert.Empty(t, pendingKeys(t, cl, "retired"))
+		assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "added"))
+		require.NoError(t, cl.Close())
+
+		cl = open()
+		assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "added"))
+		require.NoError(t, cl.SetPolicies([]string{"added"}))
+		assert.Empty(t, pendingKeys(t, cl, "added"))
+		require.NoError(t, cl.MarkProcessed("c", "added"))
+		segments, err := cl.segments()
+		require.NoError(t, err)
+		assert.Empty(t, segments)
+		assert.Len(t, backupsOf(t, path), 3)
+	})
+}
+
+// SetPolicies moves what its policies have processed already.
+func TestSetPoliciesRetiresSegments(t *testing.T) {
+	cl, path := openLogWith(t, "", 1)
+	recordKeys(t, cl, "a", "b", "c")
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
+	assert.Len(t, backupsOf(t, path), 1)
+	assert.Equal(t, []string{"b", "c"}, pendingKeys(t, cl, "p"))
+}
+
+// Rotate moves the segments too, and none of them when one is damaged.
+func TestRotateMovesSegments(t *testing.T) {
+	cl, path := openLogWith(t, "", 1)
+	recordKeys(t, cl, "a", "b", "c")
+	segment, err := os.ReadFile(cl.segmentPath(2))
+	require.NoError(t, err)
+	for _, damaged := range []string{"damaged\n", cutLine} {
+		require.NoError(t, os.WriteFile(cl.segmentPath(2), []byte(damaged), 0o600))
+		require.ErrorIs(t, cl.Rotate(), errChangeLogDamaged)
+		_, err = cl.GetUnprocessed("p")
+		require.ErrorContains(t, err, cl.segmentPath(2))
+		require.ErrorIs(t, cl.MarkProcessed("a", "p"), errChangeLogDamaged)
+		assert.Empty(t, backupsOf(t, path))
+	}
+
+	require.NoError(t, os.WriteFile(cl.segmentPath(2), segment, 0o600))
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
+	require.NoError(t, cl.Rotate())
+	assert.Len(t, backupsOf(t, path), 3)
+	assert.Empty(t, pendingKeys(t, cl, "p"))
+	assertNoTempFile(t, path)
+}
+
+// A failed move to a segment does not lose the new event or an old one, and a failed
+// mark leaves the event pending.
+func TestSegmentRenameFails(t *testing.T) {
+	logged := captureLog(t)
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	recordKeys(t, cl, "b")
+	failed := errors.New("rename failed")
+	setRename(t, func(string, string) error { return failed })
+	recordKeys(t, cl, "c")
+	assert.Contains(t, logged.String(), "not rotated")
+	require.ErrorIs(t, cl.MarkProcessed("a", "p"), failed)
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
+	assertNoTempFile(t, path)
+}
+
 // Test rotate with successful timestamp backup
 func TestRotate_SuccessfulBackup(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -263,7 +571,7 @@ func TestRotate_SuccessfulBackup(t *testing.T) {
 
 	foundBackup := false
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			foundBackup = true
 			// Verify filename format includes timestamp
 			assert.Contains(t, file.Name(), "changes.jsonl.")
@@ -315,17 +623,22 @@ func TestRotate_RenameFailure(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Make directory read-only to cause rename failure
-	err = os.Chmod(tmpDir, 0444)
-	require.NoError(t, err)
+	// The file has to be open, or the rotation fails before the rename
+	require.NoError(t, cl.ensureFile())
+
+	// The directory loses its permissions just before the rename, so the rename
+	// and the reopen fail, but not the search for a backup name.
 	defer os.Chmod(tmpDir, 0755)
+	setRename(t, func(oldPath, newPath string) error {
+		require.NoError(t, os.Chmod(tmpDir, 0444))
+		return os.Rename(oldPath, newPath)
+	})
 
 	// Try to rotate - should fail on rename
 	cl.mutex.Lock()
 	err = cl.rotate()
 	cl.mutex.Unlock()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "rename")
+	require.ErrorIs(t, err, ErrChangeLogRenameReopen)
 
 	// The reopen also fails in the read-only directory, so no closed handle is
 	// left behind: cl.file is nil and the next operation lazily recovers once
@@ -350,7 +663,7 @@ func TestRotate_NewFileCreationFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get backup path that will be created
-	backupPattern := filepath.Join(tmpDir, "changes.jsonl.*")
+	backupPattern := filepath.Join(tmpDir, "changes.jsonl.[0-9]*")
 
 	// Rotate once successfully
 	cl.mutex.Lock()
@@ -378,8 +691,8 @@ func TestRotate_CloseFailure(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close the file first to cause close error during rotate
-	cl.file.Close()
+	// Close the file to cause a close error during rotate
+	breakFile(t, cl)
 
 	cl.mutex.Lock()
 	err = cl.rotate()
@@ -388,7 +701,7 @@ func TestRotate_CloseFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), "close")
 }
 
-// Test RecordChange triggers rotation on max size
+// Test that recorded and processed events trigger a rotation on max size
 func TestRecordChange_TriggersRotation(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
@@ -397,6 +710,7 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 150)
 	require.NoError(t, err)
 	defer cl.Close()
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 
 	// Record events until rotation happens
 	for i := 0; i < 5; i++ {
@@ -408,6 +722,7 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 			Size:      int64(i * 100),
 		})
 		require.NoError(t, err)
+		require.NoError(t, cl.MarkProcessed(fmt.Sprintf("key%d", i), "p"))
 	}
 
 	// Check for backup files (rotation occurred)
@@ -416,7 +731,7 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 
 	backupCount := 0
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupCount++
 		}
 	}
@@ -424,8 +739,8 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 	assert.Greater(t, backupCount, 0, "Should have created at least one backup file")
 }
 
-// Test MarkProcessed with seek error
-func TestMarkProcessed_SeekError(t *testing.T) {
+// Test MarkProcessed with stat error
+func TestMarkProcessed_StatError(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
 
@@ -436,32 +751,34 @@ func TestMarkProcessed_SeekError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close file to cause seek error
-	cl.file.Close()
+	// Close the file to cause a stat error
+	breakFile(t, cl)
 
 	err = cl.MarkProcessed("test", "policy1")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "seek")
+	assert.ErrorIs(t, err, os.ErrClosed)
+	assert.ErrorContains(t, err, "failed to stat file")
 }
 
-// Test MarkProcessed with scanner error
+// Test MarkProcessed with a line that cannot be read
 func TestMarkProcessed_ScannerError(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		tmpDir := t.TempDir()
+		logPath := filepath.Join(tmpDir, "changes.jsonl")
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
+		cl, err := newJSONLChangeLog(logPath, 1024*1024, closeIdle)
+		require.NoError(t, err)
+		defer cl.Close()
 
-	// Write invalid JSON directly to file
-	cl.mutex.Lock()
-	_, err = cl.file.Write([]byte("invalid json line\n"))
-	cl.mutex.Unlock()
-	require.NoError(t, err)
-	cl.file.Sync()
+		// Write invalid JSON directly to file
+		appendRaw(t, logPath, "invalid json line\n")
 
-	// Try to mark processed - should skip invalid line and continue
-	err = cl.MarkProcessed("test", "policy1")
-	require.NoError(t, err)
+		// The line may hold a change, so it must stay in the file
+		err = cl.MarkProcessed("test", "policy1")
+		require.ErrorContains(t, err, logPath+": line 1 ")
+		data, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, "invalid json line\n", string(data))
+	})
 }
 
 // Test MarkProcessed rewrite succeeds
@@ -503,8 +820,8 @@ func TestMarkProcessed_RewriteSuccess(t *testing.T) {
 	assert.True(t, keys["key3"])
 }
 
-// Test GetUnprocessed with seek error
-func TestGetUnprocessed_SeekError(t *testing.T) {
+// Test GetUnprocessed with stat error
+func TestGetUnprocessed_StatError(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
 
@@ -515,52 +832,43 @@ func TestGetUnprocessed_SeekError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close file to cause seek error
-	cl.file.Close()
+	// Close the file to cause a stat error
+	breakFile(t, cl)
 
 	_, err = cl.GetUnprocessed("policy1")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "seek")
+	assert.ErrorIs(t, err, os.ErrClosed)
+	assert.ErrorContains(t, err, "failed to stat file")
 }
 
-// Test GetUnprocessed with invalid JSON (should skip and continue)
+// Test GetUnprocessed with invalid JSON (must not hide the lost change)
 func TestGetUnprocessed_InvalidJSON(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		tmpDir := t.TempDir()
+		logPath := filepath.Join(tmpDir, "changes.jsonl")
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
-	defer cl.Close()
+		cl, err := newJSONLChangeLog(logPath, 1024*1024, closeIdle)
+		require.NoError(t, err)
+		defer cl.Close()
 
-	// Record valid event
-	err = cl.RecordChange(ChangeEvent{Key: "valid1", Operation: "put", Timestamp: time.Now()})
-	require.NoError(t, err)
+		// Record valid event
+		err = cl.RecordChange(ChangeEvent{Key: "valid1", Operation: "put", Timestamp: time.Now()})
+		require.NoError(t, err)
 
-	// Write invalid JSON directly
-	cl.mutex.Lock()
-	_, err = cl.file.Write([]byte("invalid json here\n"))
-	require.NoError(t, err)
-	cl.file.Sync()
-	cl.mutex.Unlock()
+		// Write invalid JSON directly
+		appendRaw(t, logPath, "invalid json here\n")
 
-	// Record another valid event
-	err = cl.RecordChange(ChangeEvent{Key: "valid2", Operation: "put", Timestamp: time.Now()})
-	require.NoError(t, err)
+		// Record another valid event
+		err = cl.RecordChange(ChangeEvent{Key: "valid2", Operation: "put", Timestamp: time.Now()})
+		require.NoError(t, err)
 
-	// Get unprocessed - should skip invalid line and return valid events
-	events, err := cl.GetUnprocessed("policy1")
-	require.NoError(t, err)
-	assert.Len(t, events, 2)
-
-	keys := make(map[string]bool)
-	for _, e := range events {
-		keys[e.Key] = true
-	}
-	assert.True(t, keys["valid1"])
-	assert.True(t, keys["valid2"])
+		events, err := cl.GetUnprocessed("policy1")
+		require.ErrorContains(t, err, logPath+": line 2 ")
+		assert.NotContains(t, err.Error(), "invalid json here")
+		assert.Nil(t, events)
+	})
 }
 
-// Test RecordChange with marshal error (should not happen with valid data, but test error path)
+// Test RecordChange with stat error
 func TestRecordChange_StatError(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
@@ -572,43 +880,61 @@ func TestRecordChange_StatError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close file to cause stat error
-	cl.file.Close()
+	// Close the file to cause a stat error
+	breakFile(t, cl)
 
 	// Try to record another event - should fail on stat
 	err = cl.RecordChange(ChangeEvent{Key: "test2", Operation: "put", Timestamp: time.Now()})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrClosed)
+	assert.ErrorContains(t, err, "failed to stat file")
 }
 
-// Test RecordChange write error
+// RecordChange returns the error of a write that fails after the file was checked
+// and locked. The open file is the log, but only for reading.
 func TestRecordChange_WriteError(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	for name, content := range map[string]string{"new event": "", "end of the last line": lineA} {
+		t.Run(name, func(t *testing.T) {
+			cl, path := openLogWith(t, content, 1<<20)
+			readOnly, err := os.Open(path)
+			require.NoError(t, err)
+			cl.closeFile()
+			cl.file = readOnly
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
-
-	// Close file to cause write error
-	cl.file.Close()
-
-	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "write")
+			err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
+			require.ErrorContains(t, err, "failed to write event")
+			var failed *os.PathError
+			require.ErrorAs(t, err, &failed)
+			assert.Equal(t, "write", failed.Op)
+			assertContent(t, path, content)
+		})
+	}
 }
 
-// Test RecordChange sync error
+// RecordChange returns the error of a sync that fails after the event was written.
 func TestRecordChange_SyncError(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	cl, _ := openLogWith(t, "", 1<<20)
+	failed := errors.New("sync failed")
+	previous := syncLog
+	t.Cleanup(func() { syncLog = previous })
+	syncLog = func(file *os.File) error {
+		info, err := file.Stat()
+		require.NoError(t, err)
+		assert.Positive(t, info.Size(), "the event is written first")
+		return failed
+	}
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
+	err := cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
+	require.ErrorIs(t, err, failed)
+	require.ErrorContains(t, err, "failed to sync file")
+}
 
-	// Close the file to trigger sync error
-	cl.file.Close()
-
-	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
-	assert.Error(t, err)
+// A scan returns the error of a seek that fails.
+func TestScanLog_SeekError(t *testing.T) {
+	cl, _ := openLogWith(t, lineA+"\n", 1<<20)
+	breakFile(t, cl)
+	_, err := cl.scanLog(func(loggedEvent) { t.Error("an event was read") })
+	require.ErrorIs(t, err, os.ErrClosed)
+	require.ErrorContains(t, err, "failed to seek to start")
 }
 
 // TestRewriteFile_CreateTempError verifies that rewriteFile fails gracefully when
@@ -669,7 +995,7 @@ func TestRotate_PublicMethod(t *testing.T) {
 
 	backupFound := false
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupFound = true
 			break
 		}
@@ -734,15 +1060,18 @@ func TestRotate_RenameFailure_Reopen(t *testing.T) {
 	require.NoError(t, err)
 	defer os.Remove(backupPath)
 
-	// Make directory read-only
-	err = os.Chmod(tmpDir, 0444)
-	require.NoError(t, err)
+	// The directory loses its permissions just before the rename, so the rename
+	// and the reopen fail, but not the search for a backup name.
 	defer os.Chmod(tmpDir, 0755)
+	setRename(t, func(oldPath, newPath string) error {
+		require.NoError(t, os.Chmod(tmpDir, 0444))
+		return os.Rename(oldPath, newPath)
+	})
 
 	cl.mutex.Lock()
 	err = cl.rotate()
 	cl.mutex.Unlock()
-	assert.Error(t, err)
+	require.ErrorIs(t, err, ErrChangeLogRenameReopen)
 
 	// Reopen also fails in the read-only directory; the handle is cleared and
 	// the changelog recovers lazily once permissions are restored.
@@ -846,8 +1175,7 @@ func TestRotate_CloseFailsRenameSucceeds(t *testing.T) {
 	require.NoError(t, err)
 
 	// Close the file manually to simulate close failure during rotate
-	originalFile := cl.file
-	originalFile.Close()
+	breakFile(t, cl)
 
 	cl.mutex.Lock()
 	err = cl.rotate()
@@ -963,6 +1291,7 @@ func TestRecordChange_RotationAtExactSize(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 200)
 	require.NoError(t, err)
 	defer cl.Close()
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 
 	// Record events to hit size limit
 	for i := 0; i < 10; i++ {
@@ -972,10 +1301,8 @@ func TestRecordChange_RotationAtExactSize(t *testing.T) {
 			Timestamp: time.Now(),
 			ETag:      "test",
 		})
-		// Don't fail on rotation errors in this test
-		if err != nil && !filepath.IsAbs(err.Error()) {
-			t.Logf("Error during rotation: %v", err)
-		}
+		require.NoError(t, err)
+		require.NoError(t, cl.MarkProcessed(fmt.Sprintf("k%d", i), "p"))
 	}
 
 	// Verify at least one backup was created
@@ -984,7 +1311,7 @@ func TestRecordChange_RotationAtExactSize(t *testing.T) {
 
 	backupCount := 0
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupCount++
 		}
 	}
@@ -1084,41 +1411,174 @@ func TestRotate_ReopenErrorAfterRename(t *testing.T) {
 
 // Test rewriteFile after file already truncated
 func TestRewriteFile_AfterTruncate(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		tmpDir := t.TempDir()
+		logPath := filepath.Join(tmpDir, "changes.jsonl")
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
-	defer cl.Close()
-
-	// Write initial events
-	for i := 0; i < 3; i++ {
-		err = cl.RecordChange(ChangeEvent{
-			Key:       fmt.Sprintf("key%d", i),
-			Operation: "put",
-			Timestamp: time.Now(),
-		})
+		cl, err := newJSONLChangeLog(logPath, 1024*1024, closeIdle)
 		require.NoError(t, err)
-	}
+		defer cl.Close()
 
-	// Manually truncate file first
-	cl.mutex.Lock()
-	err = cl.file.Truncate(0)
-	require.NoError(t, err)
-	_, err = cl.file.Seek(0, 0)
-	require.NoError(t, err)
+		// Write initial events
+		for i := 0; i < 3; i++ {
+			err = cl.RecordChange(ChangeEvent{
+				Key:       fmt.Sprintf("key%d", i),
+				Operation: "put",
+				Timestamp: time.Now(),
+			})
+			require.NoError(t, err)
+		}
 
-	// Now call rewriteFile - truncate should succeed even though file is already empty
-	events := []ChangeEvent{
-		{Key: "new1", Operation: "put", Timestamp: time.Now()},
-		{Key: "new2", Operation: "delete", Timestamp: time.Now()},
-	}
-	err = cl.rewriteFile(events)
-	cl.mutex.Unlock()
-	require.NoError(t, err)
+		// Manually truncate file first
+		require.NoError(t, os.Truncate(logPath, 0))
 
-	// Verify
-	readEvents, err := cl.GetUnprocessed("test")
+		// Now call rewriteFile - truncate should succeed even though file is already empty
+		events := []ChangeEvent{
+			{Key: "new1", Operation: "put", Timestamp: time.Now()},
+			{Key: "new2", Operation: "delete", Timestamp: time.Now()},
+		}
+		cl.mutex.Lock()
+		err = cl.rewriteFile(events)
+		cl.mutex.Unlock()
+		require.NoError(t, err)
+
+		// Verify
+		readEvents, err := cl.GetUnprocessed("test")
+		require.NoError(t, err)
+		assert.Len(t, readEvents, 2)
+	})
+}
+
+// otherCase is a directory entry as another spelling of the log's name made it.
+type otherCase struct{ fs.DirEntry }
+
+func (e otherCase) Name() string {
+	return strings.Replace(e.DirEntry.Name(), "changes.jsonl", "Changes.jsonl", 1)
+}
+
+// setReadLogDir replaces the listing of the directory during the test.
+func setReadLogDir(t *testing.T, replacement func(path string) ([]os.DirEntry, error)) {
+	t.Helper()
+	previous := readLogDir
+	t.Cleanup(func() { readLogDir = previous })
+	readLogDir = replacement
+}
+
+// ignoresCase tells whether the file system finds a file by another spelling.
+func ignoresCase(t *testing.T, dir string) bool {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600))
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+func openChangeLog(t *testing.T, path string, closeIdle bool) *JSONLChangeLog {
+	t.Helper()
+	cl, err := newJSONLChangeLog(path, 300, closeIdle)
 	require.NoError(t, err)
-	assert.Len(t, readEvents, 2)
+	t.Cleanup(func() { _ = cl.Close() })
+	return cl
+}
+
+// Two handles that spell the name of one log differently rotate it by turns. Each
+// finds the segments of the other, so none is replaced and no event is lost.
+// Where the file system tells the spellings apart, the listing answers as one
+// that does not: with the name that the file was created with.
+func TestRotationOtherSpelling(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "changes.jsonl")
+		second := filepath.Join(dir, "Changes.jsonl")
+		if !ignoresCase(t, dir) {
+			second = path
+			calls := 0
+			setReadLogDir(t, func(dir string) ([]os.DirEntry, error) {
+				entries, err := os.ReadDir(dir)
+				calls++
+				if calls%2 == 0 {
+					return entries, err
+				}
+				for i := range entries {
+					entries[i] = otherCase{entries[i]}
+				}
+				return entries, err
+			})
+		}
+		handles := []*JSONLChangeLog{openChangeLog(t, path, closeIdle), openChangeLog(t, second, closeIdle)}
+
+		var keys []string
+		for i := range 24 {
+			key := "key" + string(rune('a'+i))
+			keys = append(keys, key)
+			recordKeys(t, handles[i%2], key)
+		}
+
+		for _, cl := range handles {
+			segments, err := cl.segments()
+			require.NoError(t, err)
+			assert.Greater(t, len(segments), 2)
+			assert.Equal(t, keys, pendingKeys(t, cl, "p"))
+		}
+	})
+}
+
+// Guard: a segment of another log in the same directory is not one of this log.
+func TestSegmentsOfAnotherLog(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "other.jsonl.seg000007"), []byte(lineA+"\n"), 0o600))
+	cl := openChangeLog(t, filepath.Join(dir, "changes.jsonl"), false)
+	segments, err := cl.segments()
+	require.NoError(t, err)
+	assert.Empty(t, segments)
+}
+
+// A rotation that does not see a segment, because the listing leaves it out, does
+// not replace it. The event is recorded in the full log.
+func TestRotationKeepsOccupiedSegment(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		captureLog(t)
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		cl := openChangeLog(t, path, closeIdle)
+		require.NoError(t, os.WriteFile(path+".seg000001", []byte(lineA+"\n"), 0o600))
+		setReadLogDir(t, func(string) ([]os.DirEntry, error) { return nil, nil })
+
+		recordKeys(t, cl, "b", "c", "d", "e", "f")
+		assertContent(t, path+".seg000001", lineA+"\n")
+		readLogDir = os.ReadDir
+		assert.Equal(t, []string{"a", "b", "c", "d", "e", "f"}, pendingKeys(t, cl, "p"))
+	})
+}
+
+// After a rotation no event is reported as recorded until the directory is synced:
+// a power loss could take the new log file. That holds for the event that rotates,
+// for the next ones, and for another handle that opens the new file.
+func TestRotationNotDurable(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		captureLog(t)
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		cl, other := openChangeLog(t, path, closeIdle), openChangeLog(t, path, closeIdle)
+		var keys []string
+		full := func() bool {
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			return info.Size() >= 300
+		}
+		for i := 0; !full(); i++ {
+			keys = append(keys, "key"+string(rune('a'+i)))
+			recordKeys(t, cl, keys[i])
+		}
+
+		failed := errors.New("sync failed")
+		setSyncDir(t, func(string) error { return failed })
+		require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "x", Operation: "put"}), failed)
+		require.FileExists(t, path+".seg000001")
+		require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "x", Operation: "put"}), failed)
+		require.ErrorIs(t, other.RecordChange(ChangeEvent{Key: "x", Operation: "put"}), failed)
+		assert.Equal(t, keys, pendingKeys(t, cl, "p"))
+
+		syncDir = func(string) error { return nil }
+		recordKeys(t, cl, "y")
+		recordKeys(t, other, "z")
+		assert.Equal(t, append(keys, "y", "z"), pendingKeys(t, cl, "p"))
+	})
 }

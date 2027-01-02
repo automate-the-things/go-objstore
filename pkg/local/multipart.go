@@ -41,11 +41,15 @@ const uploadFile = "upload.json"
 // can collide with it.
 var stagingDir = strings.TrimSuffix(common.MultipartPrefix, "/")
 
-// uploadRecord is the content of upload.json.
 // errNoEncrypter is returned when staged parts are encrypted and the store
 // has lost its encrypter, so they cannot be read back.
 var errNoEncrypter = errors.New("local: staged parts are encrypted but no encrypter is configured")
 
+// errNoKey is returned when the factory has no encrypter for the key that an
+// encrypted object or part names.
+var errNoKey = errors.New("local: no encrypter for the at-rest key")
+
+// uploadRecord is the content of upload.json.
 type uploadRecord struct {
 	Key       string           `json:"key"`
 	Metadata  *common.Metadata `json:"metadata,omitempty"`
@@ -53,11 +57,15 @@ type uploadRecord struct {
 }
 
 // partRecord is the content of a part's record file. File names the file that
-// holds the part's bytes; Size is the size of the plaintext part.
+// holds the part's bytes; Size is the size of the plaintext part. KeyID names
+// the at-rest key of an encrypted part; a record without one means the default
+// key. Algorithm names the cipher; the records of earlier versions have none.
 type partRecord struct {
 	ETag      string `json:"etag"`
 	Size      int64  `json:"size"`
 	Encrypted bool   `json:"encrypted"`
+	KeyID     string `json:"key_id,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
 	File      string `json:"file"`
 }
 
@@ -79,14 +87,36 @@ func (l *Local) stagingPath() string {
 	return stagingDir
 }
 
-// encrypter returns the at-rest encrypter, or nil when none is configured.
+// encrypter returns the at-rest encrypter of the default key, which every write
+// uses, or nil when none is configured.
 func (l *Local) encrypter() (common.Encrypter, error) {
+	return l.encrypterFor("")
+}
+
+// encrypterFor returns the at-rest encrypter of the key ID, or nil when none is
+// configured. An empty ID means the default key.
+func (l *Local) encrypterFor(keyID string) (common.Encrypter, error) {
 	if l.atRestEncrypterFactory == nil {
 		return nil, nil
 	}
-	enc, err := l.atRestEncrypterFactory.GetEncrypter("")
+	enc, err := l.atRestEncrypterFactory.GetEncrypter(keyID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get encrypter: %w", err)
+	}
+	return enc, nil
+}
+
+// decrypterFor returns the encrypter for data that is stored encrypted as the
+// record says. Without one the data cannot be read, so that is an error. One that
+// does not decrypt would return the ciphertext, so it is an error too, unless the
+// data was stored through such a one.
+func (l *Local) decrypterFor(stored atRestRecord) (common.Encrypter, error) {
+	enc, err := l.encrypterFor(stored.keyID)
+	if err != nil {
+		return nil, err
+	}
+	if enc == nil || (enc.Algorithm() == noAlgorithm && stored.encrypted() && stored.algorithm != noAlgorithm) {
+		return nil, fmt.Errorf("%w %q", errNoKey, stored.keyID)
 	}
 	return enc, nil
 }
@@ -258,6 +288,9 @@ func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber
 
 	previous, hadPrevious := loadPart(root, dir, partNumber)
 	rec := partRecord{ETag: etag, Size: size, Encrypted: enc != nil, File: file}
+	if enc != nil {
+		rec.KeyID, rec.Algorithm = enc.KeyID(), enc.Algorithm()
+	}
 	if err := ctx.Err(); err != nil {
 		_ = root.Remove(filepath.Join(dir, file))
 		return common.PartInfo{}, err
@@ -299,7 +332,7 @@ type partStream struct {
 	root    *os.Root
 	dir     string
 	parts   []partRecord
-	enc     common.Encrypter
+	enc     func(stored atRestRecord) (common.Encrypter, error)
 	next    int
 	cur     io.Reader
 	closers []io.Closer
@@ -313,7 +346,11 @@ func (s *partStream) open(pr partRecord) error {
 	s.closers = append(s.closers, f)
 	s.cur = f
 	if pr.Encrypted {
-		rc, err := s.enc.Decrypt(s.ctx, f)
+		enc, err := s.enc(atRestRecord{algorithm: pr.Algorithm, keyID: pr.KeyID, marked: pr.Encrypted})
+		if err != nil {
+			return err
+		}
+		rc, err := enc.Decrypt(s.ctx, f)
 		if err != nil {
 			return fmt.Errorf("decryption failed: %w", err)
 		}
@@ -398,7 +435,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		ordered = append(ordered, records[n])
 	}
 
-	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: enc}
+	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: l.decrypterFor}
 	defer stream.closeCurrent()
 	var in io.Reader = stream
 	if enc != nil {
@@ -410,45 +447,18 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		in = sealed
 	}
 
-	name := rootName(key)
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, in)
-		size = n
-		return werr
-	}); err != nil {
-		return err
-	}
-
 	md := multipart.CloneMetadata(rec.Metadata)
-	md.Size = size
-	md.LastModified = time.Now()
-	if info, err := root.Stat(name); err == nil {
-		md.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
-	}
-	if enc != nil {
-		if md.Custom == nil {
-			md.Custom = make(map[string]string)
-		}
-		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
-		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
-	}
-	if err := l.saveMetadata(key, md); err != nil {
+	err = l.replaceObject(ctx, root, key, md, enc, func(w io.Writer) error {
+		_, werr := io.Copy(w, in)
+		return werr
+	})
+	if err != nil {
+		// The upload stays, so that the caller can complete it again.
 		return err
 	}
 
 	// A directory that cannot be removed is dropped by the expiry cleanup.
 	_ = root.RemoveAll(dir)
-
-	if l.changeLog != nil {
-		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       key,
-			Operation: "put",
-			Timestamp: time.Now(),
-			ETag:      md.ETag,
-			Size:      md.Size,
-		})
-	}
 	return nil
 }
 

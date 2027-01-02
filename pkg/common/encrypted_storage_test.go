@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -863,6 +864,36 @@ func TestEncryptedStorage_UpdateMetadata_EncryptionFieldsAnyCase(t *testing.T) {
 	}
 }
 
+// An update without metadata clears the entries of the caller. The ones that name the key
+// stay, so the object is still read after the default key changes.
+func TestEncryptedStorage_UpdateMetadata_Nil(t *testing.T) {
+	ctx := context.Background()
+	underlying := newMockUnderlyingStorage()
+	const plaintext = "secret written with key A"
+
+	writerA := NewEncryptedStorage(underlying, newKeyedFactory("keyA"))
+	meta := &Metadata{ContentType: "text/plain", Custom: map[string]string{"owner": "alice"}}
+	if err := writerA.PutWithMetadata(ctx, "obj", bytes.NewReader([]byte(plaintext)), meta); err != nil {
+		t.Fatalf("PutWithMetadata: %v", err)
+	}
+	if err := writerA.UpdateMetadata(ctx, "obj", nil); err != nil {
+		t.Fatalf("UpdateMetadata: %v", err)
+	}
+
+	md, err := underlying.GetMetadata(ctx, "obj")
+	if err != nil || md == nil {
+		t.Fatalf("GetMetadata = %v, %v", md, err)
+	}
+	want := map[string]string{"encryption_key_id": "keyA", "encryption_algorithm": "test-keyed"}
+	if !maps.Equal(md.Custom, want) || md.ContentType != "" {
+		t.Errorf("metadata = %+v, want only %v", md, want)
+	}
+	readerB := NewEncryptedStorage(underlying, newKeyedFactory("keyB"))
+	if got := readAllString(t, readerB, "obj"); got != plaintext {
+		t.Errorf("read after update and key change = %q, want %q", got, plaintext)
+	}
+}
+
 func TestEncryptedStorage_UpdateMetadata_MissingObject(t *testing.T) {
 	storage := NewEncryptedStorage(newMockUnderlyingStorage(), newKeyedFactory("keyA"))
 	err := storage.UpdateMetadata(context.Background(), "missing", &Metadata{ContentType: "text/plain"})
@@ -924,5 +955,40 @@ func TestEncryptedStorage_MissingKeyID_UsesDefault(t *testing.T) {
 	// With another default key the legacy object does not decrypt, as before.
 	if _, err := NewEncryptedStorage(underlying, newKeyedFactory("keyA")).GetWithContext(ctx, "legacy"); err == nil {
 		t.Error("read with default keyA: want error, got nil")
+	}
+}
+
+// failedLookup is a store whose metadata cannot be read, while the bodies can.
+type failedLookup struct {
+	*mockUnderlyingStorage
+	bodies int
+}
+
+var errTestLookup = errors.New("metadata lookup failed")
+
+func (*failedLookup) GetMetadata(context.Context, string) (*Metadata, error) {
+	return nil, errTestLookup
+}
+
+func (f *failedLookup) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	f.bodies++
+	return f.mockUnderlyingStorage.GetWithContext(ctx, key)
+}
+
+// Without its metadata an object can be encrypted or not, so a read returns the error of
+// the lookup and no content.
+func TestEncryptedStorage_FailedMetadataLookup(t *testing.T) {
+	ctx := context.Background()
+	underlying := &failedLookup{mockUnderlyingStorage: newMockUnderlyingStorage()}
+	store := NewEncryptedStorage(underlying, newKeyedFactory("keyA"))
+	if err := store.PutWithContext(ctx, "a", strings.NewReader("content")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	reader, err := store.GetWithContext(ctx, "a")
+	if !errors.Is(err, errTestLookup) {
+		t.Errorf("error = %v, want that of the lookup", err)
+	}
+	if reader != nil || underlying.bodies > 0 {
+		t.Error("the body was read")
 	}
 }

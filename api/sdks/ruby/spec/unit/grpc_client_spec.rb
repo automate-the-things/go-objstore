@@ -324,6 +324,25 @@ RSpec.describe ObjectStore::Clients::GrpcClient do
       expect(client.trigger_replication[:success]).to be(true)
     end
 
+    [
+      [true, 1, ["a: refused"], false],
+      [true, 1, [], false],
+      [true, 0, ["refused"], false],
+      [false, 0, [], false],
+      [true, 0, [], true]
+    ].each do |success, failed, errors, expected|
+      it "grpc_trigger_replication returns #{expected} for #{success}, #{failed} failed and #{errors}" do
+        result = double(policy_id: "r1", synced: 2, deleted: 0, failed: failed,
+                        bytes_total: 8, duration_ms: 5, errors: errors)
+        allow(stub).to receive(:trigger_replication)
+          .and_return(double(success: success, result: result, message: "done"))
+
+        res = client.trigger_replication
+        expect(res[:success]).to be(expected)
+        expect(res[:result]).to include(failed: failed, errors: errors)
+      end
+    end
+
     it "grpc_trigger_replication_error" do
       allow(stub).to receive(:trigger_replication).and_raise(server_error)
       expect { client.trigger_replication }.to raise_error(ObjectStore::ServerError)

@@ -1,6 +1,7 @@
 import nock from 'nock';
 import { RestClient } from '../../src/clients/rest-client';
 import { HealthStatus, ReplicationMode } from '../../src/types';
+import { applyOutcomes, triggerOutcomes } from './outcomes';
 import {
   ObjectNotFoundError,
   AuthenticationError,
@@ -456,6 +457,15 @@ describe('RestClient', () => {
       nock(baseUrl).post('/policies/apply').reply(500, { message: 'boom' });
       await expect(client.applyPolicies()).rejects.toThrow('REST API error (500)');
     });
+
+    it.each(applyOutcomes)('rest_apply_policies_outcome: %s', async (_name, outcome, success) => {
+      nock(baseUrl).post('/policies/apply').reply(200, { policies_count: 2, objects_processed: 1, ...outcome });
+
+      const response = await client.applyPolicies();
+
+      expect(response.success).toBe(success);
+      expect(response.objectsProcessed).toBe(1);
+    });
   });
 
   // --------------------------------------------------------------------------
@@ -630,6 +640,14 @@ describe('RestClient', () => {
       await expect(
         client.triggerReplication({ policyId: 'r1' })
       ).rejects.toThrow('REST API error (500)');
+    });
+
+    it.each(triggerOutcomes)('rest_trigger_replication_outcome: %s', async (_name, outcome, success) => {
+      nock(baseUrl).post('/replication/trigger').reply(200, outcome);
+
+      const response = await client.triggerReplication({ policyId: 'r1' });
+
+      expect(response.success).toBe(success);
     });
   });
 

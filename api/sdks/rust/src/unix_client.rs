@@ -1,4 +1,4 @@
-use crate::error::{Error, Result};
+use crate::error::{check_apply_outcome, Error, Result};
 use crate::jsonrpc::{string_map, JsonRpcRequest, JsonRpcResponse};
 use crate::types::*;
 use base64::Engine as _;
@@ -81,6 +81,9 @@ struct ObjectInfoResult {
 struct ApplyPoliciesResult {
     policies_count: i32,
     objects_processed: i32,
+    success: Option<bool>,
+    failed_actions: Option<i64>,
+    message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -471,6 +474,12 @@ impl UnixClient {
     pub async fn apply_policies(&self) -> Result<(i32, i32)> {
         let result = self.call("apply_policies", serde_json::json!({})).await?;
         let r: ApplyPoliciesResult = serde_json::from_value(result)?;
+        check_apply_outcome(
+            r.success,
+            r.failed_actions,
+            r.objects_processed,
+            r.message.as_deref(),
+        )?;
         Ok((r.policies_count, r.objects_processed))
     }
 
@@ -930,6 +939,41 @@ mod tests {
         let (count, processed) = client.apply_policies().await.unwrap();
         assert_eq!(count, 2);
         assert_eq!(processed, 5);
+    }
+
+    #[tokio::test]
+    async fn unix_apply_policies_failed_actions() {
+        // The first result is the answer of the server, the others name one field.
+        for result in [
+            serde_json::json!({
+                "policies_count": 2, "objects_processed": 4,
+                "success": false, "failed_actions": 1
+            }),
+            serde_json::json!({
+                "policies_count": 2, "objects_processed": 4, "failed_actions": 1
+            }),
+            serde_json::json!({
+                "policies_count": 2, "objects_processed": 4, "success": false
+            }),
+        ] {
+            let server = spawn_mock_server(make_result(result.clone()));
+            let client = UnixClient::new(&server.path).unwrap();
+            let outcome = client.apply_policies().await;
+            assert!(
+                matches!(&outcome, Err(Error::OperationFailed(m)) if m.contains("objects processed: 4")),
+                "{result}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unix_apply_policies_no_failed_actions() {
+        let server = spawn_mock_server(make_result(serde_json::json!({
+            "policies_count": 2, "objects_processed": 4,
+            "success": true, "failed_actions": 0
+        })));
+        let client = UnixClient::new(&server.path).unwrap();
+        assert_eq!(client.apply_policies().await.unwrap(), (2, 4));
     }
 
     #[tokio::test]

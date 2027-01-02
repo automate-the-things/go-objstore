@@ -12,6 +12,7 @@ go-objstore provides a unified interface for multiple storage backends, letting 
 - **Configuration**: `{"path": "/path/to/storage"}`
 - **Use Case**: Development, testing, local file storage
 - **Features**: Full feature support including lifecycle policies
+- **Several processes**: several processes on one host can write one store, and each change of an object takes a lock file for its key. On a platform or file system without file locks a change is refused. Set `"singleProcess": "true"` there only when no other process changes the store.
 
 ### Amazon S3
 - **Backend ID**: `s3`

@@ -116,6 +116,9 @@ func TestHandleApplyPolicies_ErrorPaths(t *testing.T) {
 		if objectsProcessed != 0 {
 			t.Errorf("expected 0 objects processed, got %d", objectsProcessed)
 		}
+		if result["success"] != false || result["failed_actions"] != 1.0 {
+			t.Errorf("answer = %v, want no success and 1 failed action", result)
+		}
 	})
 
 	t.Run("delete action error continues processing", func(t *testing.T) {

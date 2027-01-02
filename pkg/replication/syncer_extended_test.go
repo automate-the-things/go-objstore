@@ -112,9 +112,9 @@ func TestNewSyncer_LocalWithBackendEncryption(t *testing.T) {
 		},
 	}
 
-	backendFactory := NewNoopEncrypterFactory()
-	sourceFactory := NewNoopEncrypterFactory()
-	destFactory := NewNoopEncrypterFactory()
+	backendFactory := xorFactory{"backend-key"}
+	sourceFactory := xorFactory{"source-key"}
+	destFactory := xorFactory{"dest-key"}
 	logger := adapters.NewNoOpLogger()
 	auditLog := auditlog.NewNoOpAuditLogger()
 
@@ -142,18 +142,6 @@ func TestNewSyncer_OpaqueMode(t *testing.T) {
 		DestinationBackend:  "local",
 		DestinationSettings: map[string]string{"path": t.TempDir()},
 		ReplicationMode:     common.ReplicationModeOpaque,
-		Encryption: &common.EncryptionPolicy{
-			Source: &common.EncryptionConfig{
-				Enabled:    true,
-				Provider:   "custom",
-				DefaultKey: "source-key",
-			},
-			Destination: &common.EncryptionConfig{
-				Enabled:    true,
-				Provider:   "custom",
-				DefaultKey: "dest-key",
-			},
-		},
 	}
 
 	backendFactory := NewNoopEncrypterFactory()
@@ -228,8 +216,8 @@ func TestNewSyncer_TransparentMode(t *testing.T) {
 	}
 
 	backendFactory := NewNoopEncrypterFactory()
-	sourceFactory := NewNoopEncrypterFactory()
-	destFactory := NewNoopEncrypterFactory()
+	sourceFactory := xorFactory{"source-key"}
+	destFactory := xorFactory{"dest-key"}
 	logger := adapters.NewNoOpLogger()
 	auditLog := auditlog.NewNoOpAuditLogger()
 
@@ -309,7 +297,7 @@ func TestNewSyncer_SourceEncryptionOnly(t *testing.T) {
 	}
 
 	backendFactory := NewNoopEncrypterFactory()
-	sourceFactory := NewNoopEncrypterFactory()
+	sourceFactory := xorFactory{"source-key"}
 	destFactory := NewNoopEncrypterFactory()
 	logger := adapters.NewNoOpLogger()
 	auditLog := auditlog.NewNoOpAuditLogger()
@@ -345,7 +333,7 @@ func TestNewSyncer_DestinationEncryptionOnly(t *testing.T) {
 
 	backendFactory := NewNoopEncrypterFactory()
 	sourceFactory := NewNoopEncrypterFactory()
-	destFactory := NewNoopEncrypterFactory()
+	destFactory := xorFactory{"dest-key"}
 	logger := adapters.NewNoOpLogger()
 	auditLog := auditlog.NewNoOpAuditLogger()
 

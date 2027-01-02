@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import BinaryIO, Dict, Iterator, List, Optional, Union
 
+from objstore._outcome import run_succeeded
 from objstore.exceptions import (
     AlreadyExistsError,
     AuthenticationError,
@@ -751,8 +752,12 @@ class GrpcClient:
                     errors=list(r.errors),
                 )
 
+            outcome = {
+                "success": response.success,
+                "result": sync_result.model_dump() if sync_result else None,
+            }
             return TriggerReplicationResponse(
-                success=response.success, result=sync_result, message=response.message
+                success=run_succeeded(outcome), result=sync_result, message=response.message
             )
 
         except grpc.RpcError as e:

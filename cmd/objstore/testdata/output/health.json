@@ -1,0 +1,6 @@
+{
+  "backend": "local",
+  "mode": "local",
+  "status": "healthy",
+  "version": "VERSION"
+}

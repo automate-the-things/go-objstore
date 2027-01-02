@@ -173,6 +173,14 @@ type ApplyPoliciesResult struct {
 	ObjectsProcessed int `json:"objects_processed"`
 }
 
+// applyPoliciesAnswer is the result of apply_policies with its outcome. Success is
+// false when an action failed.
+type applyPoliciesAnswer struct {
+	ApplyPoliciesResult
+	Success       bool `json:"success"`
+	FailedActions int  `json:"failed_actions"`
+}
+
 // TriggerReplicationResult represents the result of trigger_replication
 type TriggerReplicationResult struct {
 	ObjectsSynced    int      `json:"objects_synced"`

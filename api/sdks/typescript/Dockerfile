@@ -24,9 +24,9 @@ COPY sdks/typescript/jest.config.js ./
 # Install dependencies
 RUN npm ci
 
-# Copy proto files (required for gRPC client)
-# Proto files are mounted at runtime via docker-compose volumes
-# COPY proto ./proto
+# The build copies the contract into the package, from ../../proto as in the
+# repository.
+COPY proto/objstore.proto /proto/objstore.proto
 
 # Copy build helper scripts and source code
 COPY sdks/typescript/scripts ./scripts

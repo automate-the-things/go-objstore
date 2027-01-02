@@ -20,6 +20,7 @@ go-objstore puts one Go interface, `common.Storage`, in front of local disk, mem
 | Replication | `pkg/replication` | [Replication](../replication/README.md) |
 | Audit logging | `pkg/auditlog`, `pkg/audit` | [Audit](audit.md) |
 | Secrets in locked memory | go-enclave handles, `common.Credentials` | [Protected memory](protected-memory.md) |
+| Public surfaces: versions, compatibility rule, guards | `api/surface`, `internal/surface` | [Public surfaces](surfaces.md) |
 
 ## Storage interface
 

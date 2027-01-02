@@ -724,11 +724,7 @@ func TestToolExecutor_executeApplyPolicies_ArchiveAction(t *testing.T) {
 	storage.metadata["old/blob.bin"].LastModified = oldTime
 
 	// Add a mock archiver that does nothing (local archiver reachable via factory).
-	// Since the factory requires a registered backend, use a nil Destination so
-	// the archive branch is entered but skips (Destination == nil guard).
-	//
-	// To exercise the non-nil Destination branch we rely on the mock lifecycle
-	// storage's Archive method which returns nil (success).
+	// The Archive method of the mock lifecycle storage returns nil (success).
 	policy := common.LifecyclePolicy{
 		ID:          "archive-policy",
 		Prefix:      "old/",

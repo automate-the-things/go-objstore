@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# check-version.sh — Verify every SDK manifest matches the root VERSION file.
+# check-version.sh — Verify every SDK manifest and the OpenAPI document match
+# the root VERSION file.
 #
-# Exits 0 if all SDK version declarations equal the root VERSION value.
+# Exits 0 if all these version declarations equal the root VERSION value.
 # Exits 1 and lists each mismatch otherwise. This is the verification
 # counterpart to scripts/sync-version.sh.
 #
@@ -46,7 +47,7 @@ verify() {
 	fi
 }
 
-echo "Checking SDK versions against root VERSION = $VERSION"
+echo "Checking SDK and OpenAPI versions against root VERSION = $VERSION"
 
 verify "go (version.go)" \
 	"$(extract "$SDKS/go/version.go" "^const Version = \"([^\"]*)\".*$")"
@@ -75,11 +76,14 @@ verify "typescript (package.json)" \
 verify "csharp (ObjStore.SDK.csproj)" \
 	"$(extract "$SDKS/csharp/ObjStore.SDK.csproj" "^.*<Version>([^<]*)</Version>.*$")"
 
+verify "openapi (objstore.yaml)" \
+	"$(extract "$ROOT_DIR/api/openapi/objstore.yaml" "^  version:[[:space:]]*([^[:space:]]+)[[:space:]]*$")"
+
 echo ""
 if [[ "$MISMATCH" -eq 0 ]]; then
-	echo "All SDK versions match $VERSION."
+	echo "All SDK and OpenAPI versions match $VERSION."
 	exit 0
 else
-	echo "One or more SDK versions do not match the root VERSION ($VERSION)."
+	echo "One or more SDK or OpenAPI versions do not match the root VERSION ($VERSION)."
 	exit 1
 fi

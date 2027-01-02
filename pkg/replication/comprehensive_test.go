@@ -266,8 +266,8 @@ func TestTransparentModeEncryption(t *testing.T) {
 	syncer, err := NewSyncer(
 		policy,
 		NewNoopEncrypterFactory(),
-		NewNoopEncrypterFactory(),
-		NewNoopEncrypterFactory(),
+		xorFactory{"key"},
+		xorFactory{"key"},
 		adapters.NewNoOpLogger(),
 		auditlog.NewNoOpAuditLogger(),
 	)
@@ -303,7 +303,7 @@ func TestBackendEncryptionConfig(t *testing.T) {
 
 	syncer, err := NewSyncer(
 		policy,
-		NewNoopEncrypterFactory(),
+		xorFactory{"key"},
 		NewNoopEncrypterFactory(),
 		NewNoopEncrypterFactory(),
 		adapters.NewNoOpLogger(),

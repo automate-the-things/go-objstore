@@ -40,7 +40,7 @@ func TestGCS_Wrappers_Coverage(t *testing.T) {
 	gcsDeleteFn = func(_ *storage.ObjectHandle, _ context.Context) error { return nil }
 	defer func() { gcsNewWriterFn, gcsNewReaderFn, gcsDeleteFn = oldW, oldR, oldD }()
 
-	ow := objectWrapper{&storage.ObjectHandle{}} // zero value; stubs ignore it
+	ow := objectWrapper{ObjectHandle: &storage.ObjectHandle{}} // zero value; stubs ignore it
 	w := ow.NewWriter(context.Background())
 	_, _ = w.Write([]byte("x"))
 	_ = w.Close()
@@ -98,7 +98,7 @@ func TestGCS_ObjectUpdate(t *testing.T) {
 	}
 	defer func() { gcsUpdateObjectFn = oldUpdate }()
 
-	ow := objectWrapper{&storage.ObjectHandle{}}
+	ow := objectWrapper{ObjectHandle: &storage.ObjectHandle{}}
 	attrs, err := ow.Update(context.Background(), storage.ObjectAttrsToUpdate{ContentType: "text/plain"})
 	if err != nil {
 		t.Errorf("Update failed: %v", err)
@@ -118,7 +118,7 @@ func TestGCS_ObjectAttrs(t *testing.T) {
 	}
 	defer func() { gcsAttrsFn = oldAttrs }()
 
-	ow := objectWrapper{&storage.ObjectHandle{}}
+	ow := objectWrapper{ObjectHandle: &storage.ObjectHandle{}}
 	attrs, err := ow.Attrs(context.Background())
 	if err != nil {
 		t.Errorf("Attrs failed: %v", err)

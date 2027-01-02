@@ -1,0 +1,2 @@
+{"key":"reports/2026.txt","operation":"put","timestamp":"2026-01-02T03:04:05.6789Z","etag":"1767323045-61","size":61,"processed":{"golden-policy":true}}
+{"key":"reports/2025.txt","operation":"delete","timestamp":"2026-01-02T03:05:05.6789Z","processed":{}}

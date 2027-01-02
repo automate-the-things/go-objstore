@@ -26,6 +26,7 @@ import (
 // mockChangeLog implements ChangeLog for testing
 type mockChangeLog struct {
 	events []ChangeEvent
+	err    error // returned instead of recording
 }
 
 func newMockChangeLog() *mockChangeLog {
@@ -35,6 +36,9 @@ func newMockChangeLog() *mockChangeLog {
 }
 
 func (m *mockChangeLog) RecordChange(event ChangeEvent) error {
+	if m.err != nil {
+		return m.err
+	}
 	m.events = append(m.events, event)
 	return nil
 }

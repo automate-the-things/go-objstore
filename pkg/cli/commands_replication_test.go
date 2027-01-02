@@ -17,8 +17,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
@@ -681,6 +683,14 @@ func TestFormatReplicationPoliciesResult(t *testing.T) {
 
 			if len(tt.policies) == 0 {
 				assert.Contains(t, result, "No replication policies")
+				return
+			}
+			assert.Contains(t, result, string(common.ReplicationModeTransparent))
+			if tt.format == FormatTable {
+				lines := strings.Split(strings.TrimSpace(result), "\n")
+				for _, line := range lines {
+					assert.Equal(t, utf8.RuneCountInString(lines[0]), utf8.RuneCountInString(line), line)
+				}
 			}
 		})
 	}

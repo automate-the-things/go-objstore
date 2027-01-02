@@ -16,6 +16,10 @@ endif
 ifneq ($(value GOPROXY),)
 override export GOPROXY := $(value GOPROXY)
 endif
+# The same holds for the tag or commit that upgrade-data gets.
+ifneq ($(value FROM),)
+override export FROM := $(value FROM)
+endif
 
 # Optional storage backend features (set to 1 to enable)
 # Default: All backends enabled for production builds and releases
@@ -518,6 +522,12 @@ conformance-test:
 	@echo "$(CYAN)$(BOLD)→ Running cross-protocol conformance suite...$(RESET)"
 	@cd api/sdks/go && go test -tags conformance -run TestConformance -count=1 -timeout 300s -v .
 	@echo "$(GREEN)✓ Conformance suite complete$(RESET)"
+
+.PHONY: upgrade-data
+## upgrade-data: Record the data directory a release writes, for the upgrade test (usage: make upgrade-data FROM=<release tag, or a commit with exactly one release tag>)
+upgrade-data:
+	@test -n "$$FROM" || { echo "$(RED)✗ FROM is missing (usage: make upgrade-data FROM=<release tag, or a commit with exactly one release tag>)$(RESET)"; exit 1; }
+	cd api/sdks/go && go test -tags conformance -run '^TestConformanceUpgrade$$' -count=1 -timeout 600s -v . -args -upgrade-from="$$FROM"
 
 .PHONY: sdk-smoke
 ## sdk-smoke: Run SDK e2e smoke tests against a locally launched server (MCP + Unix transports)
@@ -1265,6 +1275,16 @@ version-check:
 	@echo "$(CYAN)$(BOLD)→ Verifying SDK versions match VERSION ($(BUILD_VERSION))...$(RESET)"
 	@bash ./scripts/check-version.sh
 	@echo "$(GREEN)✓ All SDK versions match$(RESET)"
+
+.PHONY: surface-update
+## surface-update: Record the current public surfaces as the baselines in api/surface
+surface-update:
+	@echo "$(CYAN)$(BOLD)→ Recording the public surfaces in api/surface...$(RESET)"
+	$(GO) test -count=1 -run '^(TestGoAPI|TestProto|TestMCPTools|TestCHeader|TestSDKs|TestOpenAPI)$$' ./internal/surface -update
+	$(GO) test -count=1 -run '^TestRESTSurface$$' ./pkg/server/rest -update
+	$(GO) test -count=1 -run '^TestCommandSurface$$' ./cmd/objstore -update
+	$(GO) test -count=1 -run '^TestWireSurface$$' ./pkg/server/quic ./pkg/server/unix -update
+	@echo "$(GREEN)✓ Baselines written$(RESET)"
 
 # version-set takes the new version via VERSION=X.Y.Z. The argument is only
 # honored when it was provided on the command line; otherwise the target

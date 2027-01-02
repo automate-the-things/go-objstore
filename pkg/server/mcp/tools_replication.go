@@ -16,12 +16,19 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 )
+
+// maxCheckInterval is the highest interval in seconds that a time.Duration holds.
+const maxCheckInterval = math.MaxInt64 / int64(time.Second)
+
+// toolTriggerReplication is the name of the tool that runs replication policies.
+const toolTriggerReplication = "objstore_trigger_replication"
 
 // RegisterReplicationTools registers replication-related MCP tools
 func (r *ToolRegistry) RegisterReplicationTools() {
@@ -145,8 +152,8 @@ func (r *ToolRegistry) RegisterReplicationTools() {
 		},
 	}
 
-	r.tools["objstore_trigger_replication"] = Tool{
-		Name:        "objstore_trigger_replication",
+	r.tools[toolTriggerReplication] = Tool{
+		Name:        toolTriggerReplication,
 		Description: "Manually trigger replication for all policies or a specific policy. Returns sync results including objects synced, failed, and bytes transferred.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -210,7 +217,7 @@ func (e *ToolExecutor) executeAddReplicationPolicy(ctx context.Context, args map
 		return "", ErrInvalidParameter
 	}
 
-	if checkIntervalSeconds <= 0 {
+	if checkIntervalSeconds <= 0 || checkIntervalSeconds > maxCheckInterval {
 		return "", ErrInvalidParameter
 	}
 
@@ -427,7 +434,14 @@ func (e *ToolExecutor) executeGetReplicationPolicy(ctx context.Context, args map
 
 // executeTriggerReplication executes the objstore_trigger_replication tool
 func (e *ToolExecutor) executeTriggerReplication(ctx context.Context, args map[string]any) (string, error) {
-	policyID, _ := args[fieldPolicyID].(string)
+	// A policy that is no string is refused, because a call without a policy
+	// means all policies.
+	policyID := ""
+	if value, ok := args[fieldPolicyID]; ok {
+		if policyID, ok = value.(string); !ok {
+			return "", ErrInvalidParameter
+		}
+	}
 
 	// Get replication manager from facade
 	repMgr, err := objstore.GetReplicationManager(e.backend)

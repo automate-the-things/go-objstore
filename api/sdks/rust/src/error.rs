@@ -119,6 +119,33 @@ pub(crate) fn error_from_http_status(
     }
 }
 
+/// Check the outcome that an apply-policies answer reports.
+///
+/// The server answers a run in which lifecycle actions failed as a completed
+/// call: `success` is false, and `failed_actions` holds the number of failed
+/// actions on the transports that send it. Either one makes the run an
+/// [`Error::OperationFailed`]. An answer with neither field comes from an older
+/// server and passes.
+pub(crate) fn check_apply_outcome(
+    success: Option<bool>,
+    failed_actions: Option<i64>,
+    objects_processed: i32,
+    message: Option<&str>,
+) -> Result<()> {
+    if success != Some(false) && failed_actions.unwrap_or(0) <= 0 {
+        return Ok(());
+    }
+
+    let failed = failed_actions.map_or("unknown".to_string(), |n| n.to_string());
+    let mut text = format!(
+        "Failed to apply policies: failed actions: {failed}, objects processed: {objects_processed}"
+    );
+    if let Some(message) = message.filter(|m| !m.is_empty()) {
+        text.push_str(&format!(" ({message})"));
+    }
+    Err(Error::OperationFailed(text))
+}
+
 impl From<tonic::Status> for Error {
     /// Map a gRPC status to the canonical SDK [`Error`].
     ///
@@ -262,6 +289,37 @@ mod tests {
             error_from_http_status(409, None, "Failed to add policy: 409".to_string()),
             Error::AlreadyExists(m) if m.contains("Failed to add policy")
         ));
+    }
+
+    #[test]
+    fn test_check_apply_outcome() {
+        // An answer without the outcome fields, and one without a failure.
+        assert!(check_apply_outcome(None, None, 4, None).is_ok());
+        assert!(check_apply_outcome(Some(true), Some(0), 4, Some("done")).is_ok());
+
+        for (success, failed, message, want) in [
+            (
+                Some(false),
+                Some(3),
+                None,
+                "Operation failed: Failed to apply policies: failed actions: 3, objects processed: 4",
+            ),
+            (
+                Some(true),
+                Some(3),
+                Some(""),
+                "Operation failed: Failed to apply policies: failed actions: 3, objects processed: 4",
+            ),
+            (
+                Some(false),
+                None,
+                Some("boom"),
+                "Operation failed: Failed to apply policies: failed actions: unknown, objects processed: 4 (boom)",
+            ),
+        ] {
+            let err = check_apply_outcome(success, failed, 4, message).unwrap_err();
+            assert_eq!(err.to_string(), want);
+        }
     }
 
     #[test]

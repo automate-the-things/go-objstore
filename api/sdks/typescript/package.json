@@ -16,7 +16,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "npm run clean:dist && tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && node scripts/fix-esm.cjs",
+    "build": "npm run clean:dist && tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && node scripts/fix-esm.cjs && npm run copy:proto",
+    "copy:proto": "mkdir -p dist/proto && cp ../../proto/objstore.proto dist/proto/objstore.proto",
     "clean": "rm -rf dist coverage node_modules",
     "clean:dist": "rm -rf dist",
     "test": "jest --coverage",

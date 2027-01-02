@@ -395,5 +395,5 @@ func TestRemovePolicyCleanup(t *testing.T) {
 	}
 
 	// Verify factories are cleaned up (can't directly test, but ensure no panic)
-	_, _, _ = mgr.getFactories("cleanup-test") // Should return noop factories
+	_, _ = mgr.getFactories("cleanup-test") // Should return no factories
 }

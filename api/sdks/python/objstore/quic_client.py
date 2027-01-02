@@ -6,6 +6,7 @@ from typing import AsyncIterator, BinaryIO, Dict, Optional, Union
 import httpx
 
 from objstore._http import build_auth_headers, handle_http_error
+from objstore._outcome import run_succeeded
 from objstore.exceptions import (
     ConnectionError,
     ObjectStoreError,
@@ -232,6 +233,8 @@ class QuicClient:
             data["duration_ms"] = self._go_duration_to_ms(data.pop("duration", None))
         else:
             data.pop("duration", None)
+        # A server with no errors sends null.
+        data["errors"] = data.get("errors") or []
         return SyncResult(**data)
 
     def _replication_status_from_dict(self, raw: Dict[str, object]) -> ReplicationStatus:
@@ -838,7 +841,7 @@ class QuicClient:
             if response.status_code == 200:
                 data = response.json()
                 return ApplyPoliciesResponse(
-                    success=True,
+                    success=run_succeeded(data),
                     policies_count=data.get("policies_count", 0),
                     objects_processed=data.get("objects_processed", 0),
                     message=data.get("message", "Policies applied successfully"),
@@ -1014,7 +1017,7 @@ class QuicClient:
                 result_data = data.get("result")
                 sync_result = self._sync_result_from_dict(result_data) if result_data else None
                 return TriggerReplicationResponse(
-                    success=True,
+                    success=run_succeeded(data),
                     result=sync_result,
                     message=data.get("message", "Replication triggered successfully"),
                 )

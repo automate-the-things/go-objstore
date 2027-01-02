@@ -260,6 +260,19 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 		}
 	}
 
+	// Null arguments are refused for a trigger, because a trigger without
+	// arguments means all policies.
+	var raw struct {
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(*params, &raw); err != nil ||
+		(callParams.Name == toolTriggerReplication && string(raw.Arguments) == "null") {
+		return nil, &jsonrpc2.Error{
+			Code:    ErrCodeInvalidParams,
+			Message: "invalid call parameters",
+		}
+	}
+
 	result, err := h.server.CallTool(ctx, callParams.Name, callParams.Arguments)
 	if err != nil {
 		// Map backend errors through the shared taxonomy so not-found and

@@ -957,9 +957,9 @@ func TestHandleApplyPoliciesPrefixMismatch(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+		t.Fatal("result is not *applyPoliciesAnswer")
 	}
 	if result.ObjectsProcessed != 0 {
 		t.Errorf("expected 0 processed (prefix mismatch), got %d", result.ObjectsProcessed)
@@ -1007,14 +1007,14 @@ func TestHandleApplyPoliciesObjectTooNew(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
-	result, _ := resp.Result.(*ApplyPoliciesResult)
+	result, _ := resp.Result.(*applyPoliciesAnswer)
 	if result != nil && result.ObjectsProcessed != 0 {
 		t.Errorf("expected 0 processed (object too new), got %d", result.ObjectsProcessed)
 	}
 }
 
 // TestHandleApplyPoliciesArchiveNilDestination verifies the "archive" case
-// where policy.Destination is nil: the object is skipped (lines 556–560).
+// where policy.Destination is nil: the action on the object fails.
 func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	storage := NewMockStorage()
 	storage.objects["logs/old.txt"] = []byte("data")
@@ -1036,12 +1036,12 @@ func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+		t.Fatal("result is not *applyPoliciesAnswer")
 	}
-	if result.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 processed (nil destination), got %d", result.ObjectsProcessed)
+	if result.Success || result.FailedActions != 1 || result.ObjectsProcessed != 0 {
+		t.Errorf("result = %+v, want no success and 1 failed action", result)
 	}
 }
 
@@ -1361,9 +1361,9 @@ func TestHandleApplyPoliciesNilMetadataInListResult(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+		t.Fatal("result is not *applyPoliciesAnswer")
 	}
 	// nil metadata → skipped, so 0 objects processed.
 	if result.ObjectsProcessed != 0 {
@@ -1414,9 +1414,9 @@ func TestHandleApplyPoliciesDeleteFails(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+		t.Fatal("result is not *applyPoliciesAnswer")
 	}
 	// delete failed → continue → objectsProcessed stays 0.
 	if result.ObjectsProcessed != 0 {
@@ -1452,9 +1452,9 @@ func TestHandleApplyPoliciesArchiveWithDestination(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+		t.Fatal("result is not *applyPoliciesAnswer")
 	}
 	if result.ObjectsProcessed != 1 {
 		t.Errorf("expected 1 processed (archive success), got %d", result.ObjectsProcessed)
@@ -1499,9 +1499,9 @@ func TestHandleApplyPoliciesArchiveWithDestinationError(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+		t.Fatal("result is not *applyPoliciesAnswer")
 	}
 	// archive failed → continue → objectsProcessed stays 0.
 	if result.ObjectsProcessed != 0 {

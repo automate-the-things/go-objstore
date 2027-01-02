@@ -247,6 +247,18 @@ func (b *svcBlob) UploadFromReader(_ context.Context, r io.Reader) error {
 	})
 }
 
+// UploadWithMetadata stores the blob with its metadata, as the service does.
+func (b *svcBlob) UploadWithMetadata(_ context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	return b.locked("upload", func(bk *svcBucket) error {
+		bk.objects[b.name] = &svcObject{data: data, headers: headers, metadata: metadata, modified: time.Now()}
+		return nil
+	})
+}
+
 func (b *svcBlob) NewReader(_ context.Context) (io.ReadCloser, error) {
 	var data []byte
 	err := b.locked("read", func(bk *svcBucket) error {

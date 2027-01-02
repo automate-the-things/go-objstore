@@ -441,6 +441,23 @@ public class McpClientTests : IDisposable
         processed.Should().Be(10);
     }
 
+    [Theory]
+    [InlineData("""{"success":false,"policies_count":1,"objects_processed":2,"failed_actions":3}""", false)]
+    [InlineData("""{"success":false,"policies_count":1,"objects_processed":2}""", false)]
+    [InlineData("""{"policies_count":1,"objects_processed":2,"failed_actions":3}""", false)]
+    [InlineData("""{"success":true,"policies_count":1,"objects_processed":2,"failed_actions":0}""", true)]
+    [InlineData("""{"policies_count":1,"objects_processed":2}""", true)]
+    public async Task Mcp_ApplyPolicies_ReturnsTheOutcomeOfTheServer(string answer, bool expected)
+    {
+        SetupMcpResponse(McpSuccess(answer));
+
+        var (success, count, processed) = await _client.ApplyPoliciesAsync();
+
+        success.Should().Be(expected);
+        count.Should().Be(1);
+        processed.Should().Be(2);
+    }
+
     [Fact]
     public async Task Mcp_ApplyPolicies_Error()
     {

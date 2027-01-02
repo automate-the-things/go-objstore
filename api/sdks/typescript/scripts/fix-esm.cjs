@@ -5,6 +5,9 @@
 // requires. This script walks dist/esm and appends ".js" to every relative
 // specifier that lacks an extension, then writes a package.json marking the
 // folder as ESM. It also marks dist/cjs as CommonJS. The script is idempotent.
+//
+// The directory module has one source per format: src/clients/directory.ts for
+// CommonJS and scripts/directory.mjs, which the script puts into dist/esm.
 const fs = require('fs');
 const path = require('path');
 
@@ -45,6 +48,9 @@ if (!fs.existsSync(esmDir)) {
 }
 
 walk(esmDir);
+const directoryModule = path.join(esmDir, 'clients', 'directory.js');
+fs.copyFileSync(path.join(__dirname, 'directory.mjs'), directoryModule);
+fs.rmSync(`${directoryModule}.map`, { force: true });
 fs.writeFileSync(path.join(esmDir, 'package.json'), JSON.stringify({ type: 'module' }) + '\n');
 fs.writeFileSync(path.join(cjsDir, 'package.json'), JSON.stringify({ type: 'commonjs' }) + '\n');
 console.log('fix-esm: rewrote relative ESM specifiers; wrote dist/esm and dist/cjs package.json');

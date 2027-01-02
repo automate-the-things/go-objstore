@@ -253,7 +253,7 @@ func TestApplyPolicies_ArchiveAction(t *testing.T) {
 func TestApplyPolicies_ArchiveAction_NilDestination(t *testing.T) {
 	base := newMockLifecycleStorage()
 
-	// Archive policy with nil Destination — should be a no-op (not counted).
+	// An archive policy without a destination cannot archive its object.
 	_ = base.AddPolicy(common.LifecyclePolicy{
 		ID:          "no-dest",
 		Action:      "archive",
@@ -275,8 +275,8 @@ func TestApplyPolicies_ArchiveAction_NilDestination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyPolicies failed: %v", err)
 	}
-	if resp.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 objects processed for nil destination, got %d", resp.ObjectsProcessed)
+	if resp.Success || resp.ObjectsProcessed != 0 {
+		t.Errorf("answer = %v, want no success and no processed object", resp)
 	}
 }
 

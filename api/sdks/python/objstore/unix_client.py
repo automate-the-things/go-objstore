@@ -13,6 +13,7 @@ import threading
 from typing import BinaryIO, Dict, Iterator, List, Optional, Union
 
 from objstore._jsonrpc import raise_rpc_error
+from objstore._outcome import run_succeeded
 from objstore.exceptions import (
     ConnectionError,
     ServerError,
@@ -618,17 +619,21 @@ class UnixClient:
             ObjectStoreError: On failure
         """
         result = self._send_request("apply_policies", {})
+        success = True
         policies_count = 0
         objects_processed = 0
         if result:
+            success = run_succeeded(result)
             policies_count = result.get("policies_count", 0)
             objects_processed = result.get("objects_processed", 0)
 
         return ApplyPoliciesResponse(
-            success=True,
+            success=success,
             policies_count=policies_count,
             objects_processed=objects_processed,
-            message="Policies applied successfully",
+            message=(
+                "Policies applied successfully" if success else "Policies applied with errors"
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -749,9 +754,13 @@ class UnixClient:
 
         result = self._send_request("trigger_replication", params)
 
+        success = True
         sync_result = None
         if result:
             r = result if isinstance(result, dict) else {}
+            # A server without a success field reports a failed run by
+            # objects_failed and errors.
+            success = run_succeeded(r) and not r.get("objects_failed") and not r.get("errors")
             try:
                 sync_result = SyncResult(
                     policy_id=opts.policy_id or r.get("policy_id", ""),
@@ -766,9 +775,13 @@ class UnixClient:
                 sync_result = None
 
         return TriggerReplicationResponse(
-            success=True,
+            success=success,
             result=sync_result,
-            message="Replication triggered successfully",
+            message=(
+                "Replication triggered successfully"
+                if success
+                else "Replication triggered with errors"
+            ),
         )
 
     def get_replication_status(self, policy_id: str) -> GetReplicationStatusResponse:

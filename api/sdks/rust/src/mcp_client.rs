@@ -1,6 +1,6 @@
 use crate::auth::{apply_auth, AuthConfig};
 use crate::duration::parse_go_duration_ms;
-use crate::error::{Error, Result};
+use crate::error::{check_apply_outcome, Error, Result};
 use crate::jsonrpc::{string_map, JsonRpcRequest, JsonRpcResponse};
 use crate::types::*;
 use base64::Engine as _;
@@ -422,6 +422,12 @@ impl McpClient {
             .await?;
         let count = result["policies_count"].as_i64().unwrap_or(0) as i32;
         let processed = result["objects_processed"].as_i64().unwrap_or(0) as i32;
+        check_apply_outcome(
+            result["success"].as_bool(),
+            result["failed_actions"].as_i64(),
+            processed,
+            result["message"].as_str(),
+        )?;
         Ok((count, processed))
     }
 
@@ -963,6 +969,43 @@ mod tests {
         let (count, processed) = c.apply_policies().await.unwrap();
         assert_eq!(count, 3);
         assert_eq!(processed, 7);
+    }
+
+    #[tokio::test]
+    async fn mcp_apply_policies_failed_actions() {
+        // The first result is the answer of the server, which has no
+        // failed_actions; the other one names that field only.
+        for result in [
+            serde_json::json!({
+                "success": false,
+                "message": "lifecycle policies applied with errors, failed actions: 1",
+                "policies_count": 2,
+                "objects_processed": 4
+            }),
+            serde_json::json!({
+                "policies_count": 2, "objects_processed": 4, "failed_actions": 1
+            }),
+        ] {
+            let mut server = Server::new_async().await;
+            let _m = mcp_post(&mut server, mcp_ok(result.clone()));
+            let outcome = client(server.url()).apply_policies().await;
+            assert!(
+                matches!(&outcome, Err(Error::OperationFailed(m))
+                    if m.contains("failed actions: 1") && m.contains("objects processed: 4")),
+                "{result}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_apply_policies_without_outcome() {
+        let mut server = Server::new_async().await;
+        let _m = mcp_post(
+            &mut server,
+            mcp_ok(serde_json::json!({ "policies_count": 2, "objects_processed": 4 })),
+        );
+        let c = client(server.url());
+        assert_eq!(c.apply_policies().await.unwrap(), (2, 4));
     }
 
     // ── replication ops ───────────────────────────────────────────────────────

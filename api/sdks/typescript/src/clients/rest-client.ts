@@ -56,6 +56,7 @@ import {
   ServerError,
   ConnectionError,
 } from '../errors';
+import { succeeded } from './outcome';
 
 export class RestClient implements IObjectStoreClient {
   private client: AxiosInstance;
@@ -336,7 +337,7 @@ export class RestClient implements IObjectStoreClient {
       const response = await this.client.post('/policies/apply', {});
 
       return {
-        success: response.data.success || true,
+        success: succeeded(response.data),
         policiesCount: response.data.policies_count || 0,
         objectsProcessed: response.data.objects_processed || 0,
         message: response.data.message,
@@ -456,7 +457,7 @@ export class RestClient implements IObjectStoreClient {
       });
 
       return {
-        success: response.data.success || true,
+        success: succeeded(response.data),
         result: response.data.result
           ? {
               policyId: response.data.result.policy_id,
