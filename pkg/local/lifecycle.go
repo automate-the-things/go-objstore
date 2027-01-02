@@ -703,7 +703,9 @@ var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itse
 // are in the directory of this store or in one below it. The answer is nil for a
 // destination that localStoreOf finds no local store in: it may be one of a
 // remote service, or a wrapper that does not tell what it forwards to. For such
-// a destination copyApart waits for a store to report the copy.
+// a destination copyApart waits for a store to report the copy. A local store
+// whose directory cannot be opened is refused with the error of the opening: its
+// objects may be anywhere. It is asked again at the next archive.
 func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 	other := localStoreOf(destination)
 	if other == nil {
@@ -740,16 +742,16 @@ var errStoreMoved = fmt.Errorf("%w: the path of the store leads to another direc
 
 // isStoreInside reports whether the directory that holds the objects of this
 // store is somewhere below the directory that dir describes. It is false for
-// that directory itself, which isStoreDirectory reports, and for a store whose
-// directory cannot be opened. Links in the path of the store are followed first,
-// so the answer is about the place of the objects and not about the name the
-// store was opened by. When the path leads to another directory by now, as after
-// a change of a link in it, the error is errStoreMoved: the objects still go to
-// the directory that was opened.
+// that directory itself, which isStoreDirectory reports. For a store whose
+// directory cannot be opened the error says why. Links in the path of the store
+// are followed first, so the answer is about the place of the objects and not
+// about the name the store was opened by. When the path leads to another
+// directory by now, as after a change of a link in it, the error is
+// errStoreMoved: the objects still go to the directory that was opened.
 func (l *Local) isStoreInside(dir fs.FileInfo) (bool, error) {
 	root, err := l.fsRoot()
 	if err != nil {
-		return false, nil //nolint:nilerr // without a directory it is in none
+		return false, err
 	}
 	opened, err := root.Stat(".")
 	if err != nil {
