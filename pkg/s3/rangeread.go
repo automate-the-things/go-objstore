@@ -1,0 +1,163 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build awss3
+
+package s3
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
+	"github.com/aws/aws-sdk-go/service/s3"
+)
+
+// S3 implements common.RangeReader.
+var _ common.RangeReader = (*S3)(nil)
+
+// GetRange implements common.RangeReader with one GetObject that carries a
+// Range header. Offset, Length, Size and ETag come from the answer that
+// carries the bytes, so they are of one revision.
+//
+// An endpoint that does not answer with the range asked for, one that ignores
+// the header and sends the whole object among them, is an error wrapping
+// common.ErrNotSupported.
+func (s *S3) GetRange(ctx context.Context, key string, r common.ByteRange) (*common.RangeResult, error) {
+	if err := common.ValidateKey(key); err != nil {
+		return nil, err
+	}
+	// Resolve refuses an invalid range whatever the size, so it is checked
+	// here before a request is sent.
+	if _, _, err := r.Resolve(0); errors.Is(err, common.ErrInvalidArgument) {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	out, err := s.svc.GetObjectWithContext(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+		Range:  aws.String(rangeHeader(r)),
+	})
+	if err != nil {
+		if isRangeNotSatisfiable(err) {
+			return nil, s.rangeNotSatisfiable(ctx, key, r)
+		}
+		return nil, objectError(err, key)
+	}
+	res, err := rangeResult(out, r)
+	if err != nil {
+		_ = out.Body.Close()
+		if emptyObject(out) {
+			return nil, s.rangeNotSatisfiable(ctx, key, r)
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
+// rangeHeader returns the Range header of a valid r.
+func rangeHeader(r common.ByteRange) string {
+	switch {
+	case r.Suffix:
+		return fmt.Sprintf("bytes=-%d", r.Length)
+	case r.Length == 0 || r.Length > math.MaxInt64-r.Offset:
+		// No object reaches past the largest int64, so a range that does is
+		// one with an open end.
+		return fmt.Sprintf("bytes=%d-", r.Offset)
+	}
+	return fmt.Sprintf("bytes=%d-%d", r.Offset, r.Offset+r.Length-1)
+}
+
+// rangeResult builds the result from an answer to r. It returns an error
+// wrapping common.ErrNotSupported when the answer is not the range r selects
+// in an object of the size the answer names. On an error the caller still
+// owns the body.
+func rangeResult(out *s3.GetObjectOutput, r common.ByteRange) (*common.RangeResult, error) {
+	contentRange := aws.StringValue(out.ContentRange)
+	if contentRange == "" {
+		return nil, fmt.Errorf("%w: the endpoint ignores the Range header", common.ErrNotSupported)
+	}
+	first, last, size, ok := parseContentRange(contentRange)
+	if !ok {
+		return nil, fmt.Errorf("%w: the endpoint answers with Content-Range %q", common.ErrNotSupported, contentRange)
+	}
+	offset, length, err := r.Resolve(size)
+	if err != nil || first != offset || last != offset+length-1 ||
+		(out.ContentLength != nil && *out.ContentLength != length) {
+		return nil, fmt.Errorf("%w: the endpoint answers %q with Content-Range %q and %d bytes",
+			common.ErrNotSupported, rangeHeader(r), contentRange, aws.Int64Value(out.ContentLength))
+	}
+	return &common.RangeResult{
+		Body:   out.Body,
+		Offset: offset,
+		Length: length,
+		Size:   size,
+		ETag:   aws.StringValue(out.ETag),
+	}, nil
+}
+
+// parseContentRange reads a Content-Range of the form "bytes first-last/size".
+// ok is false for any other form, one without the size ("*") among them.
+func parseContentRange(v string) (first, last, size int64, ok bool) {
+	v, isBytes := strings.CutPrefix(v, "bytes ")
+	span, total, hasSize := strings.Cut(v, "/")
+	from, to, hasLast := strings.Cut(span, "-")
+	if !isBytes || !hasSize || !hasLast {
+		return 0, 0, 0, false
+	}
+	first, errFirst := strconv.ParseInt(from, 10, 64)
+	last, errLast := strconv.ParseInt(to, 10, 64)
+	size, errSize := strconv.ParseInt(total, 10, 64)
+	return first, last, size, errors.Join(errFirst, errLast, errSize) == nil
+}
+
+// isRangeNotSatisfiable reports whether err is an answer with status 416.
+func isRangeNotSatisfiable(err error) bool {
+	var rf awserr.RequestFailure
+	return errors.As(err, &rf) && rf.StatusCode() == http.StatusRequestedRangeNotSatisfiable
+}
+
+// emptyObject reports whether out is a whole object of no bytes: an endpoint
+// may answer a range of an empty object with it in place of a 416.
+func emptyObject(out *s3.GetObjectOutput) bool {
+	return aws.StringValue(out.ContentRange) == "" && out.ContentLength != nil && *out.ContentLength == 0
+}
+
+// rangeNotSatisfiable returns the error for a range the service could not
+// satisfy. The SDK does not hand on the size a 416 names, so the size is from
+// a HeadObject. When r can be satisfied at that size, the object was replaced
+// between the two requests, and the error wraps common.ErrUnavailable.
+func (s *S3) rangeNotSatisfiable(ctx context.Context, key string, r common.ByteRange) error {
+	head, err := s.svc.HeadObjectWithContext(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return objectError(err, key)
+	}
+	if _, _, err := r.Resolve(aws.Int64Value(head.ContentLength)); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s changed during the ranged read", common.ErrUnavailable, key)
+}
