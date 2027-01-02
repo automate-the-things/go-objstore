@@ -146,19 +146,25 @@ func TestGetRange_416(t *testing.T) {
 			t.Errorf("err = %v, want ErrUnavailable", err)
 		}
 	})
-	t.Run("empty object without a 416", func(t *testing.T) {
-		s, f := newRangeStore(t, rangeObject)
-		f.answerRange = func(out *s3.GetObjectOutput) {
-			wholeObject("")(out)
-			f.buckets["bucket"].objects["k"].data = nil
-		}
-		_, err := s.GetRange(context.Background(), "k", common.ByteRange{})
-		var unsatisfiable *common.RangeNotSatisfiableError
-		if !errors.As(err, &unsatisfiable) || unsatisfiable.Size != 0 {
-			t.Errorf("err = %v, want *RangeNotSatisfiableError with size 0", err)
-		}
-		assertNoOpenBody(t, f)
-	})
+	for name, contentRange := range map[string]*string{
+		"empty object with a 200": nil,
+		"empty object with a 206": aws.String("bytes 0--1/0"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f := newRangeStore(t, rangeObject)
+			f.answerRange = func(out *s3.GetObjectOutput) {
+				wholeObject("")(out)
+				out.ContentRange = contentRange
+				f.buckets["bucket"].objects["k"].data = nil
+			}
+			_, err := s.GetRange(context.Background(), "k", common.ByteRange{Length: 1, Suffix: true})
+			var unsatisfiable *common.RangeNotSatisfiableError
+			if !errors.As(err, &unsatisfiable) || unsatisfiable.Size != 0 {
+				t.Errorf("err = %v, want *RangeNotSatisfiableError with size 0", err)
+			}
+			assertNoOpenBody(t, f)
+		})
+	}
 }
 
 func TestGetRange_RangeIgnoredByEndpoint(t *testing.T) {
