@@ -197,7 +197,6 @@ func (l *Local) lockRootFile(ctx context.Context, name string, exclusive bool, b
 	return lockFileBelow(ctx, root, name, exclusive, time.Now().Add(storeLockWait), busy)
 }
 
-// lockFileBelow is lockRootFile with the root and the end of the wait given.
 // holdStore takes the hold of the store below root for a server: the shared lock
 // of the hold file, which lasts until release is called or the process ends.
 // While a server has it, lockPolicyChange refuses the policy changes of every
@@ -276,6 +275,7 @@ func (l *Local) lockPolicyChange() (release func(), err error) {
 	return nil, err
 }
 
+// lockFileBelow is lockRootFile with the root and the end of the wait given.
 func lockFileBelow(ctx context.Context, root *os.Root, name string, exclusive bool, deadline time.Time, busy error) (release func(), err error) {
 	for {
 		file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
