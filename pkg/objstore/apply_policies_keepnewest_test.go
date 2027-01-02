@@ -202,6 +202,25 @@ func TestApplyPolicies_SetStopsAtChangedObject(t *testing.T) {
 
 // TestApplyPolicies_KeepNewestUnknownTime: an object without a modification time
 // keeps every set of its policy. The pass says so and applies the other policies.
+// TestApplyPolicies_DamagedSidecarKeepsSets: the listing shows an object with an
+// unreadable metadata file, whose data file is newer than its set. The set must
+// not count as the newest for that.
+func TestApplyPolicies_DamagedSidecarKeepsSets(t *testing.T) {
+	store := initSetStore(t, keepOne())
+	all := slices.Concat(store.putSet(t, 9, "1"), store.putSet(t, 8, "2"))
+	damaged := filepath.Join(store.dir, "db/1/a")
+	if err := os.WriteFile(damaged+common.MetadataSuffix, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(damaged, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applySets(t); err == nil || !strings.Contains(err.Error(), "db/1/a") {
+		t.Errorf("ApplyPolicies() = %v, want an error that names the object", err)
+	}
+	store.requireKeys(t, all...)
+}
+
 func TestApplyPolicies_KeepNewestUnknownTime(t *testing.T) {
 	store := initSetStore(t, keepOne(), common.LifecyclePolicy{ID: "age", Retention: time.Hour, Action: "delete"})
 	all := slices.Concat(store.putSet(t, 9, "1"), store.putSet(t, 8, "2"))

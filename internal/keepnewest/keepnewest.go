@@ -24,7 +24,8 @@ import (
 )
 
 // CompleteName is the name of the marker object directly under a set. A set is
-// complete when the listing holds it, so its writer stores it last.
+// complete when the listing holds it and another object of the set, so its writer
+// stores it last. A marker that stands alone marks no backup.
 const CompleteName = "_COMPLETE"
 
 // Entry is one listed object.
@@ -46,6 +47,7 @@ type Rule struct {
 type Set struct {
 	RuleID   string
 	Name     string
+	Marker   string // the key of its marker, also when the listing has none
 	Complete bool
 	// Time is the newest modification time of the objects.
 	Time time.Time
@@ -137,19 +139,16 @@ func setsOf(entries []Entry, rule Rule) []Set {
 		if !known {
 			i = len(sets)
 			at[name] = i
-			sets = append(sets, Set{RuleID: rule.ID, Name: name, Time: entry.Modified})
+			sets = append(sets, Set{RuleID: rule.ID, Name: name, Marker: marker(rule.Prefix, name), Time: entry.Modified})
 		}
 		set := &sets[i]
 		set.Objects = append(set.Objects, entry)
 		if entry.Modified.After(set.Time) {
 			set.Time = entry.Modified
 		}
-		if entry.Key == marker(rule.Prefix, name) {
-			set.Complete = true
-		}
 	}
 	for i := range sets {
-		first := marker(rule.Prefix, sets[i].Name)
+		first := sets[i].Marker
 		slices.SortFunc(sets[i].Objects, func(a, b Entry) int {
 			switch {
 			case a.Key == b.Key:
@@ -161,6 +160,7 @@ func setsOf(entries []Entry, rule Rule) []Set {
 			}
 			return cmp.Compare(a.Key, b.Key)
 		})
+		sets[i].Complete = len(sets[i].Objects) > 1 && sets[i].Objects[0].Key == first
 	}
 	slices.SortFunc(sets, func(a, b Set) int {
 		return cmp.Or(a.Time.Compare(b.Time), cmp.Compare(a.Name, b.Name))

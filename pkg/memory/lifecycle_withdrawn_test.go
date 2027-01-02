@@ -218,7 +218,7 @@ func TestMemory_PolicyChangeWaitsForDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held, err := holder.WhileHeld(t.Context(), want, func() {
+	held, err := holder.WhileHeld(t.Context(), want, func([]lifecycle.Held) {
 		if manager.mutex.TryLock() {
 			manager.mutex.Unlock()
 			t.Error("the policies can change during the removal")

@@ -186,8 +186,8 @@ func TestPlan_ZeroIsNoRule(t *testing.T) {
 
 func TestPlan_RulesApart(t *testing.T) {
 	entries := []Entry{
-		entry("x/1/_COMPLETE", 9*day), entry("x/2/_COMPLETE", 8*day),
-		entry("y/3/_COMPLETE", 7*day), entry("y/4/_COMPLETE", 6*day),
+		entry("x/1/a", 9*day), entry("x/1/_COMPLETE", 9*day), entry("x/2/a", 8*day), entry("x/2/_COMPLETE", 8*day),
+		entry("y/3/a", 7*day), entry("y/3/_COMPLETE", 7*day), entry("y/4/a", 6*day), entry("y/4/_COMPLETE", 6*day),
 	}
 	rules := []Rule{
 		{ID: "x", Prefix: "x/", N: 1, Retention: day},
@@ -197,6 +197,13 @@ func TestPlan_RulesApart(t *testing.T) {
 	if kept[0].RuleID != "x" || kept[1].RuleID != "y" {
 		t.Errorf("kept sets are of the rules %q and %q, want x and y", kept[0].RuleID, kept[1].RuleID)
 	}
+}
+
+// TestPlan_MarkerAloneIsNoBackup: a marker without any other object is not one of
+// the N, so it expires no set that has data.
+func TestPlan_MarkerAloneIsNoBackup(t *testing.T) {
+	entries := append(complete("data", 9*day), entry("b/empty/_COMPLETE", 7*day))
+	check(t, entries, keep(1), []string{"data"}, []string{"empty"})
 }
 
 func TestHolds(t *testing.T) {

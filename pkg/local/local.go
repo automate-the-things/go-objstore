@@ -26,12 +26,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/keepnewest"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
@@ -113,6 +115,8 @@ type Local struct {
 	unlinkData func(root *os.Root, name string) error
 	// flushRenamed, when set, takes the place of syncRenamed in publishBoth.
 	flushRenamed func(dir *os.Root, names ...string) error
+	// flushMarkerDir, when set, takes the place of syncDirectory in checkSetGuard.
+	flushMarkerDir func(tree dirTree, name string) error
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -1021,7 +1025,7 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 		if err != nil {
 			return err
 		}
-		return whileHeld(ctx, l.lifecycleManager, []lifecycle.Held{held}, remove)
+		return l.removeForPass(ctx, l.lifecycleManager, &held, key, remove)
 	})
 	var unlocked *storeLockError
 	if errors.As(err, &unlocked) {
@@ -1359,8 +1363,14 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 		after = filepath.ToSlash(opts.ContinueFrom)
 	}
 	more := false
+	rules := lifecycle.ListingFor(ctx)
 
 	err = l.walkObjectsAfter(ctx, root, after, func(normalizedRel string, d fs.DirEntry) error {
+		if d.Type()&fs.ModeSymlink != 0 {
+			if err := lifecycle.CheckLink(rules, normalizedRel); err != nil {
+				return err
+			}
+		}
 		normalizedPrefix := filepath.ToSlash(opts.Prefix)
 
 		// Check if this path matches the prefix
@@ -1390,7 +1400,7 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 			return fs.SkipAll
 		}
 
-		metadata, err := l.listedMetadata(normalizedRel, d.Info)
+		metadata, err := l.listedMetadata(normalizedRel, d.Info, root, rules)
 		if err != nil {
 			return err
 		}
@@ -1675,8 +1685,19 @@ func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *commo
 	return file, metadata, nil
 }
 
-// AddPolicy adds a new lifecycle policy.
+// AddPolicy adds a new lifecycle policy. A keep-newest policy whose prefix goes
+// through a symbolic link is refused with an error that wraps
+// common.ErrNotSupported.
 func (l *Local) AddPolicy(policy common.LifecyclePolicy) error {
+	if rules := lifecycle.KeepNewestRules([]common.LifecyclePolicy{policy}); len(rules) > 0 {
+		root, err := l.fsRoot()
+		if err != nil {
+			return err
+		}
+		if err := checkPrefixLinks(root, rules); err != nil {
+			return err
+		}
+	}
 	return l.lifecycleManager.AddPolicy(policy)
 }
 
@@ -2005,8 +2026,16 @@ func fileMetadata(info fs.FileInfo) *common.Metadata {
 // not fail the listing: the object is shown as its data file describes it, and
 // a warning names it. That time is not the object's age, so whoever deletes
 // from a listing goes through DeleteIfUnmodified, which refuses such an object.
-func (l *Local) listedMetadata(key string, stat func() (fs.FileInfo, error)) (*common.Metadata, error) {
+//
+// rules are those of the keep-newest pass the listing is for. An object under one
+// of their prefixes then has a zero LastModified when its sidecar is unreadable or its
+// last write stopped part way: a wrong age would expire the wrong set.
+func (l *Local) listedMetadata(key string, stat func() (fs.FileInfo, error), root *os.Root, rules []keepnewest.Rule) (*common.Metadata, error) {
 	metadata, err := l.objectMetadata(key, stat)
+	ruled := slices.ContainsFunc(rules, func(rule keepnewest.Rule) bool { return strings.HasPrefix(key, rule.Prefix) })
+	if err == nil && metadata != nil && ruled {
+		err = checkFinished(root, key)
+	}
 	var unreadable *sidecarError
 	if !errors.As(err, &unreadable) {
 		return metadata, err
@@ -2019,7 +2048,11 @@ func (l *Local) listedMetadata(key string, stat func() (fs.FileInfo, error)) (*c
 	if err != nil {
 		return nil, err
 	}
-	return fileMetadata(info), nil
+	metadata = fileMetadata(info)
+	if ruled {
+		metadata.LastModified = time.Time{}
+	}
+	return metadata, nil
 }
 
 func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name string, d fs.DirEntry) error) error {

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -263,11 +264,11 @@ func (m *Memory) DeleteIfUnmodified(ctx context.Context, key string, lastModifie
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return m.whileAuthorized(ctx, func() error { return m.deleteRevision(ctx, key, lastModified) })
+	return m.whileAuthorized(ctx, key, func() error { return m.deleteRevision(ctx, key, lastModified) })
 }
 
 // deleteRevision deletes key if it still is the revision last modified at
-// lastModified.
+// lastModified, and while the lifecycle.SetGuard in ctx allows it.
 func (m *Memory) deleteRevision(ctx context.Context, key string, lastModified time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -282,6 +283,11 @@ func (m *Memory) deleteRevision(ctx context.Context, key string, lastModified ti
 	}
 	if !obj.metadata.LastModified.Equal(lastModified) {
 		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+	}
+	if marker := lifecycle.SetGuardOf(ctx).Marker; marker != "" {
+		if _, marked := m.objects[marker]; marked {
+			return fmt.Errorf("%w: %s", lifecycle.ErrSetMarked, marker)
+		}
 	}
 	delete(m.objects, key)
 	return nil

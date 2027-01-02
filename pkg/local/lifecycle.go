@@ -170,7 +170,7 @@ func (h memoryHolder) held() []lifecycle.Held {
 
 // WhileHeld implements policyrev.Holder. AddPolicy and RemovePolicy wait until
 // act has returned.
-func (h memoryHolder) WhileHeld(ctx context.Context, want []lifecycle.Held, act func()) (bool, error) {
+func (h memoryHolder) WhileHeld(ctx context.Context, want []lifecycle.Held, act func(now []lifecycle.Held)) (bool, error) {
 	if err := policyrev.Poll(ctx, h.lm.mutex.TryRLock); err != nil {
 		return false, err
 	}
@@ -181,7 +181,7 @@ func (h memoryHolder) WhileHeld(ctx context.Context, want []lifecycle.Held, act 
 			return false, nil
 		}
 	}
-	act()
+	act(held)
 	return true, nil
 }
 
@@ -381,7 +381,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 	var expiring []keepnewest.Set
 	unknownAge := make(map[string]bool) // keys the listing logged
 	if len(rules) > 0 {
-		expiring, err = l.planSets(ctx, root, lifecycle.KeepNewestRules(enforced), unknownAge)
+		expiring, err = l.planSets(ctx, root, rules, lifecycle.KeepNewestRules(enforced), unknownAge)
 		if err != nil {
 			l.logLifecycle(slog.LevelError, "lifecycle: nothing expires, the store could not be listed for the keep-newest policies", err)
 			return
@@ -433,6 +433,11 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 			err = l.expireObject(ctx, root, key, metadata.LastModified, manager,
 				&lifecycle.Held{Policy: policy, Revision: revisions[policy.ID]})
+			if errors.Is(err, lifecycle.ErrProtected) {
+				l.logLifecycle(slog.LevelWarn, "lifecycle: object not removed, a keep-newest policy added since the pass began holds it", err,
+					adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: fieldPolicyID, Value: policy.ID})
+				return nil
+			}
 			if !errors.Is(err, errArchiveMetadata) {
 				return err
 			}
@@ -482,18 +487,29 @@ var errFewCompleteSets = errors.New("too few complete backup sets")
 
 // planSets lists the store and returns the backup sets of rules that expire. An
 // object whose age cannot be read is logged and added to unknownAge, and no set
-// of the rule whose prefix holds it expires.
-func (l *Local) planSets(ctx context.Context, root *os.Root, rules []keepnewest.Rule, unknownAge map[string]bool) ([]keepnewest.Set, error) {
+// of the rule whose prefix holds it expires. all are the rules of every policy,
+// also of one that is not enforced: a symbolic link on or under a prefix of these
+// ends the listing with an error.
+func (l *Local) planSets(ctx context.Context, root *os.Root, all, rules []keepnewest.Rule, unknownAge map[string]bool) ([]keepnewest.Set, error) {
 	now := time.Now()
 	var entries []keepnewest.Entry
 	blocked := make(map[string]bool) // by rule ID
 	err := l.walkObjects(ctx, root, func(relPath string, d fs.DirEntry) error {
 		key := filepath.ToSlash(relPath)
+		if d.Type()&fs.ModeSymlink != 0 {
+			if err := lifecycle.CheckLink(all, key); err != nil {
+				return err
+			}
+		}
 		for _, rule := range rules {
 			if !strings.HasPrefix(key, rule.Prefix) {
 				continue
 			}
 			metadata, err := l.objectMetadata(relPath, d.Info)
+			if err == nil {
+				// The marker of a write that stopped completes no set.
+				err = checkFinished(root, key)
+			}
 			switch {
 			case err != nil:
 				l.logUnknownAge(key, err)
@@ -534,7 +550,7 @@ func (l *Local) expireSets(ctx context.Context, manager common.LifecycleManager,
 		if at < 0 || ended[set.RuleID] {
 			continue
 		}
-		err := l.expireSet(ctx, manager, &began[at], set)
+		err := l.expireSet(ctx, manager, &began[at], &set)
 		fields := []adapters.Field{{Key: fieldPolicyID, Value: set.RuleID}, {Key: "set", Value: began[at].Policy.Prefix + set.Name}}
 		var unread *policyReadError
 		var unlocked *storeLockError
@@ -552,6 +568,8 @@ func (l *Local) expireSets(ctx context.Context, manager common.LifecycleManager,
 		case ctx.Err() != nil, errors.Is(err, common.ErrUnavailable), errors.Is(err, common.ErrNotSupported):
 			l.logLifecycle(slog.LevelError, "lifecycle: the pass ended at an expired backup set", err, fields...)
 			return
+		case errors.Is(err, lifecycle.ErrSetMarked):
+			l.logLifecycle(slog.LevelWarn, "lifecycle: the rest of an expired backup set stays, its marker was written", err, fields...)
 		case errors.Is(err, common.ErrObjectChanged):
 			l.logLifecycle(slog.LevelWarn, "lifecycle: the rest of an expired backup set stays, an object of it was replaced", err, fields...)
 		default:
@@ -565,26 +583,34 @@ func (l *Local) expireSets(ctx context.Context, manager common.LifecycleManager,
 // never one of those a later pass keeps. Each object goes only if it is still
 // the revision listed and while manager holds policy, and the locks are taken
 // for that object alone. An object already gone is passed over, and the first
-// other error ends the set.
-func (l *Local) expireSet(ctx context.Context, manager common.LifecycleManager, policy *lifecycle.Held, set keepnewest.Set) error {
-	for _, object := range set.Objects {
+// other error ends the set. lifecycle.RemoveSet says what happens when the marker
+// is written meanwhile.
+func (l *Local) expireSet(ctx context.Context, manager common.LifecycleManager, policy *lifecycle.Held, set *keepnewest.Set) error {
+	return lifecycle.RemoveSet(set, func(object keepnewest.Entry, guard lifecycle.SetGuard) (bool, error) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
+		guarded := lifecycle.WithSetGuard(ctx, guard)
 		err := l.deleteRevision(ctx, object.Key, object.Modified, func(remove func() error) error {
-			return whileHeld(ctx, manager, []lifecycle.Held{*policy}, remove)
+			return l.removeForPass(guarded, manager, policy, object.Key, remove)
 		})
 		if errors.Is(err, common.ErrKeyNotFound) {
-			continue
+			return true, nil
 		}
 		if err != nil {
-			return fmt.Errorf("object %q: %w", object.Key, err)
+			return false, fmt.Errorf("object %q: %w", object.Key, err)
 		}
 		if l.afterSetRemoval != nil {
 			l.afterSetRemoval(object.Key)
 		}
-	}
-	return nil
+		return true, nil
+	}, func(key string) (time.Time, error) {
+		metadata, err := l.GetMetadata(ctx, key)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return metadata.LastModified, nil
+	})
 }
 
 // walkReadable is walkObjects for a pass: it visits the same objects, but a
@@ -664,7 +690,7 @@ func (l *Local) expireLocked(ctx context.Context, key string, judged time.Time, 
 	err = l.checkRevision(key, judged)
 	switch {
 	case err == nil:
-		return whileHeld(ctx, manager, []lifecycle.Held{*policy}, func() error {
+		return l.removeForPass(ctx, manager, policy, key, func() error {
 			// Both locks are held: delete without taking them again.
 			_ = l.deleteLocked(key)
 			return nil
@@ -681,7 +707,7 @@ func (l *Local) expireLocked(ctx context.Context, key string, judged time.Time, 
 // also when the policy is removed or changed during the copy.
 func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Time, manager common.LifecycleManager, policy *lifecycle.Held) error {
 	err := l.archiveRevision(ctx, key, judged, policy.Policy.Destination, func(remove func() error) error {
-		return whileHeld(ctx, manager, []lifecycle.Held{*policy}, remove)
+		return l.removeForPass(ctx, manager, policy, key, remove)
 	})
 	if err == nil || revisionGone(err) {
 		return nil
@@ -694,7 +720,7 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 	var unreadable *sidecarError
 	var unread *policyReadError
 	switch {
-	case errors.As(err, &unread), errors.Is(err, errPolicyChanged),
+	case errors.As(err, &unread), errors.Is(err, errPolicyChanged), errors.Is(err, lifecycle.ErrProtected),
 		errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchiveToSelf), errors.Is(err, errArchiveUnknown),
 		errors.Is(err, errArchivePrefix), errors.Is(err, errArchiveMetadata):
 		return err
@@ -734,7 +760,7 @@ func (h plainHolder) Held(context.Context) ([]lifecycle.Held, error) {
 }
 
 // WhileHeld checks right before act. A change can still fall between the two.
-func (h plainHolder) WhileHeld(ctx context.Context, want []lifecycle.Held, act func()) (bool, error) {
+func (h plainHolder) WhileHeld(ctx context.Context, want []lifecycle.Held, act func(now []lifecycle.Held)) (bool, error) {
 	held, err := h.Held(ctx)
 	if err != nil {
 		return false, err
@@ -745,26 +771,26 @@ func (h plainHolder) WhileHeld(ctx context.Context, want []lifecycle.Held, act f
 			return false, nil
 		}
 	}
-	act()
+	act(held)
 	return true, nil
 }
 
-// whileHeld calls remove, which removes an object the policies want authorize,
-// if manager still holds them at the revisions the pass began with. It returns
+// whileHeld calls remove, which removes an object the policies want authorize and
+// gets all the policies held then, if manager still holds them at the revisions the pass began with. It returns
 // errPolicyChanged when manager does not, and a policyReadError when it cannot
 // tell. Both passes come here for every removal, with the store lock held.
 //
 // The removal is part of the check: a policy change waits until remove is done,
 // or is done before the check. Only a plainHolder cannot promise that. The wait
 // for the policies ends with ctx, and nothing is removed once ctx has ended.
-func whileHeld(ctx context.Context, manager common.LifecycleManager, want []lifecycle.Held, remove func() error) error {
+func whileHeld(ctx context.Context, manager common.LifecycleManager, want []lifecycle.Held, remove func(now []lifecycle.Held) error) error {
 	if len(want) == 0 && manager == nil {
-		return remove()
+		return remove(nil)
 	}
 	var removed error
-	held, err := holderOf(manager).WhileHeld(ctx, want, func() {
+	held, err := holderOf(manager).WhileHeld(ctx, want, func(now []lifecycle.Held) {
 		if removed = ctx.Err(); removed == nil {
-			removed = remove()
+			removed = remove(now)
 		}
 	})
 	switch {
@@ -783,6 +809,84 @@ func sameDestination(a, b common.Archiver) bool {
 		return a == nil && b == nil
 	}
 	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+}
+
+// removeForPass is whileHeld for an object that a pass removes for policy. It
+// answers lifecycle.ErrProtected, and removes nothing, while another policy held
+// then is a keep-newest one with the object in a set, also one added since the
+// pass began. A removal from a backup set also holds to its lifecycle.SetGuard,
+// which ctx carries. The store lock is held, so no marker is written meanwhile.
+func (l *Local) removeForPass(ctx context.Context, manager common.LifecycleManager, policy *lifecycle.Held, key string, remove func() error) error {
+	acting := []lifecycle.Held{*policy}
+	return whileHeld(ctx, manager, acting, func(now []lifecycle.Held) error {
+		root, err := l.fsRoot()
+		if err != nil {
+			return err
+		}
+		others := lifecycle.OtherRules(now, acting)
+		if err := lifecycle.CheckProtected(others, key); err != nil {
+			return err
+		}
+		if err := checkPrefixLinks(root, others); err != nil {
+			return fmt.Errorf("%w: %w", lifecycle.ErrProtected, err)
+		}
+		if err := l.checkSetGuard(root, lifecycle.SetGuardOf(ctx)); err != nil {
+			return err
+		}
+		return remove()
+	})
+}
+
+// checkPrefixLinks returns an error that wraps lifecycle.ErrCoverage when the
+// prefix of one of rules goes through a symbolic link. The links under a prefix
+// are found by the listing of a pass.
+func checkPrefixLinks(root *os.Root, rules []keepnewest.Rule) error {
+	for _, rule := range rules {
+		name := ""
+		for part := range strings.SplitSeq(rule.Prefix, "/") {
+			if part == "" {
+				break // the prefix is empty, or ends here
+			}
+			name = path.Join(name, part)
+			info, err := root.Lstat(filepath.FromSlash(name))
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				return lifecycle.CheckLink([]keepnewest.Rule{rule}, name)
+			}
+		}
+	}
+	return nil
+}
+
+// checkSetGuard returns lifecycle.ErrSetMarked while the marker guard names is
+// there, and makes its absence durable when guard asks for that. The caller holds
+// the exclusive store lock.
+func (l *Local) checkSetGuard(root *os.Root, guard lifecycle.SetGuard) error {
+	if guard.Marker == "" {
+		return nil
+	}
+	name := rootName(guard.Marker)
+	switch _, err := root.Lstat(name); {
+	case err == nil:
+		return fmt.Errorf("%w: %s", lifecycle.ErrSetMarked, guard.Marker)
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	case !guard.Flush:
+		return nil
+	}
+	flush := syncDirectory
+	if l.flushMarkerDir != nil {
+		flush = l.flushMarkerDir
+	}
+	if err := flush(root, filepath.Dir(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("making the removal of %s durable: %w", guard.Marker, err)
+	}
+	return nil
 }
 
 // archiveAuthority returns the policies that must still be held when key is
@@ -1143,7 +1247,10 @@ func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModifie
 		return err
 	}
 	return l.archiveRevision(ctx, key, lastModified, destination, func(remove func() error) error {
-		return whileHeld(ctx, l.lifecycleManager, authority, remove)
+		if lifecycle.AuthorizedBy(ctx) != nil {
+			return l.removeForPass(ctx, l.lifecycleManager, &authority[0], key, remove)
+		}
+		return whileHeld(ctx, l.lifecycleManager, authority, func([]lifecycle.Held) error { return remove() })
 	})
 }
 

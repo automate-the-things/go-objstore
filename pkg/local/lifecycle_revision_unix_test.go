@@ -237,9 +237,9 @@ func (h *cancelledHolder) Held(ctx context.Context) ([]lifecycle.Held, error) {
 	return memoryHolder{h.LifecycleManager}.Held(ctx)
 }
 
-func (h *cancelledHolder) WhileHeld(_ context.Context, _ []lifecycle.Held, act func()) (bool, error) {
+func (h *cancelledHolder) WhileHeld(_ context.Context, _ []lifecycle.Held, act func([]lifecycle.Held)) (bool, error) {
 	h.cancel()
-	act()
+	act(nil)
 	return true, nil
 }
 
@@ -250,7 +250,7 @@ func TestWhileHeld_CancelledUnderLock(t *testing.T) {
 	defer cancel()
 	manager := &cancelledHolder{LifecycleManager: NewLifecycleManager(), cancel: cancel}
 	removed := false
-	err := whileHeld(ctx, manager, []lifecycle.Held{{}}, func() error { removed = true; return nil })
+	err := whileHeld(ctx, manager, []lifecycle.Held{{}}, func([]lifecycle.Held) error { removed = true; return nil })
 	if !errors.Is(err, context.Canceled) || removed {
 		t.Errorf("whileHeld() = %v, removed %v, want context.Canceled and nothing removed", err, removed)
 	}
