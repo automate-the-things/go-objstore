@@ -52,7 +52,9 @@ type BlobProperties struct {
 
 // Small internal interfaces for testability without network.
 type BlobAPI interface {
-	UploadFromReader(ctx context.Context, r io.Reader) error
+	// UploadFromReader stores what r holds, with its metadata, in one commit.
+	// A nil metadata stores none.
+	UploadFromReader(ctx context.Context, r io.Reader, metadata *common.Metadata) error
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	GetProperties(ctx context.Context) (*BlobProperties, error)
@@ -81,8 +83,13 @@ var (
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL) error {
-		_, err := azblob.UploadStreamToBlockBlob(ctx, r, b, azblob.UploadStreamToBlockBlobOptions{})
+	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL, metadata *common.Metadata) error {
+		var opts azblob.UploadStreamToBlockBlobOptions
+		if metadata != nil {
+			opts.BlobHTTPHeaders = blobHeaders(metadata)
+			opts.Metadata = azblob.Metadata(metadata.Custom)
+		}
+		_, err := azblob.UploadStreamToBlockBlob(ctx, r, b, opts)
 		return err
 	}
 	azureDownloadFn = func(ctx context.Context, b azblob.BlockBlobURL) (io.ReadCloser, error) {
@@ -150,8 +157,8 @@ func (c containerWrapper) ListBlobsFlat(ctx context.Context, prefix string) ([]s
 	return azureListFn(ctx, c.ContainerURL, prefix)
 }
 
-func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader) error {
-	return azureUploadFn(ctx, r, b.BlockBlobURL)
+func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader, metadata *common.Metadata) error {
+	return azureUploadFn(ctx, r, b.BlockBlobURL, metadata)
 }
 func (b blobWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return azureDownloadFn(ctx, b.BlockBlobURL)
@@ -315,11 +322,7 @@ func (a *Azure) Put(key string, data io.Reader) error {
 	if a.container == nil {
 		return common.ErrNotConfigured
 	}
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	blob := a.container.NewBlockBlob(key)
-	return blob.UploadFromReader(context.Background(), data)
+	return a.PutWithMetadata(context.Background(), key, data, nil)
 }
 
 // Get retrieves an object from the backend. A missing key returns an error
@@ -338,16 +341,13 @@ func (a *Azure) Get(key string) (io.ReadCloser, error) {
 	return r, nil
 }
 
-// Delete removes an object from the backend.
+// Delete removes an object from the backend. A missing key returns an error
+// that wraps common.ErrKeyNotFound.
 func (a *Azure) Delete(key string) error {
 	if a.container == nil {
 		return common.ErrNotConfigured
 	}
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	blob := a.container.NewBlockBlob(key)
-	return blob.Delete(context.Background())
+	return a.DeleteWithContext(context.Background(), key)
 }
 
 // List returns a list of keys that start with the given prefix.
