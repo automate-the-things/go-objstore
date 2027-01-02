@@ -1170,6 +1170,13 @@ components:
 
     ReplicationPolicyResponse:
       type: object
+      required:
+        - id
+        - source_backend
+        - destination_backend
+        - check_interval_seconds
+        - enabled
+        - replication_mode
       properties:
         id:
           type: string

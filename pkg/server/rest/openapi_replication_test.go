@@ -571,6 +571,27 @@ func TestReplicationPolicyResponseSchema_LastSyncTime(t *testing.T) {
 	assert.NotContains(t, readReplicationPolicy(t, storage, "zero"), "last_sync_time")
 }
 
+// TestReplicationPolicyResponseSchema_RequiredFields reads a policy without any
+// value over both read handlers: the fields that remain in the replies are the
+// ones a client can rely on, and the schema requires exactly these.
+func TestReplicationPolicyResponseSchema_RequiredFields(t *testing.T) {
+	required := openAPISchemaNamed(t, "ReplicationPolicyResponse").Required
+	assert.ElementsMatch(t, []string{
+		"id", "source_backend", "destination_backend", "check_interval_seconds", "enabled", "replication_mode",
+	}, required)
+
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies["zero"] = common.ReplicationPolicy{}
+	assert.ElementsMatch(t, required, slices.Collect(maps.Keys(readReplicationPolicy(t, storage, "zero"))))
+
+	policies, ok := replicationReply(t, storage, http.MethodGet, "/api/v1/replication/policies")["policies"].([]any)
+	require.True(t, ok)
+	require.Len(t, policies, 1)
+	listed, ok := policies[0].(map[string]any)
+	require.True(t, ok)
+	assert.ElementsMatch(t, required, slices.Collect(maps.Keys(listed)))
+}
+
 // TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of
 // the encryption block in the API reference: a server accepts the block, but
 // only an encrypter factory set by a Go application makes it encrypt. What a
