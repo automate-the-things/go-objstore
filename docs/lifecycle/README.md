@@ -1,6 +1,6 @@
 # Lifecycle Policies
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-28
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 Lifecycle policies define rules for automatic deletion or archival of objects based on age or other criteria.
@@ -256,7 +256,7 @@ azure.AddPolicy(policy)
 | Memory | Deletes the object if it is unchanged since the listing | Not supported |
 | S3, GCS, Azure | Not supported. The provider's own lifecycle rules delete | Not supported |
 
-`ApplyPolicies` leaves out a policy that the backend does not support, and an archive policy without a destination. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#policy) for its limits.
+`ApplyPolicies` leaves out a stored policy that fails the check of [Policy Validation](#policy-validation), and logs an error with its ID. It also leaves out a policy that the backend does not support, and an archive policy without a destination. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out for one of the last two reasons. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#policy) for its limits.
 
 A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
 
@@ -422,7 +422,7 @@ These rules hold on REST, QUIC, the Unix socket and MCP for all four requests. A
 
 ## Archive Destinations
 
-Policies with `action: "archive"` require a destination. A pass of the local backend archives only to a destination it can read back, so not to AWS Glacier or the Azure archive tier; see [How a pass archives](#how-a-pass-archives).
+Policies with `action: "archive"` require a destination on the `local` backend; see [Policy Validation](#policy-validation). A pass of the local backend archives only to a destination it can read back, so not to AWS Glacier or the Azure archive tier; see [How a pass archives](#how-a-pass-archives).
 
 ### Local Storage
 
@@ -485,7 +485,11 @@ policy := common.LifecyclePolicy{
 
 ## Policy Validation
 
-Policies are validated when added:
+One check decides whether a policy is valid. Every `AddPolicy` and every server makes it before anything is stored:
+
+- `ID` is not empty;
+- `Action` is `delete` or `archive`;
+- `Retention` is greater than zero.
 
 ```go
 // Invalid: missing ID
@@ -498,21 +502,27 @@ err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 
 // Invalid: unsupported action
 policy := common.LifecyclePolicy{
-    ID:     "bad",
-    Action: "compress", // Not supported
+    ID:        "bad",
+    Action:    "compress", // Not supported
+    Retention: 30 * 24 * time.Hour,
 }
 err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 
-// Invalid: archive without destination
+// Invalid on an in-memory manager: archive without destination
 policy := common.LifecyclePolicy{
-    ID:     "bad-archive",
-    Action: "archive",
+    ID:        "bad-archive",
+    Action:    "archive",
+    Retention: 30 * 24 * time.Hour,
     // Missing Destination
 }
 err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 ```
 
-`Retention` must be greater than zero: `AddPolicy` and every server and client refuse a zero, negative or overflowing value (`common.ErrInvalidRetention`), and a pass skips an already stored policy that has one and logs an error with its ID.
+A policy that fails the check is not stored, and a stored policy with its ID stays as it is. The error wraps `common.ErrInvalidPolicy` and `common.ErrInvalidArgument` and names the field. For the retention it wraps `common.ErrInvalidRetention` too, which every server and client also returns for a value that is too large. A server answers with its invalid-argument error.
+
+The in-memory managers of the `local` and the `memory` backend also refuse an `archive` policy without a `Destination`, with the same two errors. The persistent manager stores such a policy, because its file never keeps the destination; a pass leaves the policy out with a warning. S3, GCS and Azure do not use the `Destination`: the provider moves the object to its archive class.
+
+**Stored policies that fail the check**: a policy file written by hand or by an earlier release can hold one. The store opens, and `GetPolicies` lists the policy. Every pass leaves it out, deletes and archives nothing by it, and logs an error with its ID. The other policies act. Remove the policy, or add a valid one with its ID.
 
 ## Best Practices
 
