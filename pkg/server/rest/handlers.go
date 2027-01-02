@@ -530,6 +530,24 @@ func (p *policyPrefix) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*string)(p))
 }
 
+// errBadKeepNewest is the answer to a policy request with a bad keep_newest.
+var errBadKeepNewest = errors.New("keep_newest must be a whole number from 0 to 2147483647")
+
+// keepNewestCount is the keep_newest of an add-policy request. It has the range
+// of the gRPC field. encoding/json reads a null into a number as 0, which makes
+// the policy remove backup sets it was to keep, so null is refused.
+type keepNewestCount int32
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (n *keepNewestCount) UnmarshalJSON(data []byte) error {
+	var count *int32
+	if err := json.Unmarshal(data, &count); err != nil || count == nil || *count < 0 {
+		return errBadKeepNewest
+	}
+	*n = keepNewestCount(*count)
+	return nil
+}
+
 // AddPolicy handles adding a new lifecycle policy
 func (h *Handler) AddPolicy(c *gin.Context) {
 	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
@@ -539,7 +557,9 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 
 	var req struct {
 		AddPolicyRequest
-		Prefix policyPrefix `json:"prefix"` // read in place of the embedded field
+		// Read in place of the embedded fields.
+		Prefix     policyPrefix    `json:"prefix"`
+		KeepNewest keepNewestCount `json:"keep_newest"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		RespondWithError(c, http.StatusBadRequest, "invalid request body: "+err.Error())
@@ -564,10 +584,11 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
-		ID:        req.ID,
-		Prefix:    string(req.Prefix),
-		Retention: retention,
-		Action:    req.Action,
+		ID:         req.ID,
+		Prefix:     string(req.Prefix),
+		Retention:  retention,
+		Action:     req.Action,
+		KeepNewest: int(req.KeepNewest),
 	}
 
 	// Create archiver if action is "archive"

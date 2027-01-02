@@ -77,6 +77,8 @@ type AddPolicyRequest struct {
 	DestinationType     string            `json:"destination_type,omitempty" example:"s3"`
 	DestinationSettings map[string]string `json:"destination_settings,omitempty"`
 	ProviderOnly        providerOnlyFlag  `json:"provider_only,omitempty"`
+	// KeepNewest is the number of newest complete backup sets to keep.
+	KeepNewest int `json:"keep_newest,omitempty" example:"3"`
 } // @name AddPolicyRequest
 
 // providerOnlyFlag is the provider_only entry of an add-policy request. The
@@ -104,6 +106,8 @@ type PolicyResponse struct {
 	DestinationType  string `json:"destination_type,omitempty" example:"s3"`
 	// ProviderOnly marks a policy that does not state its rule in full.
 	ProviderOnly bool `json:"provider_only,omitempty"`
+	// KeepNewest is the number of newest complete backup sets the policy keeps.
+	KeepNewest int `json:"keep_newest,omitempty" example:"3"`
 } // @name PolicyResponse
 
 // GetPoliciesResponse represents a list of lifecycle policies
@@ -277,6 +281,7 @@ func RespondWithPolicies(c *gin.Context, policies []common.LifecyclePolicy) {
 			RetentionSeconds: int64(policy.Retention.Seconds()),
 			Action:           policy.Action,
 			ProviderOnly:     providerrule.Marked(&policy),
+			KeepNewest:       policy.KeepNewest,
 		}
 
 		response.Policies = append(response.Policies, policyResp)

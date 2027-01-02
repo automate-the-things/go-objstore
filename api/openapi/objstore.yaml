@@ -966,6 +966,18 @@ components:
           type: boolean
           description: Set on a listed policy that only the storage provider can apply. A request with `true` is refused with status 400.
           default: false
+        keep_newest:
+          type: integer
+          format: int32
+          minimum: 0
+          description: >-
+            Number of backup sets. A `delete` policy with it set keeps this many
+            of the newest complete backup sets under the prefix at any age and
+            removes an older set only as a whole. It needs a prefix that is empty
+            or ends in `/`. Zero or left out means not set. A negative number, a
+            fraction and null are refused with status 400.
+          default: 0
+          example: 3
 
     PolicyResponse:
       type: object
@@ -990,6 +1002,12 @@ components:
         provider_only:
           type: boolean
           description: Set when the policy does not state its rule in full, so only the storage provider can apply it. Left out when false.
+        keep_newest:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Number of newest complete backup sets the policy keeps at any age. Left out when zero.
+          example: 3
 
     PolicyListResponse:
       type: object
