@@ -1,6 +1,6 @@
 # Lifecycle Policies
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-28
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 Lifecycle policies define rules for automatic deletion or archival of objects based on age or other criteria.
@@ -23,6 +23,7 @@ type LifecyclePolicy struct {
     Action      string        // "delete" or "archive"
     Destination Storage       // Archive destination (if action is "archive")
     Retention   time.Duration // Age after which action is taken
+    KeepNewest  int           // Backup sets a "delete" policy keeps at any age; 0 is off
 }
 ```
 
@@ -61,6 +62,22 @@ policy := common.LifecyclePolicy{
     Action:      "archive",
     Destination: glacier,
     Retention:      90 * 24 * time.Hour,
+}
+
+err := storage.AddPolicy(policy)
+```
+
+### Keep-Newest Policy
+
+Delete old backups, but never the newest complete one. See [Keep the newest backup sets](#keep-the-newest-backup-sets) for the layout of the keys that this needs:
+
+```go
+policy := common.LifecyclePolicy{
+    ID:         "expire-backups",
+    Prefix:     "backups/db/",
+    Action:     "delete",
+    Retention:  5 * 24 * time.Hour,
+    KeepNewest: 1,
 }
 
 err := storage.AddPolicy(policy)
@@ -371,6 +388,81 @@ Nothing checks this yet: neither the server nor the backup agent refuses such a 
 
 S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule when it has an action a policy can name, and the provider goes on applying it. `ApplyPolicies` does not apply it: it applies the other policies and returns `common.ErrNotSupported` with the IDs of the rules it left to the provider, those `GetPolicies` cannot list included. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full. A pass reads the rules once, for at most ten seconds and not after its context has ended; without an answer by then `ApplyPolicies` acts on no object and returns `common.ErrUnavailable` or the error of the context. `AddPolicy` refuses a policy with the ID of such a rule with `common.ErrProviderOnlyPolicy`, because the new rule would match more objects. The backends, the facade and the remote clients also refuse a policy that `GetPolicies` of another store returned for such a rule in the same process.
 
+## Keep the newest backup sets
+
+A policy that looks at age alone deletes the last good backup when the backups stop. With `KeepNewest` set to N, a `delete` policy keeps the N newest complete backup sets at any age, and it removes whole sets only.
+
+### What a set is
+
+- Take a key below the prefix of the policy and cut the prefix. The part before the first `/` is the name of the set. The set is every object whose key starts with `<prefix><name>/`, at any depth.
+- A key directly below the prefix, with no further `/`, is in no set. The policy never counts it and never deletes it. Policies that look at age alone act on it as before.
+- A set is **complete** when it holds an object with the key `<prefix><name>/_COMPLETE`. Only the key counts, not the content. A `_COMPLETE` deeper in the set does not count.
+- The time of a set is the newest `LastModified` of its objects. So an `UpdateMetadata` on one object makes the whole set newer.
+
+### What the program that writes the backups must do
+
+1. Write each run into a set of its own, with a new name. Never write into the set of an earlier run.
+2. Write `_COMPLETE` last, when every other object of the set is stored.
+
+Sets written before the program did this have no marker and count as not complete. Nothing below the prefix expires until N complete sets exist.
+
+### Which sets expire
+
+- The N newest complete sets stay. When several sets have the same time as the Nth, all of them stay.
+- Another complete set expires when its time is longer ago than `Retention`.
+- A set that is not complete never counts as one of the N. It expires when its time is longer ago than `Retention`, but only while N complete sets are kept.
+- With fewer than N complete sets, nothing below the prefix expires. Each pass logs one warning with the ID of the policy.
+
+### Example: five days, and always one backup
+
+The policy `expire-backups` above has the prefix `backups/db/`, five days and `KeepNewest: 1`. On 10 January the store holds:
+
+| Objects | Time of the set | Complete | Result |
+|---------|-----------------|----------|--------|
+| `backups/db/0101/base.tar`, `backups/db/0101/_COMPLETE` | 1 January | Yes | Expires |
+| `backups/db/0102/base.tar`, `backups/db/0102/wal/01`, `backups/db/0102/_COMPLETE` | 2 January | Yes | Stays, the newest complete set |
+| `backups/db/0103/base.tar` | 3 January | No, the upload stopped | Expires |
+| `backups/db/0109/base.tar` | 9 January | No, the upload may still run | Stays, not yet five days old |
+| `backups/db/README` | 1 January | Not in a set | Stays, the policy does not delete it |
+
+All sets that are complete are older than five days, and one still stays. When the set `0109` gets its marker it is the newest complete set, and the next pass removes `0102`.
+
+### How a pass removes a set
+
+- The pass lists the store to the end, then selects the sets, then removes. When the listing fails, the pass deletes and archives nothing at all, also not for the other policies. The next pass tries again.
+- It removes the marker first and then the other objects in the order of their keys. A set whose removal stopped halfway is not complete any more, so it never counts as a backup, and a later pass removes the rest.
+- It removes an object only while it is the revision that it listed. When an object was replaced, or its removal fails, the rest of that set stays and the pass goes on with the next set. An object that is gone already is no error.
+- When the time of an object below the prefix is unknown, the policy deletes nothing in that pass. The scheduled pass logs the key. `ApplyPolicies` applies the other policies and returns an error with the ID of the policy and the key.
+
+**Limit**: no lock is held between the listing and the removal. A program that writes a new object into an old set, one without a write for longer than `Retention`, can lose the other objects of that set. Rule 1 for the program that writes the backups prevents this.
+
+### What other policies leave alone
+
+While a store has a keep-newest policy, a policy without the setting leaves every object of its sets alone, with the action `delete` and with `archive`. This holds also when its prefix covers the sets or lies inside one of them, and also when its retention is shorter.
+
+### Which policies are refused
+
+`AddPolicy` refuses these with `common.ErrInvalidPolicy`:
+
+- a negative `KeepNewest`;
+- `KeepNewest` with another action than `delete`, or with a `Retention` that is not greater than zero;
+- `KeepNewest` with a prefix that is not empty and does not end in `/`;
+- a keep-newest policy whose prefix is equal to, covers or lies below the prefix of another keep-newest policy of the store. The error has the ID of that other policy. A policy with the same ID is replaced, as always.
+
+### Where it works
+
+| Backend | `KeepNewest` |
+|---------|--------------|
+| Local | The scheduled pass, `ApplyPolicies` and `objstore policy apply` keep to it |
+| Memory | The pass of its lifecycle manager and `ApplyPolicies` keep to it |
+| S3, GCS, Azure | `AddPolicy` refuses it with an error that is both `common.ErrInvalidPolicy` and `common.ErrNotSupported`. The rules of the provider look at one object at a time and cannot count sets |
+
+- On a platform without the store lock, such as Windows, the local backend stores and lists the policy, and a pass deletes nothing; see [Several processes on one directory](#several-processes-on-one-directory).
+- Only the Go API sets it. `objstore policy add`, the servers and the SDKs have no option for it yet and do not show it. A policy that one of them adds under the same ID replaces the policy and has no `KeepNewest`.
+- An earlier release reads the policy file without an error and ignores the setting, so its passes delete by age alone. Use a release with the setting in every process on the directory before you add such a policy.
+
+A [backup repository](#backup-repositories) is not a list of sets: its snapshots share objects. Do not put a keep-newest policy on one.
+
 ## Managing Policies
 
 ### Add Policy
@@ -511,6 +603,8 @@ policy := common.LifecyclePolicy{
 }
 err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 ```
+
+For a policy with `KeepNewest`, see [Which policies are refused](#which-policies-are-refused).
 
 `Retention` must be greater than zero: `AddPolicy` and every server and client refuse a zero, negative or overflowing value (`common.ErrInvalidRetention`), and a pass skips an already stored policy that has one and logs an error with its ID.
 
