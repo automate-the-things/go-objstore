@@ -163,6 +163,8 @@ An application that opens a `local` bucket set with `local.NewBuckets` can set `
 
 `Bucket` returns the same store on every call, so a pass and a writer use the same key locks. Do not close that store yourself. `Close` of the bucket set stops the pass, waits for the one under way and closes the stores. `DeleteBucket` closes the store of the bucket it removes. A call on a closed store returns an error that wraps `os.ErrClosed`. Every bucket opened so far keeps one directory open, and a pass opens all buckets, so the limit of open files of the process must be higher than the number of buckets.
 
+A `local` store that is configured with `bucketRoot` and `runLifecycle` runs this pass too. `Close` of the store, or a second `Configure`, stops it and closes the stores of the buckets.
+
 The servers of this project do not open a bucket set yet, so no setting of theirs starts this pass.
 
 #### In-Memory Manager
@@ -286,7 +288,7 @@ On GCS and Azure a pass compares the modification time with the one in the listi
 
 A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
 
-An object whose listing has no modification time is left alone, and a warning names its key. At its end the pass returns an error that wraps `common.ErrNotSupported` and gives the number of these objects. If the scheduled pass of the local backend cannot read a directory, the objects in it stay. The pass logs one error with the name of the directory and goes on with the other directories. At its end it logs that it is not complete. If a policy is removed or changed during a pass on the local backend, the pass stops applying it, and its other objects stay. So when a policy gets another archive destination during a pass, the rest of its objects go to the new destination on the next pass.
+An object whose listing has no modification time is left alone, and a warning names its key. At its end the pass returns an error that wraps `common.ErrNotSupported` and gives the number of these objects. An apply request to a server then fails with that text: 501 on REST and QUIC, `Unimplemented` on gRPC, and `-32006` on the Unix socket and MCP. The pass has acted on the other objects all the same. If the scheduled pass of the local backend cannot read a directory, the objects in it stay. The pass logs one error with the name of the directory and goes on with the other directories. At its end it logs that it is not complete. If a policy is removed or changed during a pass on the local backend, the pass stops applying it, and its other objects stay. So when a policy gets another archive destination during a pass, the rest of its objects go to the new destination on the next pass.
 
 ### How a pass archives
 
