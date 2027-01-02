@@ -187,6 +187,8 @@ S3 policies are **stored in S3 configuration** using native S3 lifecycle rules:
 - Policies persist across restarts
 - Managed by S3 service
 - May take up to 24 hours to apply
+- A rule counts whole days, so `Retention` is rounded up: 36 hours become 2 days
+- An `archive` policy is a transition to the Glacier storage class in the same bucket. `Destination` is not used
 
 ```go
 s3, _ := factory.NewStorage("s3", map[string]string{
@@ -209,6 +211,8 @@ GCS policies use **native GCS lifecycle management**:
 - Policies stored in GCS bucket configuration
 - Applied automatically by GCS
 - May take up to 24 hours
+- A rule counts whole days, so `Retention` is rounded up: 36 hours become 2 days
+- An `archive` policy sets the storage class `ARCHIVE` in the same bucket. `Destination` is not used
 
 ```go
 gcs, _ := factory.NewStorage("gcs", map[string]string{
@@ -228,13 +232,17 @@ gcs.AddPolicy(policy)
 
 Azure policies use **blob lifecycle management**:
 - Policies configured in Azure Blob service
-- Supports tiered storage (Hot, Cool, Archive)
 - Applied automatically
+- `Retention` is rounded up to whole days: 36 hours become 2 days
+- An `archive` policy moves the blob to the archive tier in the same container. `Destination` is not used
+- The rule goes into the management policy of the storage account, with the prefix `<container>/<prefix>`. This needs the management client, which needs the settings `subscriptionID` and `resourceGroup` and an Azure AD identity from the environment. Without it the policy methods return `common.ErrNotSupported`
 
 ```go
 azure, _ := factory.NewStorage("azure", map[string]string{
-    "accountName":   "myaccount",
-    "containerName": "data",
+    "accountName":    "myaccount",
+    "containerName":  "data",
+    "subscriptionID": "my-subscription-id",
+    "resourceGroup":  "my-resource-group",
 }, common.Credentials{Secret: accountKey}) // accountKey is an enclave.ByteAccess
 
 policy := common.LifecyclePolicy{
@@ -254,13 +262,17 @@ azure.AddPolicy(policy)
 |---------|--------------------------------|---------------------------------|
 | Local | Deletes the object if it is unchanged since the listing | Archives the object if it is unchanged since the listing |
 | Memory | Deletes the object if it is unchanged since the listing | Not supported |
-| S3, GCS, Azure | Not supported. The provider's own lifecycle rules delete | Not supported |
+| GCS | Deletes the object if its generation and metageneration are unchanged since the listing | Not supported. The provider's own lifecycle rules archive |
+| Azure | Deletes the blob if its ETag is unchanged since the listing | Not supported. The provider's own lifecycle rules archive |
+| S3 | Not supported. The provider's own lifecycle rules delete | Not supported. The provider's own lifecycle rules archive |
+
+On GCS and Azure a pass compares the modification time with the one in the listing, and then deletes on the condition that the revision it read with that time is still the current one. Azure keeps the time in whole seconds, so a pass does not notice a blob that was replaced in the second of its listed time, after the listing.
 
 `ApplyPolicies` leaves out a stored policy that fails the check of [Policy Validation](#policy-validation), and logs an error with its ID. It also leaves out a policy that the backend does not support, and an archive policy without a destination. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out for one of the last two reasons. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#policy) for its limits.
 
 A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
 
-An object whose listing has no modification time is skipped, and a warning names its key. If the scheduled pass of the local backend cannot read a directory, the objects in it stay. The pass logs one error with the name of the directory and goes on with the other directories. At its end it logs that it is not complete. If a policy is removed or changed during a pass on the local backend, the pass stops applying it, and its other objects stay. So when a policy gets another archive destination during a pass, the rest of its objects go to the new destination on the next pass.
+An object whose listing has no modification time is left alone, and a warning names its key. At its end the pass returns an error that wraps `common.ErrNotSupported` and gives the number of these objects. If the scheduled pass of the local backend cannot read a directory, the objects in it stay. The pass logs one error with the name of the directory and goes on with the other directories. At its end it logs that it is not complete. If a policy is removed or changed during a pass on the local backend, the pass stops applying it, and its other objects stay. So when a policy gets another archive destination during a pass, the rest of its objects go to the new destination on the next pass.
 
 ### How a pass archives
 
@@ -369,7 +381,7 @@ Nothing checks this yet: neither the server nor the backup agent refuses such a 
 
 ### Provider rules a manual pass does not apply
 
-S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule when it has an action a policy can name, and the provider goes on applying it. `ApplyPolicies` does not apply it: it applies the other policies and returns `common.ErrNotSupported` with the IDs of the rules it left to the provider, those `GetPolicies` cannot list included. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full. A pass reads the rules once, for at most ten seconds and not after its context has ended; without an answer by then `ApplyPolicies` acts on no object and returns `common.ErrUnavailable` or the error of the context. `AddPolicy` refuses a policy with the ID of such a rule with `common.ErrProviderOnlyPolicy`, because the new rule would match more objects. The backends, the facade and the remote clients also refuse a policy that `GetPolicies` of another store returned for such a rule in the same process.
+S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule when it has an action a policy can name, and the provider goes on applying it. `ApplyPolicies` does not apply it: it applies the other policies and returns `common.ErrNotSupported` with the IDs of the rules it left to the provider, those `GetPolicies` cannot list included. An Azure rule without a prefix covers every container of the account and is left to Azure too. So is an Azure rule whose age has a part of a day, also one that an earlier release wrote. Remove such a rule and add the policy again to get whole days. A pass applies only a rule that one prefix and one age describe in full. A pass reads the rules once, for at most ten seconds and not after its context has ended; without an answer by then `ApplyPolicies` acts on no object and returns `common.ErrUnavailable` or the error of the context. `AddPolicy` refuses a policy with the ID of such a rule with `common.ErrProviderOnlyPolicy`, because the new rule would match more objects. The backends, the facade and the remote clients also refuse a policy that `GetPolicies` of another store returned for such a rule in the same process.
 
 ## Managing Policies
 
